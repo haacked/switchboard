@@ -501,9 +501,10 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
-  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
-  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
-  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
+  /// The sessions whose worktree `resume` is recreating, here or on a host. `requireFolder`, and on this Mac
+  /// `startRefusal` and `create`, refuse their folders, `fireDue` runs no schedule there, and `startQueuedRestores`
+  /// starts no restore there, so nothing starts in one before the resume starts claude. They are in `starting` too, so
+  /// no removal takes the folder.
   var recreating: Set<String> = []
   let worktreeHeadQueue = DispatchQueue(label: "sbd.worktree-head")
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
@@ -1340,7 +1341,7 @@ public final class Service {
   /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
   /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
   /// that already began runs on. It runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
     let found: (id: String, key: SiteKey)? = queue.sync {
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }

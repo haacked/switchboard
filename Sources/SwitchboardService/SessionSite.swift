@@ -66,6 +66,8 @@ protocol SessionSite: AnyObject {
   func userHome() throws -> String
   /// The git program at the site.
   func git() throws -> String
+  /// The Python program at the site. It throws on this Mac, where sbd runs none.
+  func python() throws -> String
   /// The longest that `GitLimit.read` waits for git through this site, when it is shorter than
   /// `Config.gitTimeoutSeconds`.
   var gitSeconds: Double? { get }
@@ -113,6 +115,12 @@ struct SiteScope {
 extension SessionSite {
   var gitSeconds: Double? { nil }
   var siteKey: SiteKey? { hostName.map(SiteKey.host) }
+  func python() throws -> String { throw APIError("sbd runs no Python on this Mac") }
+
+  /// Runs Python code at the site without the user's modules and settings.
+  func runPython(_ code: String, _ args: [String]) throws -> CommandResult {
+    try machine.run(python(), ["-I", "-S", "-c", code] + args, env: nil, input: nil, timeout: nil)
+  }
 
   func startPane(_ body: (TerminalHost) throws -> Void) throws { try body(terminals()) }
 
@@ -318,6 +326,7 @@ final class UnlistedSite: SessionSite {
   func sbFolder() throws -> String { throw failure }
   func userHome() throws -> String { throw failure }
   func git() throws -> String { throw failure }
+  func python() throws -> String { throw failure }
   func worktreeRoot() throws -> String { throw failure }
   func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { throw failure }
   func readSnapshot(programs: Set<String>) throws -> Service.Snapshot { throw failure }
@@ -367,6 +376,7 @@ final class CheckedSite: SessionSite {
   func sbFolder() throws -> String { try base.sbFolder() }
   func userHome() throws -> String { try base.userHome() }
   func git() throws -> String { try base.git() }
+  func python() throws -> String { try base.python() }
   func worktreeRoot() throws -> String { try base.worktreeRoot() }
   func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { try base.confirmed(what, body) }
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T { try base.scoped(what, body) }

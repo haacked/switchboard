@@ -148,11 +148,7 @@ extension RemoteSite {
   /// `done`, which a cut answer does not, and for a field that it can't read.
   static func parseFolderUsers(_ answer: Data) throws -> [FolderUser] {
     let what = "the answer of the check of a folder's processes"
-    guard answer.last == 0 else { throw APIError("\(what) is cut short") }
-    var fields = try answer.dropLast().split(separator: 0, omittingEmptySubsequences: false).map {
-      guard let text = String(data: Data($0), encoding: .utf8) else { throw APIError("\(what) is not text") }
-      return text
-    }
+    var fields = try Self.fields(answer, of: what)
     guard fields.popLast() == "done", fields.count % 3 == 0 else { throw APIError("\(what) is cut short") }
     return try stride(from: 0, to: fields.count, by: 3).map { i in
       guard let pid = Int(fields[i]), let use = FolderUse(rawValue: fields[i + 1]) else {

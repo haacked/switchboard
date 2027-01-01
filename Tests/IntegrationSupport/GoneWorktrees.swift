@@ -81,15 +81,24 @@ extension ResumesInGoneWorktrees {
     _ sbd: Instance, _ s: SessionSummary, after mark: Int64, on branch: String = Self.branch, at tip: String,
     sourceLocation: SourceLocation = #_sourceLocation
   ) throws {
-    let now = try sbd.waitFor(s.id, "the reply after the resume", timeout: 30) {
+    try expectResumed(
+      sbd, s.id, in: s.cwd, claudeSessionId: s.claudeSessionId, after: mark, on: branch, at: tip,
+      sourceLocation: sourceLocation)
+  }
+
+  func expectResumed(
+    _ sbd: Instance, _ id: String, in cwd: String, claudeSessionId: String, after mark: Int64, on branch: String,
+    at tip: String, sourceLocation: SourceLocation
+  ) throws {
+    let now = try sbd.waitFor(id, "the reply after the resume", timeout: 30) {
       $0.lastReply?.hasSuffix("go on") == true
     }
-    #expect(now.cwd == s.cwd, sourceLocation: sourceLocation)
-    #expect(now.claudeSessionId == s.claudeSessionId, sourceLocation: sourceLocation)
-    #expect(try sbd.launchEvents(s.id, after: mark).map(\.kind) == ["resumed"], sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == branch, sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "rev-parse", "HEAD") == tip, sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "status", "--porcelain") == "", sourceLocation: sourceLocation)
+    #expect(now.cwd == cwd, sourceLocation: sourceLocation)
+    #expect(now.claudeSessionId == claudeSessionId, sourceLocation: sourceLocation)
+    #expect(try sbd.launchEvents(id, after: mark).map(\.kind) == ["resumed"], sourceLocation: sourceLocation)
+    #expect(try sbd.git(cwd, "symbolic-ref", "--short", "HEAD") == branch, sourceLocation: sourceLocation)
+    #expect(try sbd.git(cwd, "rev-parse", "HEAD") == tip, sourceLocation: sourceLocation)
+    #expect(try sbd.git(cwd, "status", "--porcelain") == "", sourceLocation: sourceLocation)
   }
 
   /// Resumes the session and checks that sbd refused, launched nothing, made no folder, and left the repo's refs and

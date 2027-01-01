@@ -19,6 +19,10 @@ extension Service {
     defer { if let held { queue.sync { endRecreate(held) } } }
     var files: ReturnedFiles?
     var gone: FolderGone?
+    if let onHost = try beginRecreateOnHost(request, origin: origin) {
+      held = onHost.session.id
+      gone = try recreateOnHost(onHost)
+    }
     if let begun {
       let session = begun.session
       if begun.folderGone {
@@ -93,19 +97,10 @@ extension Service {
       let made = try addWorktree(session, last: last, lastBranch: lastBranch)
       let main = try? mainCheckout(of: session.cwd)
       // A `post-checkout` hook can change the folder's files.
-      let dirty = try? gitOutput(session.cwd, ["--no-optional-locks", "status", "--porcelain"], at: mac)
-        .split(separator: "\n").count
+      let dirty = dirtyCount(session.cwd, at: mac)
       queue.sync {
         if let main { memoryCheckouts[session.cwd] = main }
-        // The folder can switch branches again, so a later delete must not use the branch that an earlier one recorded
-        // as it removed the old folder. `removedBranch` ignores a record that is older than this event.
-        record(session.id, "branch", ["branch": .string(made.branch)])
-        record(
-          session.id, "worktree",
-          [
-            "dirty": dirty.map { .number(Double($0)) } ?? .null, "gone": false, "recreated": .string(session.cwd),
-            "branch": .string(made.branch), "commit": .string(made.commit),
-          ])
+        recordRecreated(session, branch: made.branch, commit: made.commit, dirty: dirty)
       }
       return nil
     } catch let unanswered as GitUnanswered {
@@ -115,9 +110,42 @@ extension Service {
     }
   }
 
-  /// Whether a resume recreates the session's worktree once its folder is gone.
-  func canRecreateWorktree(_ e: Entry) -> Bool {
-    e.session.repo != nil && e.session.host == nil && e.facts.cleanedUp == nil
+  /// The number of uncommitted files in the folder, or nil when git can't tell.
+  func dirtyCount(_ folder: String, at site: any SessionSite) -> Int? {
+    try? gitOutput(folder, ["--no-optional-locks", "status", "--porcelain"], at: site).split(separator: "\n").count
+  }
+
+  /// Records that a resume made the session's worktree again. It runs on the state queue.
+  func recordRecreated(_ session: Session, branch: String, commit: String, dirty: Int?) {
+    // The folder can switch branches again, so a later delete must not use the branch that an earlier one recorded
+    // as it removed the old folder. `removedBranch` ignores a record that is older than this event.
+    record(session.id, "branch", ["branch": .string(branch)])
+    record(
+      session.id, "worktree",
+      [
+        "dirty": dirty.map { .number(Double($0)) } ?? .null, "gone": false, "recreated": .string(session.cwd),
+        "branch": .string(branch), "commit": .string(commit),
+      ])
+  }
+
+  /// Whether a resume recreates the session's worktree, here or on its host, once its folder is gone. Only a session
+  /// whose worktree sbd made has a `repo`.
+  func resumeRecreatesWorktree(_ e: Entry) -> Bool { e.session.repo != nil && e.facts.cleanedUp == nil }
+
+  /// Whether a resume recreates the session's worktree on this Mac once its folder is gone.
+  func canRecreateWorktree(_ e: Entry) -> Bool { e.session.host == nil && resumeRecreatesWorktree(e) }
+
+  /// Throws while sbd removes another session with the same folder. It runs on the state queue.
+  func requireFolderNotBeingDeleted(_ session: Session) throws {
+    guard let deleting = deletingInPlace.flatMap({ entries[$0]?.session }), deleting.siteKey == session.siteKey,
+      deleting.cwd == session.cwd
+    else { return }
+    throw APIError("sbd is removing \(deleting.mention), which has the same folder. Resume again when it is gone.")
+  }
+
+  /// Why a resume can't recreate the worktree of a session whose claude hasn't stopped, or nil.
+  func stillRunsRefusal(_ id: String) -> String? {
+    claudeState(id) == .stopped ? nil : "claude still runs there. Stop it with: sb stop \(id), and resume again."
   }
 
   /// The session whose worktree the request may recreate, with the commit and the branch that sbd last read from its
@@ -128,7 +156,7 @@ extension Service {
     _ request: Request, origin: RequestOrigin
   ) throws -> (session: Session, folderGone: Bool, last: WorktreeHead?, lastBranch: String?, refusal: String?)? {
     // A request that `resumeRequest` refuses must not leave a worktree behind.
-    // A host can name only its own sessions, and sbd recreates only this Mac's worktrees.
+    // A host can name only its own sessions, whose worktrees `beginRecreateOnHost` handles.
     guard case .mac = origin,
       case .session(let id)? = (try? resumeArguments(request.args))?.target, let e = entries[id],
       canRecreateWorktree(e), beingDeletedRefusal(id) == nil, reclaimedFolderRefusal(e.session) == nil
@@ -143,11 +171,7 @@ extension Service {
     // the queue.
     if e.session.reclaim?.state == .reclaiming || restoresInFlight.contains(id) { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
-    if let deleting = deletingInPlace.flatMap({ entries[$0]?.session }), deleting.host == nil,
-      deleting.cwd == e.session.cwd
-    {
-      throw APIError("sbd is removing \(deleting.mention), which has the same folder. Resume again when it is gone.")
-    }
+    try requireFolderNotBeingDeleted(e.session)
     // sbd can't keep a run or a restore that it already dispatched from starting its command in the folder. A job
     // outlives its removed session by up to its kill grace, and a folder that is gone can have another spelling here.
     let mayWorkHere = { [self] (other: String) -> Bool in
@@ -179,9 +203,7 @@ extension Service {
       }
       if let refusal = launchCheck(id).refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
     }
-    let refusal =
-      claudeState(id) == .stopped
-      ? launchCheck(id).refusal : "claude still runs there. Stop it with: sb stop \(id), and resume again."
+    let refusal = stillRunsRefusal(id) ?? launchCheck(id).refusal
     if folderGone, refusal == nil { try markWorktreeResuming(e.session) }
     recreating.insert(id)
     starting.insert(id)
@@ -448,6 +470,7 @@ extension Service {
   /// can read when it can't read the worktree's folder. It throws when one of them exists and sbd can't read it,
   /// because that state may hold the branch.
   private func foldersHolding(_ branch: String, _ common: String, at site: any SessionSite) throws -> [BranchHolder] {
+    guard site.hostName == nil else { return try hostFoldersHolding(branch, common, at: site) }
     func readable(_ path: String) throws {
       guard access(path, R_OK) != 0 else { return }
       let failure = errno
@@ -508,15 +531,17 @@ extension Service {
   /// The refusal while `resume` recreates the session's folder, or nil. Two sessions can share a folder, so
   /// it covers each session in the folder. It runs on the state queue.
   func recreatingRefusal(_ id: String) -> APIError? {
-    guard let session = entries[id]?.session, session.host == nil else { return nil }
-    return recreatingRefusal(folder: session.cwd)
+    guard let session = entries[id]?.session else { return nil }
+    return recreatingRefusal(folder: session.cwd, site: session.siteKey)
   }
 
-  /// The refusal for a folder on this Mac that `resume` is recreating, or a folder inside it, or nil. It runs on the
-  /// state queue.
-  func recreatingRefusal(folder: String) -> APIError? {
+  /// The refusal for a folder that `resume` is recreating, or a folder inside it, or nil. `site` is nil for this Mac.
+  /// Paths on a host match as text, because this Mac can't resolve them. It runs on the state queue.
+  func recreatingRefusal(folder: String, site: SiteKey?) -> APIError? {
     let holder = recreating.first { id in
-      entries[id].map { isFolderPath(folder, atOrInside: $0.session.cwd) } == true
+      guard let session = entries[id]?.session, session.siteKey == site else { return false }
+      return site == nil
+        ? isFolderPath(folder, atOrInside: session.cwd) : isPath(folder, atOrBelow: session.cwd)
     }
     return holder.map { APIError("sbd is recreating the worktree of \(mention($0))") }
   }

@@ -170,6 +170,24 @@ enum TreeShape: String, CaseIterable, Sendable, CustomTestStringConvertible {
     }
   }
 
+  /// A host can hold the same path as this Mac, and each holds a folder of its own there.
+  @Test(arguments: [nil, "mini", "maxi"], [nil, "mini", "maxi"])
+  func aRecreateHoldsItsFolderOnlyOnItsOwnMachine(host: String?, other: String?) throws {
+    try withService(config: ["claude": "/usr/bin/false"]) { service, home in
+      let refuses: Bool = service.queue.sync {
+        for (id, host, cwd) in [("s1", host, "/r/a"), ("s2", other, "/r/a/app")] {
+          var session = Session(id: id, name: id, cwd: cwd, claudeSessionId: "c-\(id)", created: 5)
+          session.host = host
+          service.entries[id] = Service.Entry(session: session)
+        }
+        service.recreating = ["s1"]
+        return service.recreatingRefusal("s2") != nil
+      }
+
+      #expect(refuses == (host == other))
+    }
+  }
+
   @Test(arguments: [false, true])
   func aResumeWaitsForTheRemovalOfASessionWithTheSameFolder(deletes: Bool) throws {
     try withService(config: ["claude": "/usr/bin/false"]) { service, home in
