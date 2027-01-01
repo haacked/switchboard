@@ -445,6 +445,12 @@ enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
       fittedSize(of: HoverCardBody(content: content), offered: HoverCardBody.width).height
     }
 
+    /// The height of a caption outside a card, at the width inside the card's padding. An expected height that comes
+    /// from a card would shrink together with the card's own text.
+    @MainActor private static func captionHeight(_ text: String) -> CGFloat {
+      fittedSize(of: Text(verbatim: text).captionFont(), offered: HoverCardBody.width - 24).height
+    }
+
     /// One text of every title would cut the last ones.
     @MainActor
     @Test(arguments: 1...5)
@@ -462,12 +468,33 @@ enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
         + "Trunk not ready",
       "#130488 Review required, checks success except required-design-approval, in the merge queue; trunk login needed",
     ])
-    func aLongPRLineWraps(_ line: String) {
-      var (short, long) = (content(bare()), content(bare()))
-      short.pr = "#130488 Approved, checks success, Trunk not ready"
-      long.pr = line
+    func aLongPRLineWraps(_ line: String) throws {
+      var card = content(bare())
+      card.pr = line
+      try #require(Self.captionHeight(line) > Self.captionHeight("#130488") + 8)
 
-      #expect(Self.height(long) > Self.height(short) + 8)
+      let shown = try #require(HostedView(HoverCardBody(content: card)).frame(showing: line))
+
+      #expect(abs(shown.height - Self.captionHeight(line)) <= 1)
+    }
+
+    /// The card has no tooltip for a shortened text.
+    @MainActor
+    @Test func aTwoLineTitleProblemAndSummaryShowWhole() throws {
+      var card = content(Self.troubled(1))
+      card.title = "Move the invoices of every region to the new ledger"
+      card.problems[0].title = "macOS integration tests (arm64, release, hardened runtime) failed"
+      card.summary = "waits on the platform team to approve the new runner image"
+      let hosted = HostedView(HoverCardBody(content: card))
+      let inside = HoverCardBody.width - 24
+
+      for (text, font) in [
+        (card.title, Font.headline), (card.problems[0].title, .caption), (try #require(card.summary), .callout),
+      ] {
+        let line = fittedSize(of: Text(verbatim: text).font(font), offered: .greatestFiniteMagnitude)
+        try #require(line.width > inside)
+        #expect((hosted.frame(showing: text)?.height ?? 0) > line.height * 1.8, "\(text)")
+      }
     }
 
     /// The card is the only place that lists the groups, so a cut would hide who still has to approve.
@@ -495,7 +522,13 @@ enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
         satisfied: false,
         groups: (1...80).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
       s.pr = request
-      return content(s)
+      s.cleanup = CleanupStatus(
+        state: .blocked, reason: Array(repeating: "the folder has uncommitted files", count: 8).joined(separator: ", "))
+      var card = content(s)
+      card.pr =
+        "#130488 Review required, checks success except required-design-approval and required-platform-approval, "
+        + "Trunk not ready"
+      return card
     }
 
     /// The session's panel takes no pointer, so it can't scroll. Its room is the screen above or below the row.
@@ -508,32 +541,42 @@ enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
       try #require(height < whole)
       let last = try #require(card.summary ?? card.problems.last?.title ?? card.pr)
       let hosted = HostedView(HoverCardRoom(height: height) { HoverCardBody(content: card) })
+      let roomy = HostedView(HoverCardBody(content: card))
 
       let title = try #require(hosted.frame(showing: card.title))
       let end = try #require(hosted.frame(showing: last))
+      let shown = title.union(end).height
       // The card pads its text by 12 points on each side.
-      #expect(title.union(end).height <= height - 24)
-      #expect(end.height > 8)
-      for line in [card.pr].compactMap({ $0 }) + card.problems.map(\.title) {
-        #expect((hosted.frame(showing: line)?.height ?? 0) > 8, "\(line)")
+      #expect(shown <= height - 24)
+      // Each of the two notes can leave less than a line of the room empty.
+      #expect(shown > height - 24 - 2 * Self.captionHeight("x"))
+      try #require(card.notes.count == 2)
+      for note in card.notes {
+        #expect((hosted.frame(showing: note)?.height ?? 0) > 8, "\(note.prefix(40))")
+      }
+      for line in [card.title] + [card.pr, card.summary].compactMap({ $0 }) + card.problems.map(\.title) {
+        let whole = try #require(roomy.frame(showing: line), "\(line)")
+        #expect(abs((hosted.frame(showing: line)?.height ?? 0) - whole.height) <= 1, "\(line)")
       }
     }
 
-    /// A card that fits its room keeps every group, as `eachCodeOwnerGroupShows` measures without a room.
+    /// A card that fits its room keeps every group.
     @MainActor
     @Test(arguments: [4, 14, 80])
-    func aCardThatFitsItsRoomKeepsItsNotesWhole(_ groups: Int) {
+    func aCardThatFitsItsRoomKeepsItsNotesWhole(_ groups: Int) throws {
       var s = bare()
       s.pr = pr()
       s.pr?.codeOwners = CodeOwnerStatus(
         satisfied: false,
         groups: (1...groups).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
       let card = content(s)
-      let whole = Self.height(card)
+      let note = try #require(card.notes.first)
+      let room = HoverCardRoom(height: Self.height(card)) { HoverCardBody(content: card) }
 
-      let inRoom = NSHostingView(rootView: HoverCardRoom(height: whole) { HoverCardBody(content: card) }).fittingSize
+      let shown = try #require(HostedView(room).frame(showing: note))
 
-      #expect(inRoom.height == whole)
+      #expect(note.contains("@acme/payments-platform-\(groups)"))
+      #expect(abs(shown.height - Self.captionHeight(note)) <= 1)
     }
 
     @Test func aFolderOffItsBranchSaysSo() {
