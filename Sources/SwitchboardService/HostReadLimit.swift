@@ -67,6 +67,9 @@ struct HostReadLimit: Sendable {
 
   var hasPassed: Bool { work.uptime() > deadline }
 
+  /// Whether the limit of the request on this thread passed, so sbd refused its commands and the host may be free.
+  static var requestPassed: Bool { request?.hasPassed == true }
+
   /// The seconds until the deadline, which are negative once it passed.
   var remaining: Double {
     (Double(deadline.uptimeNanoseconds) - Double(work.uptime().uptimeNanoseconds)) / 1e9

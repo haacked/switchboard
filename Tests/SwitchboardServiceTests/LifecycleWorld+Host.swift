@@ -148,6 +148,8 @@ final class SimShell: HostShell, @unchecked Sendable {
     guard sim.checkThread("the host command \(argv.prefix(6))"), !sbd.dead else { throw SimSbd.Died() }
     try requireOpen()
     try awaitTurn(deadline.map(Self.microseconds))
+    // It throws for each command that the real shell refuses before it sends.
+    _ = try RemoteShellProtocol.request(seq: 1, argv: argv, env: env, input: nil, timeout: timeout)
     sim.takeOneMillisecond()
     let isTmux = argv[0] == world.host.tmuxPath
     world.noteSent(argv[0], Array(argv.dropFirst()), to: world.host)

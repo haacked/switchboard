@@ -245,6 +245,8 @@ public final class Service {
     var connection: Int?
     /// How long sbd waits before it tries again on the same connection.
     var delayMs: Int64
+    /// Whether the host never got the start, so no claude can run since `at`.
+    var unsent = false
   }
 
   /// A message on its way to claude.
@@ -381,7 +383,8 @@ public final class Service {
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
   func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
     let text = "\(error)"
-    var delay = Self.relaunchRetryMs
+    // No retry can send such a command. A new message or a request of the user tries again.
+    var delay = error is HostCommandInvalid ? .max : Self.relaunchRetryMs
     if let last = entries[id]?.relaunchFailure, sameError(last.error, text) {
       // Two waits can fail together, before any retry.
       let early = now - last.at < last.delayMs
@@ -2690,11 +2693,7 @@ public final class Service {
     do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
       if let key = entries[id]?.session.siteKey {
         if error.unsent {
-          // A request's own limit can refuse a command that the host would take now, so the tick still tries.
-          if HostReadLimit.request == nil {
-            siteStates[key, default: SiteState()].unsentStart = StartRetry(
-              at: nowMs(), connection: entries[id].flatMap(linkConnection), delayMs: Self.relaunchRetryMs)
-          }
+          noteUnsentStart(id)
         } else if wasRead {
           forgetPanes(onSite: key)
         }
@@ -2837,7 +2836,9 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
-    // `relaunchFailure` stays, so the delay grows when this claude exits early too.
+    // `relaunchFailure` stays, so the delay grows when this claude exits early too. This launch was sent, so a failure
+    // that allows no retry is over.
+    if entries[id]?.relaunchFailure?.delayMs == .max { entries[id]?.relaunchFailure = nil }
     let messageWaits = entries[id]?.pending.isEmpty == false
     entries[id]?.launchedForMessage = messageWaits
     entries[id]?.pasteBeganSinceLaunch = false

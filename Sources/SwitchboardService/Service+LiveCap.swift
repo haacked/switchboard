@@ -157,6 +157,14 @@ extension Service {
     waits(e, after: e.session.siteKey.flatMap { siteStates[$0]?.unsentStart }, now: now)
   }
 
+  /// Starts the wait of `siteHoldsStarts` after a start or its folder check was not sent, unless the request's own limit
+  /// refused it.
+  func noteUnsentStart(_ id: String) {
+    guard !HostReadLimit.requestPassed, let e = entries[id], let key = e.session.siteKey else { return }
+    siteStates[key, default: SiteState()].unsentStart = StartRetry(
+      at: nowMs(), connection: linkConnection(e), delayMs: Self.relaunchRetryMs, unsent: true)
+  }
+
   /// Whether `siteHoldsStarts` holds a start that sbd makes on its own. A request's start is never held.
   func holdsOwnStart(_ id: String, trigger: LaunchTrigger, now: Int64) -> Bool {
     HostReadLimit.request == nil && !trigger.userCaused && entries[id].map { siteHoldsStarts($0, now: now) } == true
@@ -228,15 +236,16 @@ extension Service {
           entries[id]?.queuedTrigger = trigger
           entries[id]?.jumpedAt = jumped
           entries[id]?.unansweredStart = unanswered
-          if error.unsent, HostReadLimit.request != nil {
-            // The request's own limit can have refused the start, so the next tick tries this host's starts.
+          if error.unsent, HostReadLimit.requestPassed {
+            // The request's own limit refused the start, so the next tick tries this host's starts.
             logLine("can't start queued \(id) in this request: \(error)")
             break
           }
           let connection = entries[id].flatMap(linkConnection)
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
           entries[id]?.unansweredStart = StartRetry(
-            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
+            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs),
+            unsent: error.unsent)
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")

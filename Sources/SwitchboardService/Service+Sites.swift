@@ -349,7 +349,8 @@ extension Service {
     for id in sessionsShownRunning(s, onSite: key) {
       entries[id]?.seenRunning = s.taken
       // The answer to the start and claude's SessionStart can both be lost.
-      noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
+      let lost = entries[id]?.unansweredStart.flatMap { $0.unsent ? nil : $0.at }
+      noteStarted(id, at: lost ?? s.taken)
       noteSeenAfterUnreadSend(id, readAt: s.taken)
     }
   }

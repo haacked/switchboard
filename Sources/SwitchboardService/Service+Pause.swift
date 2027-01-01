@@ -596,13 +596,18 @@ extension Service {
     if let refusal = beingDeletedRefusal(id) { throw refusal }
     if by == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     try requireRead(id)
+    // Each command below can hold the state queue until its deadline. The pause still ends, because a condition on
+    // another session's state can stop being met. The start checks the folder later.
+    func held() -> Bool { claudeState(id) == .stopped && holdsOwnStart(id, trigger: trigger, now: nowMs()) }
     var folderGone = gone
     do {
-      if gone == nil { try requireFolder(session) }
+      if gone == nil, !held() { try requireFolder(session) }
     } catch let gone as FolderGone {
       folderGone = gone
+    } catch let error as HostUnread where error.unsent {
+      guard held() else { throw error }
     }
-    let ended = try endPause(id, pause, outcome: outcome, by: by, from: from)
+    let ended = try endPause(id, pause, outcome: outcome, by: by, from: from, startHeld: held())
     try sendResume(
       id, ended, outcome: outcome, message: message, trigger: trigger, by: MessageAuthor(by), from: from,
       folderGone: folderGone)
@@ -618,12 +623,15 @@ extension Service {
     var stopIssued: Bool
     var stopTriedAt: Int64?
     var watch: Box<PauseWatch>?
+    /// Whether `holdsOwnStart` held claude's start when the pause ended.
+    var startHeld: Bool
   }
 
   /// Clears the session's pause and records `unpaused`. The caller has checked the session's folder. It changes
   /// nothing when the host became unread since, or when the store can't save the session.
-  private func endPause(_ id: String, _ pause: Pause, outcome: String?, by: Author?, from: String?) throws -> EndedPause
-  {
+  private func endPause(
+    _ id: String, _ pause: Pause, outcome: String?, by: Author?, from: String?, startHeld: Bool
+  ) throws -> EndedPause {
     let claudeWas = try claudeStateAfterFolderCheck(id)
     let encoded = try JSON(encoding: pause)
     let now = nowMs()
@@ -639,7 +647,7 @@ extension Service {
     }
     let ended = EndedPause(
       pause: pause, claudeWas: claudeWas, stopIssued: entries[id]?.pauseStopIssued == true,
-      stopTriedAt: entries[id]?.pauseStopTriedAt, watch: entries[id]?.facts.pauseWatch)
+      stopTriedAt: entries[id]?.pauseStopTriedAt, watch: entries[id]?.facts.pauseWatch, startHeld: startHeld)
     entries[id]?.pauseStopIssued = false
     entries[id]?.pauseStopTriedAt = nil
     var data: [String: JSON] = ["pause": encoded, "by": .string(by?.rawValue ?? "sbd")]
@@ -649,7 +657,7 @@ extension Service {
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     // The link can close at any time off the state queue, so this takes the state that was read above.
     settleExitedLaunch(id, claude: claudeWas)
-    refreshClaudeDeadMessage(id)
+    if !startHeld { refreshClaudeDeadMessage(id) }
     return ended
   }
 
@@ -675,8 +683,7 @@ extension Service {
   /// a `HostReadLimit.request`, it returns instead when that start got no answer from the host. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
   /// into the queue before the start, so claude doesn't run when the pause comes back.
-  /// A stopped claude whose host became unread since the pause ended, or whose start `holdsOwnStart` holds, starts on a
-  /// later tick.
+  /// A stopped claude whose host became unread since the pause ended, or whose start is held, starts on a later tick.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
     by author: MessageAuthor, from: String?, folderGone: FolderGone?
@@ -721,7 +728,7 @@ extension Service {
       } catch { failure = error }
     }
     try queueText()
-    if failure == nil, claudeState(id) == .stopped, !holdsOwnStart(id, trigger: trigger, now: nowMs()) {
+    if failure == nil, claudeState(id) == .stopped, !ended.startHeld {
       do {
         try launch(id, prompt: nil, trigger: trigger)
         keepTriggerWhileStopped()

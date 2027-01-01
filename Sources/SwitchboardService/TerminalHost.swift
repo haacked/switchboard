@@ -426,8 +426,8 @@ final class TerminalHost {
   /// each one that the session lacks. This unsets each one that `env` lacks,
   /// except a value that tmux copied from a terminal, such as a forwarded
   /// SSH_AUTH_SOCK. When macOS refuses a terminal, this replaces the pane,
-  /// which loses its scrollback. This closes the pane and throws when that
-  /// fails, or when tmux can't start the program for another reason and
+  /// which loses its scrollback. This closes the pane and throws when the host
+  /// ran that and it failed, or when tmux can't start the program for another reason and
   /// leaves the pane broken.
   func respawn(_ name: String, cwd: String, env: [String: String], command: String?) throws {
     try respawn(name, cwd: cwd, env: env, arguments: command.map { [$0] } ?? [])
@@ -498,7 +498,8 @@ final class TerminalHost {
             + closeBrokenArgs(broken))
       }
     } catch {
-      closeBrokenPane(broken)
+      // A start that was not sent must leave the panes as the last read showed them, so the next try can use them.
+      if !error.sentNothingToHost { closeBrokenPane(broken) }
       throw error
     }
   }

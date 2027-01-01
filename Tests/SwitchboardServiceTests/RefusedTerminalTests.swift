@@ -59,9 +59,9 @@ private func removeFolder(of path: String) {
 }
 
 /// This Mac, with two hooks on its tmux commands. `answer` sees a command first, and tmux doesn't run when it returns
-/// a result. `after` runs once tmux has run a command. Neither hook sees a command that a hook runs.
+/// a result or throws. `after` runs once tmux has run a command. Neither hook sees a command that a hook runs.
 private final class HookedMachine: InertMachine, @unchecked Sendable {
-  var answer: ([String]) -> CommandResult? = { _ in nil }
+  var answer: ([String]) throws -> CommandResult? = { _ in nil }
   var after: ([String]) -> Void = { _ in }
   var seen: [[String]] = []
   private var inHook = false
@@ -75,8 +75,10 @@ private final class HookedMachine: InertMachine, @unchecked Sendable {
     let command = Array(args.dropFirst(4))
     seen.append(command)
     inHook = true
-    let answered = answer(command)
-    inHook = false
+    let answered = try {
+      defer { inHook = false }
+      return try answer(command)
+    }()
     if let answered { return answered }
     let result = try run()
     inHook = true
@@ -395,6 +397,24 @@ struct RefusedTerminalTests {
 
     try bench.expectRunning()
     try bench.expectServerSurvived()
+  }
+
+  /// The last read of the host still shows the pane after a start that was not sent, so the pane has to stay.
+  @Test(arguments: ["show-options", "new-window"])
+  func aBrokenPaneStaysWhenItsReplacementWasNotSent(refused: String) throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    try bench.createBrokenPane()
+    bench.machine.answer = { if $0.first == refused { throw RemoteShell.notSent } else { nil } }
+
+    #expect(throws: HostCommandNotSent.self) {
+      try bench.host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60")
+    }
+
+    #expect(try bench.pane()?.dead == true)
+    bench.machine.answer = { _ in nil }
+    try bench.host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60")
+    try bench.expectRunning()
   }
 
   @Test func aPlaceholderThatStillRunsReadsAsDead() throws {

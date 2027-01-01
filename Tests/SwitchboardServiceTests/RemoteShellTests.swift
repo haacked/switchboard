@@ -776,15 +776,15 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     let finished = DispatchSemaphore(value: 0)
     let lock = NSLock()
     var failure: (any Error)?
-    let started = DispatchSemaphore(value: 0)
+    let ran = "\(folder)/ran"
     // A global queue can take seconds to give this block a thread while other tests block theirs.
     Thread.detachNewThread {
-      started.signal()
-      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { failure = error } }
+      do { _ = try t.run(["/bin/sh", "-c", ": >'\(ran)'; exec sleep 30"], deadline: nil) } catch {
+        lock.withLock { failure = error }
+      }
       finished.signal()
     }
-    started.wait()
-    Thread.sleep(forTimeInterval: 0.5)
+    try #require(waitUntil(seconds: 20) { FileManager.default.fileExists(atPath: ran) })
 
     kill(t.shell.pid, SIGKILL)
 
@@ -894,17 +894,17 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let t = try TestShell.start(program, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": folder])
     let pid = Int(t.shell.pid)
-    let started = DispatchSemaphore(value: 0)
+    let ran = "\(folder)/ran"
     let finished = DispatchSemaphore(value: 0)
     let lock = NSLock()
     var failure: (any Error)?
     Thread.detachNewThread {
-      started.signal()
-      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { failure = error } }
+      do { _ = try t.run(["/bin/sh", "-c", ": >'\(ran)'; exec sleep 30"], deadline: nil) } catch {
+        lock.withLock { failure = error }
+      }
       finished.signal()
     }
-    started.wait()
-    Thread.sleep(forTimeInterval: 0.5)
+    try #require(waitUntil(seconds: 20) { FileManager.default.fileExists(atPath: ran) })
 
     t.shell.close()
 

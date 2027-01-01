@@ -2476,7 +2476,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
 
   /// What sbd knew before a read showed the session's claude running.
   enum Before: CaseIterable {
-    case unansweredTry, openOfUnreadHost, directLaunch, alreadyStarted
+    case unansweredTry, unsentTry, openOfUnreadHost, directLaunch, alreadyStarted
   }
 
   /// The answer to the start and claude's SessionStart can both get lost. The next launch then has to resume.
@@ -2485,9 +2485,9 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     try withQueuedStart(.missing, script: "exit 0") { service, facts in
       var queued = try entry(service)
       queued.session.started = before == .alreadyStarted
-      if before == .unansweredTry {
+      if before == .unansweredTry || before == .unsentTry {
         queued.unansweredStart = Service.StartRetry(
-          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs)
+          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs, unsent: before == .unsentTry)
       }
       if before == .directLaunch { queued.queuedSince = nil }
       let began = nowMs()
@@ -2501,7 +2501,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       let starts = try recordedStarts(service)
       switch before {
       case .unansweredTry: #expect(starts == [5_000])
-      case .openOfUnreadHost, .directLaunch: #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
+      case .unsentTry, .openOfUnreadHost, .directLaunch: #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
       case .alreadyStarted: #expect(starts.isEmpty)
       }
     }
@@ -2577,15 +2577,16 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   }
 
   /// The hook refuses only the first command that creates a pane, so a try of s2's start would create one.
-  @Test(.timeLimit(.minutes(1)))
-  func aBusyShellKeepsBothStartsOfATickAndTriesOnlyTheFirst() throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aBusyShellKeepsBothStartsOfATickAndTriesOnlyTheFirst(inRequestWithTimeLeft: Bool) throws {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
       queueSecond(in: service, facts)
       #expect(service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()).starts } == ["s1", "s2"])
       refuseNextStart(ssh)
 
-      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      let limit = inRequestWithTimeLeft ? HostReadLimit(seconds: 60) : nil
+      service.queue.sync { HostReadLimit.$request.withValue(limit) { service.runQueuedStarts(now: nowMs()) } }
 
       try #require(ssh.ran)
       let entries = service.queue.sync { service.entries }
@@ -2721,9 +2722,10 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// The condition of each pause ends in the same tick. The hook refuses only the first try.
-  @Test(.timeLimit(.minutes(1)))
-  func pausesThatEndTogetherTryOneStartWhileTheShellIsBusy() throws {
+  /// The condition of each pause ends in the same tick. The hook refuses only the first command that it matches, so
+  /// another try would start claude.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func pausesThatEndTogetherTryOneStartWhileTheShellIsBusy(refusesFolderCheck: Bool) throws {
     let ssh = AnswerHookSSH()
     let pause = Pause(by: .you, since: 1, until: Wait(id: "w1", kind: .date, until: 1, created: 0))
     try withStartingPane(.missing, script: "exit 0", runtime: ssh.runtime, { $0.session.pause = pause }) {
@@ -2732,12 +2734,21 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       try service.queue.sync {
         for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
       }
-      refuseNextStart(ssh)
+      var checkedAgain = false
+      if refusesFolderCheck {
+        let check = RemoteShellProtocol.exists("\(facts.home)/work")
+        ssh.beforeSend(where: { $0 == check }) { try Unsent.shellBusy.refuse(on: $0) }
+        ssh.afterAnswer(to: check) { checkedAgain = true }
+      } else {
+        refuseNextStart(ssh)
+      }
 
       try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
 
       try #require(ssh.ran)
+      #expect(!checkedAgain, "sbd checked the second folder behind the same busy shell")
       #expect(startCommands(facts) == 0, "sbd tried the second start")
+      // The condition can stop being met before the host is free, so neither pause waits for it.
       for id in ["s1", "s2"] {
         let e = try #require(service.queue.sync { service.entries[id] })
         #expect(e.session.pause == nil)
@@ -2745,8 +2756,25 @@ private func startCommands(_ facts: BoxFacts) -> Int {
         #expect(e.resumeLaunch == .wait)
       }
 
-      try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs) }
-      #expect(startCommands(facts) == 1)
+      for id in ["s1", "s2"] {
+        try onQueue(service) { service.relaunchIfDue(id, now: nowMs() + Service.relaunchRetryMs) }
+      }
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  /// With a full live cap, a launch checks the folder before it queues the start.
+  @Test(.timeLimit(.minutes(1)))
+  func aFolderCheckThatWasNotSentHoldsTheHostsStarts() throws {
+    let ssh = AnswerHookSSH()
+    try withStartingPane(.missing, script: "exit 0", runtime: ssh.runtime, { _ in }) { service, facts in
+      let check = RemoteShellProtocol.exists("\(facts.home)/work")
+      ssh.beforeSend(where: { $0 == check }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      #expect(throws: HostUnread.self) { try onQueue(service) { _ = try service.requireStartable("s1") } }
+
+      #expect(ssh.ran)
+      #expect(service.queue.sync { service.siteHoldsStarts(service.entries["s1"]!, now: nowMs()) })
     }
   }
 
@@ -2798,9 +2826,16 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   @Test(.timeLimit(.minutes(1)))
   func aStartWhoseFolderHoldsANulLeavesTheQueue() throws {
     try withQueuedStart(.missing, script: "exit 0") { service, facts in
-      service.queue.sync { service.entries["s1"]?.session.cwd = "\(facts.home)/a\0b" }
+      service.queue.sync {
+        service.entries["s1"]?.session.cwd = "\(facts.home)/a\0b"
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "next", sent: nil)]
+        service.entries["s1"]?.resumeLaunch = .send
+      }
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let inADay = nowMs() + 86_400_000
+      #expect(Service.relaunchTrigger(try entry(service), now: inADay) == nil, "the tick would try the start again")
 
       let e = try entry(service)
       #expect(e.queuedSince == nil && e.unansweredStart == nil)
