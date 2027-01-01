@@ -204,34 +204,31 @@ extension Service {
   }
 
   /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. A card
-  /// that the restart of sbd removed opens again first. It holds one request for each event, so a second hook with the id
-  /// can't replace the first. It runs on the state queue.
+  /// that the restart of sbd removed opens again first. The first hook with the id takes the event's entry, so a second
+  /// hook with the id gets no card and can't replace the first. It runs on the state queue.
   private func holdForSpooledCard(
     _ id: HostEventID, of session: String, hookGone: @escaping () -> Bool
   ) throws -> (card: Int64, request: HeldRequest)? {
-    let key = HostAsk.Key(session: session, event: id)
-    guard let card = spooledCards[key] else { return nil }
-    if card.removedByRestart {
-      guard !hookGone() else { return nil }
-      try reopen(card.id, of: session)
-    }
-    spooledCards[key] = nil
+    guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
+    if card.removedByRestart { try reopen(card.id, of: session, unless: hookGone) }
     return hold(card.id, of: session, hookGone: hookGone)
   }
 
-  /// Opens a card that the restart of sbd removed, unless the session's log shows that an event closed it since. The log
-  /// doesn't hold the removal, so its replay still has the card open.
-  private func reopen(_ card: Int64, of id: String) throws {
+  /// Opens a card that the restart of sbd removed, unless the session's log shows that an event closed it since, or the
+  /// hook is gone. The log doesn't hold the removal, so its replay still has the card open. The read of the log takes
+  /// time, so the check of the hook comes after it.
+  private func reopen(_ card: Int64, of id: String, unless hookGone: () -> Bool) throws {
     guard let session = entries[id]?.session,
-      let logged = try replayedLog(session).replay.facts.cards.first(where: { $0.id == card })
+      let logged = try replayedLog(session).facts.cards.first(where: { $0.id == card }),
+      !hookGone()
     else { return }
     entries[id]?.facts.reopen(logged)
   }
 
   /// Keeps the session's cards for their hooks again after a restart of sbd, by the ids that the store holds. `logged`
   /// holds the cards from before the restart removed any. A hook that arrived before the restart lost its connection and
-  /// never comes back, so its card stays kept until it closes, or until the session is removed when the restart removed
-  /// the card. An event from a build that stored no id keeps no card.
+  /// never comes back, so its card stays kept until it closes. One that the restart removed stays kept until the session
+  /// is removed or the store rejects an event of the session. An event from a build that stored no id keeps no card.
   func keepSpooledCardsAfterRestart(of session: Session, logged: [Card]) throws {
     guard session.siteKey != nil else { return }
     for card in logged where !card.outlivesTurn {

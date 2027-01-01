@@ -591,7 +591,8 @@ public final class Service {
   /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. A restart of
   /// sbd adds every card of a host's event that was open before it, because the store doesn't tell whether the hook
   /// arrived. Each one leaves when its hook arrives or when its session is removed. One that the restart did not remove
-  /// also leaves when sbd keeps another after it closed.
+  /// also leaves when sbd keeps another after it closed. One that the restart removed also leaves when the store
+  /// rejects an event of its session.
   var spooledCards: [HostAsk.Key: SpooledCard] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
@@ -1819,6 +1820,8 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
+      // The log now lacks an event that the facts hold, so its replay can't show that a removed card is still open.
+      spooledCards = spooledCards.filter { $0.key.session != id || !$0.value.removedByRestart }
       var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
       // The facts tell two rejected replies apart by their ids. The store gives no negative id.
       if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }

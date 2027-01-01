@@ -442,7 +442,7 @@ private struct LiveHook {
 
   /// What sbd records between the restart and the hook that leaves the hook's prompt open.
   enum OtherEvent: String, CaseIterable, CustomTestStringConvertible {
-    case spooledCardOfAnotherSession, resultOfAnotherCall
+    case spooledCardOfAnotherSession, resultOfAnotherCall, rejectedEventOfAnotherSession
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: OtherEvent.allCases)
@@ -459,6 +459,8 @@ private struct LiveHook {
         try #require(cards(service, of: "s2").count == 1)
       case .resultOfAnotherCall:
         service.queue.sync { _ = service.record("s1", "PostToolUse", .object(touch)) }
+      case .rejectedEventOfAnotherSession:
+        rejectEvent("idle", of: "s2", in: service)
       }
       try #require(saysToAnswerInTheTerminal(service))
 
@@ -500,6 +502,114 @@ private struct LiveHook {
       #expect(service.queue.sync { service.held.isEmpty })
       let closed = try service.queue.sync { try service.store.events(session: "s1", kinds: ["card_closed"]) }
       #expect(closed.isEmpty)
+    }
+  }
+
+  /// The shim sends one request for each event, so a later request with the id is not the card's hook.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aHookThatArrivesGoneLeavesItsCardToNoLaterRequest(removedByTheRestart: Bool) throws {
+    let hook = Hook(call: removedByTheRestart ? fetch : touch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+
+      #expect(try LiveHook(service, hook, gone: true).response().result == [:])
+      #expect(try LiveHook(service, hook).response().result == [:])
+
+      #expect(cards(service).isEmpty == removedByTheRestart)
+      #expect(service.queue.sync { service.held.isEmpty && service.spooledCards.isEmpty })
+    }
+  }
+
+  /// The log's replay lacks an event that the store rejected, and the live session applied that event.
+  @Test(.timeLimit(.minutes(1)), arguments: ["idle", "note"])
+  func aHookOpensNoRemovedCardAfterTheStoreRejectedAnEventOfItsSession(_ kind: String) throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      rejectEvent(kind, of: "s1", in: service)
+
+      #expect(try LiveHook(service, hook).response().result == [:])
+      #expect(cards(service).isEmpty)
+      #expect(service.queue.sync { service.held.isEmpty })
+    }
+  }
+
+  /// Records an event that the store refuses, so only the live session applies it.
+  private func rejectEvent(_ kind: String, of session: String, in service: Service) {
+    service.queue.sync {
+      service.store.beforeWrite = { sql, _ in
+        if sql.hasPrefix("INSERT INTO events") { throw APIError("the test refuses the event") }
+      }
+      _ = service.record(session, kind)
+      service.store.beforeWrite = nil
+    }
+  }
+
+  /// The check of the log only reads the store, so a store that can't save a snapshot costs the hook nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aHookOpensItsRemovedCardWhileTheStoreRefusesSnapshots() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      service.queue.sync {
+        // The snapshot from the restart is one event behind the log, so a refresh would save it.
+        _ = service.record("s1", "PostToolUse", .object(touch))
+        service.store.beforeWrite = { sql, _ in
+          if sql.contains("INTO snapshots") { throw APIError("the test refuses the snapshot") }
+        }
+      }
+
+      let request = LiveHook(service, hook)
+      #expect(try allow(service, heldCard(service)) == "hook")
+      #expect(try request.response().result != [:])
+    }
+  }
+
+  /// The read of the log takes time, and the link can drop during it. A hook whose prompt closed needs no check.
+  @Test(.timeLimit(.minutes(1)))
+  func sbdReadsTheLogBeforeItChecksThatTheHookIsOpen() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      service.queue.sync { _ = service.record("s1", "Stop") }
+      let checked = LockedFlag()
+
+      let response = try onLargeStack {
+        service.handle(Request(op: "hook", args: hook.args), origin: .remote(mini)) {
+          checked.set(true)
+          return false
+        }
+      }
+
+      #expect(response.result == [:])
+      #expect(!checked.value)
+    }
+  }
+
+  /// The session's open prompt is the newer call's, and its card stays removed.
+  @Test(.timeLimit(.minutes(1)))
+  func anAnsweredCardLeavesTheReasonOfAnotherRemovedCardsPrompt() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      let newer = Hook(
+        id: hook.id.replacingOccurrences(of: "abcd", with: "abce"),
+        call: tool("WebFetch", ["url": "https://example.org"]))
+      try spool(newer, for: service)
+      try recordSpool()
+      try #require(cards(service).count == 2)
+      try restart(service)
+      try #require(saysToAnswerInTheTerminal(service))
+
+      let request = LiveHook(service, hook)
+      #expect(try allow(service, heldCard(service)) == "hook")
+      #expect(try request.response().result != [:])
+
+      #expect(saysToAnswerInTheTerminal(service))
     }
   }
 

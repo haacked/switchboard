@@ -671,10 +671,10 @@ extension SessionFacts {
     }
   }
 
-  /// Puts back a card that `closeHook` removed, in the order of the cards' events.
+  /// Puts back a card that `closeHook` removed, in the order of the cards' events. `cardGone` stays, because it can
+  /// explain the prompt of another card that `closeHook` removed.
   public mutating func reopen(_ card: Card) {
     cards.insert(card, at: cards.firstIndex { $0.id > card.id } ?? cards.endIndex)
-    cardGone = nil
   }
 
   /// Whether the event is a prompt that the user wrote, not a subagent's
