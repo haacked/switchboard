@@ -18,10 +18,6 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
 
   private static let noun = "report"
 
-  /// How long a claim that sbd sent can take to land in PostHog. The client stops waiting after 30 s, but PostHog
-  /// can still apply the claim after that, for example once a lock that it waits for frees.
-  static let claimLandsMs: Int64 = 10 * 60_000
-
   init(service: Service, poller: SelfDrivingPoller) {
     self.service = service
     self.poller = poller
@@ -243,13 +239,13 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
 
   /// Reads the report. Only an agent claim under sbd's client name is sbd's, and it must be the recorded claim when
   /// the record has one. Any other holder isn't sbd's. While the report shows no claim of sbd's, a record whose claim
-  /// sbd never saw land stays until `claimLandsMs` after sbd wrote it, because PostHog can apply a claim or a
+  /// sbd never saw land stays until `ItemLinks.claimLandsMs` after sbd wrote it, because PostHog can apply a claim or a
   /// takeover after sbd stopped waiting.
   private func reconcile(_ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome {
     let client = try checkedClient(link, pass)
     let holder = try holder(in: client.report(id: link.itemId), client)
     if link.token == nil, holder?.isSwitchboards != true, let created = link.createdMs,
-      nowMs() - created < Self.claimLandsMs
+      nowMs() - created < ItemLinks.claimLandsMs
     {
       throw APIError("PostHog shows no claim of sbd's on the report yet, and sbd's claim may still land")
     }
@@ -285,7 +281,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
   /// gets no client and waits.
   private func checkedClient(_ link: ItemLink, _ pass: LinkPass) throws -> PostHogClient {
     let configured = poller.currentSettings.url
-    guard SelfDriving.sameEndpoint(link.server, configured) else {
+    guard MCPEndpoint.same(link.server, configured) else {
       throw SelfDrivingError(
         code: .other,
         message:

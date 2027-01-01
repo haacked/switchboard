@@ -329,6 +329,13 @@ struct WorkItemRows: View {
   /// The first word of the list's click anchor. The ids of the list's items follow it.
   static let anchor = "item-rows"
 
+  /// The line under an item's title. It leaves out an id that is a UUID, which would push the rest out of the row.
+  static func caption(_ item: WorkItem, now: Int64 = nowMs()) -> String {
+    let id = UUID(uuidString: item.id) == nil ? item.id : nil
+    let age = item.createdAt.flatMap(Transcript.milliseconds).map { ago($0, now: now) }
+    return ([id] + item.caption + [age]).compactMap { $0 }.joined(separator: " · ")
+  }
+
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let sections: [WorkItemSection]
@@ -375,7 +382,7 @@ private struct WorkItemRow: View {
     HStack(alignment: .top, spacing: Spacing.small) {
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: item.title).fontWeight(.medium).lineLimit(2)
-        Text(verbatim: ([item.id] + item.caption).joined(separator: " · ")).secondaryCaption().lineLimit(1)
+        Text(verbatim: WorkItemRows.caption(item)).secondaryCaption().lineLimit(1)
         if !item.badges.isEmpty {
           HStack(spacing: Spacing.xSmall) {
             ForEach(Array(item.badges.prefix(Self.maxBadges).enumerated()), id: \.offset) {
@@ -455,7 +462,7 @@ struct WorkItemDetailPane: View {
     let state = model.itemState(item)
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(verbatim: item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
+        Text(verbatim: state.detail?.heading ?? item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
         if !item.badges.isEmpty {
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Spacing.xSmall) {
@@ -507,8 +514,10 @@ struct WorkItemDetailPane: View {
     .onChange(of: item) { model.loadItem(item) }
   }
 
-  static func facts(_ item: WorkItem) -> [String] {
-    [item.status, item.repo].compactMap { $0 } + ages(opened: nil, updated: item.updatedAt) + item.caption
+  static func facts(_ item: WorkItem, now: Int64 = nowMs()) -> [String] {
+    let named = [item.status, item.repo].compactMap { $0 }
+    return named + ages(opened: item.createdAt, updated: item.updatedAt, now: now)
+      + item.caption.filter { !named.contains($0) }
   }
 
   static func holderLine(_ holder: WorkItemHolder, now: Int64) -> String {
@@ -579,7 +588,7 @@ private struct WorkItemFields: View {
 }
 
 /// The source's actions as buttons, or in one menu when the buttons don't fit. An action with a `confirm` text asks
-/// first.
+/// first. An action that answered a URL shows Open in its place, and the problem that the tracker named with it.
 private struct WorkItemActions: View {
   @EnvironmentObject var model: BoardModel
   @State private var confirming: SourceDescriptor.Action?
@@ -588,20 +597,25 @@ private struct WorkItemActions: View {
 
   var body: some View {
     let state = model.itemState(item)
+    let shown = source.actions.filter { state.actionResults[$0.id] != nil || model.offersItemAction($0, on: item) }
+    let problems = Self.problems(source.actions, state.actionResults)
     VStack(alignment: .leading, spacing: Spacing.xSmall) {
       HStack(spacing: Spacing.small) {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: Spacing.small) { buttons }
-          Menu("Actions") { buttons }.fixedSize()
+        if !shown.isEmpty {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) { buttons(shown, state) }
+            Menu("Actions") { buttons(shown, state) }.fixedSize()
+          }
         }
-        .disabled(state.runningAction != nil)
         if state.runningAction != nil { ProgressView().controlSize(.small) }
       }
-      if let error = state.actionError {
-        Text(verbatim: error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+      ForEach([problems, state.actionError].compactMap { $0 }, id: \.self) {
+        Text(verbatim: $0).foregroundStyle(.red).font(.caption).textSelection(.enabled)
       }
     }
     .announcesRefusal(state.actionError)
+    .announcesRefusal(problems)
+    .onChange(of: state.actionResults) { old, new in announceResults(new, since: old) }
     .confirmationDialog(
       confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
       titleVisibility: .visible, presenting: confirming
@@ -612,10 +626,34 @@ private struct WorkItemActions: View {
     }
   }
 
-  private var buttons: some View {
-    ForEach(source.actions, id: \.id) { action in
-      Button(action.title) {
-        if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
+  /// Tells VoiceOver that an action went through. `problems` announces a result with a problem.
+  private func announceResults(_ new: [String: WorkItemActionResult], since old: [String: WorkItemActionResult]) {
+    for action in source.actions {
+      guard old[action.id] == nil, let result = new[action.id], result.problem == nil else { continue }
+      AccessibilityNotification.Announcement("\(action.title) went through. Open shows what it started").post()
+    }
+  }
+
+  /// The problems that the tracker named with the results, a line for each action, or nil without one.
+  private static func problems(
+    _ actions: [SourceDescriptor.Action], _ results: [String: WorkItemActionResult]
+  ) -> String? {
+    let lines = actions.compactMap { action in results[action.id]?.problem.map { "\(action.title): \($0)" } }
+    return lines.isEmpty ? nil : lines.joined(separator: "\n")
+  }
+
+  private func buttons(_ actions: [SourceDescriptor.Action], _ state: WorkItemState) -> some View {
+    ForEach(actions, id: \.id) { action in
+      if let url = state.actionResults[action.id].flatMap({ URL(httpsOnly: $0.url) }) {
+        Button("Open") { NSWorkspace.shared.open(url) }
+          .help("Open what \(action.title) started")
+          .accessibilityLabel("Open what \(action.title) started")
+      } else {
+        Button(action.title) {
+          if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
+        }
+        .disabled(state.runningAction != nil || (action.needsDetail == true && state.starting))
+        .clickAnchor("item-action-\(action.id)")
       }
     }
   }
@@ -644,7 +682,7 @@ private struct WorkItemStart: View {
           } more: { _ in
             StartDevboxItems(devboxes: devboxes) { model.startItem(item, on: $0) }
           }
-          .disabled(state.starting)
+          .disabled(model.isItemBusy(item))
           .clickAnchor("item-start")
           ProjectPicker(
             selection: Binding(get: { model.itemGroup(item) }, set: { model.pickItemGroup($0, for: item) })
@@ -659,6 +697,8 @@ private struct WorkItemStart: View {
         )
         .secondaryCaption()
         if let caption = source.sessionServerCaption { Text(verbatim: caption).secondaryCaption() }
+      } else if let why = state.detail?.startRefusal, model.itemHolder(item) == nil, state.startError == nil {
+        Text(verbatim: why).secondaryCaption().textSelection(.enabled)
       }
       if let error = state.startError {
         let takeover = model.failedTakeover(of: item)

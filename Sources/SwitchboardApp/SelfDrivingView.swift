@@ -220,7 +220,7 @@ struct ReportDetail: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
           PriorityBadge(priority: report.priority)
-          Text(SelfDriving.plainTitle(report.title)).font(.title3.bold()).textSelection(.enabled)
+          Text(ConventionalCommit.plainTitle(report.title)).font(.title3.bold()).textSelection(.enabled)
         }
         Text(verbatim: facts(loaded).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
         if !report.tags.isEmpty {

@@ -1820,6 +1820,7 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
 
 private let ana = WorkItemHolder(name: "Ana", since: "2026-12-01T09:00:00Z")
 private let bo = WorkItemHolder(name: "Bo", since: "2026-12-02T09:00:00Z")
+private let anasClaim = WorkItemHolder(name: "Ana", since: "2026-12-01T09:00:00Z", claimId: "C-1")
 private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it or choose its folder"
 
 @MainActor
@@ -1880,6 +1881,9 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     arguments: [
       (ana, .init(takesOver: true), true), (WorkItemHolder(name: "Ana"), .init(takesOver: true), true),
       (WorkItemHolder(name: "Sam", isYou: true), .init(takesOver: true), false), (nil, .init(takesOver: true), false),
+      (anasClaim, .init(takesOver: true), true),
+      (WorkItemHolder(name: "Ana", youNeeds: "Your account"), .init(takesOver: true), true),
+      (WorkItemHolder(name: "Sam", isYou: true, claimId: "C-1"), .init(takesOver: true), false),
       (ana, .init(takesOver: false), false), (ana, nil, false),
     ] as [(WorkItemHolder?, SourceDescriptor.Links?, Bool)])
   func takeOverShowsForAnotherPersonsItemOfASourceThatTakesOver(
@@ -1944,6 +1948,60 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(args["takeover"]?["name"] == "Ana")
     #expect(args["takeover"]?["since"]?.string == holder.since)
     #expect(model.itemSession(try #require(model.currentItem(of: "fixture"))) == "s1")
+  }
+
+  @Test(arguments: [anasClaim, ana])
+  func aTakeoverSendsTheClaimThatThePaneShows(_ holder: WorkItemHolder) async throws {
+    let (model, sent) = try model(holder: holder)
+
+    model.startItem(item("A"), takeover: holder)
+    await answered(model)
+
+    let takeover = try #require(starts(sent).first?["takeover"])
+    #expect(takeover["claimId"]?.string == holder.claimId)
+    #expect(takeover["name"] == "Ana")
+    #expect(takeover["since"]?.string == holder.since)
+  }
+
+  /// The two claims have one name and one time.
+  @Test func aTakeoverOfAClaimThatThePaneNoLongerShowsSendsNothing() async throws {
+    var newer = anasClaim
+    newer.claimId = "C-2"
+    let (model, sent) = try model(holder: newer)
+
+    model.startItem(item("A"), takeover: anasClaim)
+
+    #expect(!model.itemState(item("A")).starting)
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test func aTakeoverOfYourOwnClaimSendsNothing() async throws {
+    var own = anasClaim
+    own.isYou = true
+    let (model, sent) = try model(holder: own)
+
+    model.startItem(item("A"), takeover: own)
+
+    #expect(!model.itemState(item("A")).starting)
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func aRetryAfterAMissingCheckoutSendsTheClaimAgain(_ clones: Bool) async throws {
+    let (model, sent) = try model(holder: anasClaim, reread: anasClaim, start: .needsFolder)
+    model.startItem(item("A"), takeover: anasClaim)
+    await sent.wait(for: "item")
+    await answered(model)
+
+    let takeover = model.failedTakeover(of: item("A"))
+    if clones {
+      model.cloneAndStartItem(item("A"), takeover: takeover)
+    } else {
+      model.startItem(item("A"), on: .mac(folder: "/work"), takeover: takeover)
+    }
+    await answered(model)
+
+    #expect(starts(sent).map { $0["takeover"]?["claimId"] } == ["C-1", "C-1"])
   }
 
   /// The pane can show another holder while its question is open.
@@ -2379,6 +2437,381 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
   }
 }
 
+// MARK: - Conditions and results
+
+/// Start and the actions of a source whose items need a state for them.
+@MainActor
+@Suite struct WorkItemConditionTests {
+  nonisolated private static let run = SourceDescriptor.Action(
+    id: "run", title: "Run", needsDetail: true, hasResult: true)
+  nonisolated private static let snooze = SourceDescriptor.Action(id: "snooze", title: "Snooze")
+  nonisolated private static let refusal = "the item is snoozed"
+  nonisolated private static let task = "https://tickets.example.com/tasks/1"
+
+  nonisolated private static func detail(isRefused: Bool = false, holder: WorkItemHolder? = nil) -> WorkItemDetail {
+    WorkItemDetail(
+      item: item("A"), holder: holder, startRefusal: isRefused ? refusal : nil,
+      actionRefusals: isRefused ? ["run": refusal] : nil)
+  }
+
+  /// A model on a tab whose item A has `detail`, or none that loaded. sbd answers the next reads of the item with
+  /// `reads`, an error for nil, and repeats the last one. Without `reads`, each answer allows
+  /// everything. `gate` holds each of those reads.
+  private func model(
+    _ detail: WorkItemDetail?, reads: [WorkItemDetail?]? = nil,
+    action: Result<JSON, Refusal> = .success(["url": .string(task)]), gate: DispatchSemaphore? = nil,
+    startNeedsDetail: Bool? = true
+  ) throws -> (BoardModel, SentRequests) {
+    let model = itemsModel([item("A")])
+    var fixture = source(links: .init(takesOver: true))
+    fixture.startNeedsDetail = startNeedsDetail
+    fixture.actions = [Self.run, Self.snooze]
+    model.apply(itemSources: [fixture])
+    if let detail { model.work.items[item("A").key] = WorkItemState(detail: detail) }
+    let sent = SentRequests()
+    let refreshed = try JSON(encoding: list([item("A")]))
+    let answers = try (reads ?? [Self.detail()]).map { try $0.map { try JSON(encoding: $0) } }
+    let count = Counter()
+    model.send = { op, args in
+      sent.append(op, args)
+      switch op {
+      case "item":
+        gate?.wait()
+        guard let answer = answers[min(count.increment(), answers.count) - 1] else {
+          throw Refusal(description: "offline")
+        }
+        return answer
+      case "items-refresh": return refreshed
+      case "items-do": return try action.get()
+      default: return .null
+      }
+    }
+    return (model, sent)
+  }
+
+  private func state(_ model: BoardModel) -> WorkItemState { model.itemState(item("A")) }
+
+  private func offersRun(_ model: BoardModel) -> Bool { model.offersItemAction(Self.run, on: item("A")) }
+
+  /// Waits until sbd has answered the action and the read of the item after it.
+  private func act(
+    _ model: BoardModel, _ sent: SentRequests, _ action: SourceDescriptor.Action = WorkItemConditionTests.run
+  ) async {
+    model.runItemAction(action, on: item("A"))
+    await sent.wait(for: "item")
+    await settle {
+      state(model).runningAction == nil && state(model).reading == nil && !model.isRefreshingItems("fixture")
+    }
+  }
+
+  // MARK: Before the detail and after it
+
+  struct Row: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let detail: WorkItemDetail?
+    let isOffered: Bool
+  }
+
+  nonisolated static let rows: [Row] = [
+    .init(testDescription: "no detail yet", detail: nil, isOffered: false),
+    .init(testDescription: "a state that allows it", detail: detail(), isOffered: true),
+    .init(testDescription: "another state", detail: detail(isRefused: true), isOffered: false),
+  ]
+
+  @Test(arguments: rows)
+  func startAndRunShowOnlyForALoadedDetailThatAllowsThem(_ row: Row) async throws {
+    let (model, sent) = try model(row.detail)
+
+    #expect(model.showsItemStart(item("A")) == row.isOffered)
+    #expect(offersRun(model) == row.isOffered)
+
+    // A question can stay open while the item changes, so the request itself checks again.
+    model.runItemAction(Self.run, on: item("A"))
+    await settle { state(model).runningAction == nil }
+    #expect(sent.ops.contains("items-do") == row.isOffered)
+    let (other, _) = try self.model(row.detail)
+    other.startItem(item("A"))
+    #expect(state(other).starting == row.isOffered)
+  }
+
+  // MARK: A start beside a run
+
+  @Test func aStartAndARunOfOneItemExcludeEachOther() throws {
+    let (running, sentByRun) = try model(Self.detail())
+    running.runItemAction(Self.run, on: item("A"))
+    #expect(running.isItemBusy(item("A")))
+    running.startItem(item("A"))
+    #expect(!state(running).starting)
+    #expect(!sentByRun.ops.contains("items-start"))
+
+    let (starting, sentByStart) = try model(Self.detail())
+    starting.startItem(item("A"))
+    starting.runItemAction(Self.run, on: item("A"))
+    #expect(state(starting).runningAction == nil)
+    #expect(!sentByStart.ops.contains("items-do"))
+  }
+
+  /// sbd runs an action without a condition beside a start.
+  @Test func anActionWithoutAConditionLeavesStartUsable() throws {
+    let (model, _) = try model(Self.detail())
+
+    model.runItemAction(Self.snooze, on: item("A"))
+    #expect(state(model).runningAction == "snooze")
+    model.startItem(item("A"))
+
+    #expect(state(model).starting)
+  }
+
+  /// After a start, the app still has the detail from before it. After a release, the item is free and the session stays.
+  @Test func aSessionOnAFreeItemHidesTheRun() throws {
+    var worked = item("A")
+    worked.session = "s1"
+    let (model, sent) = try model(Self.detail())
+
+    #expect(!model.offersItemAction(Self.run, on: worked))
+    model.runItemAction(Self.run, on: worked)
+    #expect(state(model).runningAction == nil)
+    #expect(!sent.ops.contains("items-do"))
+    #expect(model.offersItemAction(Self.snooze, on: worked))
+  }
+
+  /// Such an action, a Close for example, is for the items that someone works on.
+  @Test func aSessionLeavesAnActionThatNeedsAnotherStateThanAStart() throws {
+    var worked = item("A")
+    worked.session = "s1"
+    let (model, _) = try model(WorkItemDetail(item: item("A"), startRefusal: Self.refusal))
+
+    #expect(model.offersItemAction(Self.run, on: worked))
+  }
+
+  /// The tracker can take a while to show the run, and a session would then do the same work.
+  @Test(arguments: [true, false])
+  func aRunHidesStartUntilTheTrackerShowsIt(_ showsRun: Bool) async throws {
+    let after = WorkItemDetail(item: item("A"), actionRefusals: showsRun ? ["run": Self.refusal] : nil)
+    let (model, sent) = try model(Self.detail(), reads: [after])
+
+    await act(model, sent)
+
+    #expect(model.showsItemStart(item("A")) == showsRun)
+  }
+
+  @Test(arguments: rows)
+  func anActionWithoutAConditionAlwaysShows(_ row: Row) throws {
+    let (model, _) = try model(row.detail)
+
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+  }
+
+  @Test func withoutAConditionStartShowsBeforeTheDetail() throws {
+    let (model, _) = try model(nil, startNeedsDetail: nil)
+
+    #expect(model.showsItemStart(item("A")))
+  }
+
+  @Test func aFailedFirstReadOffersNeither() async throws {
+    let (model, _) = try model(nil, reads: [nil])
+
+    model.loadItem(item("A"))
+    await settle { state(model).detailError != nil }
+
+    #expect(state(model).detailError != nil)
+    #expect(!model.showsItemStart(item("A")))
+    #expect(!offersRun(model))
+  }
+
+  /// A held item never meets the condition.
+  @Test func aRefusedStateStillOffersATakeover() async throws {
+    let (model, sent) = try model(Self.detail(isRefused: true, holder: ana))
+    #expect(model.showsTakeOver(for: item("A")))
+    #expect(!model.showsItemStart(item("A")))
+
+    model.startItem(item("A"), takeover: ana)
+    await sent.wait(for: "items-start")
+
+    #expect(sent.ops.contains("items-start"))
+  }
+
+  // MARK: The result
+
+  /// A run moves the item out of its state, so the read after it refuses another run.
+  @Test(arguments: [nil, "No agent is free"] as [String?], [true, false])
+  func aRunShowsItsURLInPlaceOfTheAction(_ problem: String?, _ isRefused: Bool) async throws {
+    var reply: [String: JSON] = ["url": .string(Self.task)]
+    reply["problem"] = problem.map(JSON.string)
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: isRefused)], action: .success(.object(reply)))
+
+    await act(model, sent)
+
+    #expect(state(model).actionResults["run"] == WorkItemActionResult(url: Self.task, problem: problem))
+    #expect(!offersRun(model))
+    #expect(state(model).actionError == nil)
+    model.runItemAction(Self.run, on: item("A"))
+    #expect(state(model).runningAction == nil)
+    #expect(sent.ops.count { $0 == "items-do" } == 1)
+  }
+
+  /// The tracker chose this answer, and the manifest names no URL in it.
+  @Test func anActionWithoutAResultShowsNoURL() async throws {
+    let (model, sent) = try model(Self.detail())
+
+    await act(model, sent, Self.snooze)
+
+    #expect(state(model).actionResults.isEmpty)
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+  }
+
+  /// The run may have made a task that the app can't open.
+  @Test(arguments: [.null, [:], ["url": 7]] as [JSON])
+  func anAnswerWithoutAURLIsAnError(_ reply: JSON) async throws {
+    let (model, sent) = try model(Self.detail(), action: .success(reply))
+
+    await act(model, sent)
+
+    #expect(state(model).actionError != nil)
+    #expect(state(model).actionResults.isEmpty)
+  }
+
+  // MARK: An item that the list drops
+
+  /// The list holds only items that no one works on, so a run drops its item.
+  @Test(arguments: [true, false])
+  func theItemOfARunStaysInThePaneWhileItHasTheFocus(_ fails: Bool) async throws {
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: true)],
+      action: fails ? .failure(Refusal(description: "timed out")) : .success(["url": .string(Self.task)]))
+    await act(model, sent)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+    #expect((state(model).actionResults["run"] != nil) == !fails)
+
+    model.work.queries["fixture"] = "B"
+    #expect(model.currentItem(of: "fixture")?.id == "B", "a search shows only what it matches")
+    model.work.queries["fixture"] = nil
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+
+    model.showItems("mine", of: "fixture")
+    model.apply(itemList: list([item("B")]), for: .init(source: "fixture", view: "mine"))
+    #expect(model.currentItem(of: "fixture")?.id == "B", "another view starts at its first item")
+  }
+
+  /// The list drops an item that left the state, and the pane still says why sbd refused the start.
+  @Test(arguments: [true, false])
+  func aRefusedStartStaysInThePaneOnlyWithACondition(_ needsDetail: Bool) async throws {
+    let (model, _) = try model(Self.detail(), startNeedsDetail: needsDetail ? true : nil)
+    model.startItem(item("A"))
+    await settle { !state(model).starting }
+    try #require(state(model).startError != nil)
+
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == (needsDetail ? "A" : "B"))
+  }
+
+  /// The pane then shows only the kept copy of the item.
+  @Test func aStartedItemThatLeftTheListKeepsItsSessionWhileItLasts() async throws {
+    let (model, _) = try model(Self.detail())
+    let answer = try JSON(encoding: ItemStart(started: needsItem("s1")))
+    model.send = { op, _ in op == "items-start" ? answer : .null }
+    model.startItem(item("A"))
+    await settle { !state(model).starting }
+    try #require(state(model).startError == nil)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    let shown = try #require(model.currentItem(of: "fixture"))
+    #expect(shown.id == "A")
+    #expect(model.itemSession(shown) == "s1")
+    #expect(!model.showsItemStart(shown))
+
+    model.apply(.success([needsItem("s1")]), followups: nil)
+    model.apply(.success([]), followups: nil)
+
+    let left = try #require(model.currentItem(of: "fixture"))
+    #expect(left.id == "A")
+    #expect(model.itemSession(left) == nil)
+  }
+
+  @Test func theFocusCanLeaveADroppedItem() async throws {
+    let (model, sent) = try model(Self.detail(), reads: [Self.detail(isRefused: true)])
+    await act(model, sent)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    model.moveItem(of: "fixture", by: 1)
+
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+  }
+
+  @Test func aSignOutForgetsTheKeptItem() async throws {
+    let (model, sent) = try model(Self.detail())
+    await act(model, sent)
+
+    model.apply(itemSources: [source(state: .needsSignIn)])
+
+    #expect(model.currentItem(of: "fixture") == nil)
+  }
+
+  @Test func anActionWithoutAConditionOrAResultKeepsNothing() async throws {
+    let (model, sent) = try model(Self.detail())
+    await act(model, sent, Self.snooze)
+
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+  }
+
+  // MARK: After a failure
+
+  /// An action without a condition stays as it is after a failure, so nothing reads the item.
+  @Test func aFailedActionWithoutAConditionIsOfferedAtOnce() async throws {
+    let (model, sent) = try model(Self.detail(), action: .failure(Refusal(description: "timed out")))
+
+    model.runItemAction(Self.snooze, on: item("A"))
+    await settle { state(model).actionError != nil && state(model).runningAction == nil }
+
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+    #expect(offersRun(model))
+    #expect(!sent.ops.contains("item"))
+  }
+
+  @Test(arguments: [false, true])
+  func aFailedRunIsOfferedAgainOnlyAfterARead(_ isRefused: Bool) async throws {
+    let gate = DispatchSemaphore(value: 0)
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: isRefused)], action: .failure(Refusal(description: "timed out")),
+      gate: gate)
+
+    model.runItemAction(Self.run, on: item("A"))
+    await settle { state(model).actionError != nil && state(model).runningAction == nil }
+
+    #expect(state(model).actionError == "timed out")
+    #expect(!offersRun(model), "the read is on its way")
+    model.runItemAction(Self.run, on: item("A"))
+    #expect(state(model).runningAction == nil)
+    #expect(sent.ops.count { $0 == "items-do" } == 1)
+
+    gate.signal()
+    await settle { state(model).reading == nil }
+    #expect(sent.ops.count { $0 == "item" } == 1)
+    #expect(offersRun(model) == !isRefused)
+    #expect(state(model).actionError == "timed out")
+  }
+
+  /// The old detail stays on screen and still allows the run, but it is from before the failure.
+  @Test func aFailedReadAfterAFailedRunOffersNoRun() async throws {
+    let (model, sent) = try model(
+      Self.detail(), reads: [nil, Self.detail()], action: .failure(Refusal(description: "timed out")))
+
+    await act(model, sent)
+    #expect(state(model).detail != nil && state(model).detailError != nil)
+    #expect(!offersRun(model))
+
+    model.loadItem(item("A"))
+    await settle { state(model).detailError == nil }
+    #expect(offersRun(model))
+  }
+}
+
 @MainActor
 @Suite struct WorkItemsWaitingTests {
   private func waiting(_ count: Int, state: SourceDescriptor.State = .ready) -> SourceDescriptor {
@@ -2421,6 +2854,29 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
 @MainActor
 @Suite struct WorkItemDetailPaneTests {
+  private nonisolated static let created = "2026-12-22T10:00:00Z"
+  private static let now = Transcript.milliseconds(created)! + 7_200_000
+
+  @Test(
+    arguments: [
+      ("ACME-12", created, "ACME-12 · Infra · 2h"), ("ACME-12", nil, "ACME-12 · Infra"),
+      ("0a1b2c3d-0000-4000-8000-000000000001", created, "Infra · 2h"), ("0a1b2c3d", "yesterday", "0a1b2c3d · Infra"),
+    ] as [(String, String?, String)])
+  func aRowShowsTheAgeAndNoUUID(_ id: String, _ createdAt: String?, _ caption: String) {
+    let item = WorkItem(source: "fixture", id: id, title: "Rotate the key", caption: ["Infra"], createdAt: createdAt)
+
+    #expect(WorkItemRows.caption(item, now: Self.now) == caption)
+  }
+
+  @Test func theFactsNameTheAgeAndNoTextTwice() {
+    let item = WorkItem(
+      source: "fixture", id: "T-1", title: "Rotate the key", caption: ["acme/ledger", "Infra"], status: "OPEN",
+      repo: "acme/ledger", createdAt: Self.created)
+
+    #expect(
+      WorkItemDetailPane.facts(item, now: Self.now) == ["OPEN", "acme/ledger", "opened 2h ago", "Infra"])
+  }
+
   @Test func aHolderWithoutATimeHoldsTheItem() {
     let since = "2026-12-22T10:00:00Z"
     let now = Transcript.milliseconds(since)! + 3_600_000
@@ -2486,6 +2942,421 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     }
   }
 #endif
+
+// MARK: - A sign-out
+
+/// The next sign-in of a source can be another person's, whose tracker can have an item with the same id.
+@MainActor
+@Suite struct WorkItemSignOutTests {
+  nonisolated private static let run = SourceDescriptor.Action(id: "run", title: "Run", hasResult: true)
+  nonisolated private static let task = "https://tickets.example.com/tasks/1"
+  nonisolated private static let idle = SignInProgress(signedIn: false, waiting: false)
+  nonisolated private static let ana = WorkItemHolder(name: "Ana Reed", claimId: "C-ANA")
+
+  nonisolated private static func detail(_ body: String) -> WorkItemDetail {
+    WorkItemDetail(item: item("A"), body: body)
+  }
+
+  /// What sbd answered about an item before the sign-out.
+  enum Held: String, CaseIterable, Sendable {
+    case actionResult, actionError, detail, detailError, holder, startError
+
+    var state: WorkItemState {
+      var state = WorkItemState()
+      switch self {
+      case .actionResult:
+        state.actionResults = ["run": WorkItemActionResult(url: WorkItemSignOutTests.task, problem: "No agent is free")]
+      case .actionError: state.actionError = "the ticket is closed"
+      case .detail: state.detail = WorkItemSignOutTests.detail("theirs")
+      case .detailError: state.detailError = "no ticket A"
+      case .holder: state.heldBy = WorkItemSignOutTests.ana
+      case .startError: state.startError = "Ana Reed holds the ticket"
+      }
+      return state
+    }
+  }
+
+  /// A source that needs settings keeps the result of an action, which stops a second run of it.
+  @Test(
+    arguments: Held.allCases,
+    [.needsSignIn, .needsSettings, .ready, .needsApproval, .failed("no answer")] as [SourceDescriptor.State])
+  func onlyASourceThatNeedsASignInForgetsWhatSbdSaidAboutItsItems(
+    _ held: Held, _ state: SourceDescriptor.State
+  ) {
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[item("A").key] = held.state
+    model.work.items[other] = held.state
+    model.work.kept["fixture"] = item("A")
+
+    model.apply(itemSources: [source(state: state, signIn: Self.idle), source("other")])
+
+    let forgets = state == .needsSignIn
+    #expect((model.work.items[item("A").key] == nil) == forgets)
+    #expect((model.work.kept["fixture"] == nil) == forgets)
+    #expect((model.work.lists[openPage] == nil) == forgets)
+    #expect(model.work.items[other] != nil)
+    if forgets {
+      var fixture = source()
+      fixture.actions = [Self.run]
+      model.apply(itemSources: [fixture, source("other")])
+      #expect(model.offersItemAction(Self.run, on: item("A")))
+      #expect(model.itemHolder(item("A")) == nil)
+    }
+  }
+
+  /// Why a read of a list failed under the sign-in that ended.
+  enum Failed: String, CaseIterable, Sendable {
+    case firstRead, poll, refresh
+  }
+
+  /// How the sign-in ends.
+  enum Ending: String, CaseIterable, Sendable {
+    /// A poll says that the source needs a sign-in.
+    case poll
+    /// sbd says yes to the app's Sign Out of a source in this state. No poll says that it needs a sign-in.
+    case ready, needsSettings, needsApproval, failed
+
+    var state: SourceDescriptor.State {
+      switch self {
+      case .poll: .needsSignIn
+      case .ready: .ready
+      case .failed: .failed(WorkItemSignOutTests.theirs)
+      case .needsSettings: .needsSettings
+      case .needsApproval: .needsApproval
+      }
+    }
+
+    /// Ends the sign-in of the fixture, whose `shown` descriptor the app has.
+    @MainActor func end(on model: BoardModel, _ shown: SourceDescriptor) async {
+      guard self != .poll else {
+        return model.apply(itemSources: [source(state: .needsSignIn, signIn: WorkItemSignOutTests.idle)])
+      }
+      var shown = shown
+      shown.state = state
+      model.apply(itemSources: [shown])
+      let forgotten = model.work.forgotten["fixture"]
+      model.signOutExtension("fixture")
+      await settle { model.work.forgotten["fixture"] != forgotten }
+      // A poll from the millisecond of sbd's yes counts as from before it.
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+  }
+
+  /// The other view of the fixture, which the tab doesn't show when the sign-in ends.
+  nonisolated private static let minePage = WorkItemsState.Page(source: "fixture", view: "mine")
+
+  /// The tab shows why a list failed until the list's next read, so the next person would read the first one's error
+  /// for a view that they open.
+  @Test(arguments: Failed.allCases, Ending.allCases)
+  func aSignOutForgetsWhyAListFailed(_ failed: Failed, _ ending: Ending) async throws {
+    let model = itemsModel([item("A")])
+    model.send = { _, _ in .null }
+    model.apply(itemSources: [source(signIn: Self.idle)])
+    let theirs = Self.theirs
+    switch failed {
+    case .firstRead: model.apply(itemList: list([], error: theirs, polledAt: nil), for: Self.minePage)
+    case .poll: model.apply(itemRead: .failure(Refusal(description: theirs)), for: Self.minePage)
+    case .refresh: model.work.refusals["fixture"] = .init(text: theirs, askedAt: 1)
+    }
+
+    await ending.end(on: model, source(signIn: Self.idle))
+    model.apply(itemSources: [source(signIn: Self.idle)])
+    model.showItems("mine", of: "fixture")
+
+    // The model's own poll has no sbd, and its error can show instead.
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.itemsContent(of: shown) != .failed(theirs))
+    #expect(model.itemsWarning(of: shown) != theirs)
+    #expect(!model.work.readErrors.values.contains(theirs))
+    #expect(model.work.refusals["fixture"]?.text != theirs)
+    #expect(!model.work.lists.values.contains { $0.error == theirs })
+  }
+
+  /// sbd lists a source that needs an approval or a setting as that, also after a sign-out. The app then learns of its
+  /// own sign-out only from sbd's answer to it.
+  nonisolated static let ownSignOuts: [(Ending, Bool)] = [Ending.ready, .needsSettings, .needsApproval].flatMap {
+    ending in [true, false].map { (ending, $0) }
+  }
+
+  @Test(arguments: Held.allCases, ownSignOuts)
+  func theAppsOwnSignOutForgetsWhatSbdSaidOnlyAfterSbdsYes(_ held: Held, _ row: (Ending, Bool)) async {
+    let (ending, agrees) = row
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[item("A").key] = held.state
+    model.work.items[other] = held.state
+    model.work.kept["fixture"] = item("A")
+    model.apply(itemSources: [source(state: ending.state, signIn: Self.idle), source("other")])
+    let answered = Counter()
+    model.send = { op, _ in
+      guard op == "extension-signout" else { return .null }
+      defer { answered.increment() }
+      if !agrees { throw Refusal(description: "the Keychain is locked") }
+      return .null
+    }
+
+    model.signOutExtension("fixture")
+    await settle { answered.value == 1 }
+    try? await Task.sleep(for: .milliseconds(200))
+
+    #expect((model.work.items[item("A").key] == nil) == agrees)
+    #expect((model.work.kept["fixture"] == nil) == agrees)
+    #expect((model.work.lists[openPage] == nil) == agrees)
+    #expect(model.work.items[other] != nil)
+  }
+
+  /// The request that is on its way to sbd when the source needs a sign-in.
+  enum InFlight: String, CaseIterable, Sendable {
+    case action = "items-do"
+    case read = "item"
+    case start = "items-start"
+    case clone = "issues-clone"
+    case refresh = "items-refresh"
+  }
+
+  nonisolated static let lateAnswers: [(InFlight, Bool, Ending)] = InFlight.allCases.flatMap { request in
+    [false, true].flatMap { fails in [Ending.poll, .needsSettings].map { (request, fails, $0) } }
+  }
+
+  /// sbd answers the first `request` only after the next person signed in and opened the item with the same id.
+  @Test(arguments: lateAnswers)
+  func anAnswerFromBeforeASignOutChangesNothing(_ request: InFlight, _ fails: Bool, _ ending: Ending) async throws {
+    let model = itemsModel([item("A")])
+    var fixture = source(links: .init(takesOver: true))
+    fixture.actions = [Self.run]
+    model.apply(itemSources: [fixture])
+    let gate = DispatchSemaphore(value: 0)
+    let (sent, firsts, answered) = (SentRequests(), Counter(), Counter())
+    let theirs = try JSON(encoding: Self.detail("theirs"))
+    let ours = try JSON(encoding: Self.detail("ours"))
+    let held = try JSON(encoding: ItemStart(heldBy: Self.ana))
+    let theirList = try JSON(encoding: list([item("B")]))
+    let refreshed = try JSON(encoding: list([item("A")]))
+    model.send = { op, args in
+      sent.append(op, args)
+      let isFirst = op == request.rawValue && firsts.increment() == 1
+      if isFirst { gate.wait() }
+      defer { if isFirst { answered.increment() } }
+      if isFirst, fails { throw Refusal(description: "the ticket is closed") }
+      switch op {
+      case "item": return isFirst ? theirs : ours
+      case "items-do": return ["url": .string(Self.task), "problem": "No agent is free"]
+      case "items-start": return held
+      case "issues-clone": return ["path": "/tmp/ledger"]
+      case "items-refresh": return isFirst ? theirList : refreshed
+      default: return .null
+      }
+    }
+    switch request {
+    case .action: model.runItemAction(Self.run, on: item("A"))
+    case .read: model.loadItem(item("A"))
+    case .start: model.startItem(item("A"))
+    case .clone: model.cloneAndStartItem(item("A"))
+    case .refresh: model.refreshItems("fixture", olderThan: 0)
+    }
+    await sent.wait(for: request.rawValue)
+    try #require(sent.ops.contains(request.rawValue))
+
+    await ending.end(on: model, fixture)
+    model.apply(itemSources: [fixture])
+    model.loadItem(item("A"))
+    await settle { model.itemState(item("A")).detail?.body == "ours" }
+    let later = { sent.ops.filter { ["item", "items-start"].contains($0) } }
+    let before = later()
+    gate.signal()
+    await settle { answered.value == 1 }
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(later() == before)
+
+    let state = model.itemState(item("A"))
+    #expect(state.detail?.body == "ours")
+    #expect(state.actionResults.isEmpty)
+    #expect(state.heldBy == nil)
+    #expect(state.actionError == nil && state.startError == nil && state.detailError == nil)
+    #expect(model.offersItemAction(Self.run, on: item("A")))
+    #expect(!model.work.lists.values.contains { $0.items.contains { $0.id == "B" } })
+    #expect(model.work.refusals["fixture"] == nil)
+  }
+
+  /// The app has nothing stored for the source yet, so only the change of the source's state tells it to drop the
+  /// answer.
+  @Test(arguments: [false, true])
+  func aFirstRefreshFromBeforeASignOutStoresNothing(_ fails: Bool) async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let gate = DispatchSemaphore(value: 0)
+    let (sent, answered) = (SentRequests(), Counter())
+    let theirList = try JSON(encoding: list([item("B")]))
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "items-refresh" else { return .null }
+      gate.wait()
+      defer { answered.increment() }
+      if fails { throw Refusal(description: "the tracker is down") }
+      return theirList
+    }
+    model.refreshItems("fixture", olderThan: 0)
+    await sent.wait(for: "items-refresh")
+    try #require(model.work.items.isEmpty && model.work.lists.isEmpty && model.work.kept.isEmpty)
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.apply(itemSources: [source()])
+    gate.signal()
+    await settle { answered.value == 1 }
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(model.work.lists.isEmpty)
+    #expect(model.work.refusals["fixture"] == nil)
+    #expect(!model.isRefreshingItems("fixture"))
+  }
+
+  /// What names the first person in each answer of these tests.
+  nonisolated static let theirs = "no project Zephyr for ana"
+  nonisolated private static let signedIn = SignInProgress(signedIn: true, waiting: false)
+
+  /// How the app learns that the sign-in ended while a poll is on its way. After sbd's refusal, it didn't end.
+  enum Learned: String, Sendable { case poll, yes, refusal }
+
+  /// What the poll's `items` answers. An sbd that hasn't read the source since it started answers no items.
+  enum PollRead: String, CaseIterable, Sendable {
+    case rows, unread, failure
+
+    var answer: Result<WorkItemList, Error> {
+      switch self {
+      case .rows: .success(list([item("B", "Zephyr ticket")], polledAt: 5))
+      case .unread: .success(list([], error: WorkItemSignOutTests.theirs, polledAt: nil))
+      case .failure: .failure(Refusal(description: WorkItemSignOutTests.theirs))
+      }
+    }
+  }
+
+  /// A poll says that a source needs a sign-in only for one that was ready, and the app's own Sign Out also reaches a
+  /// source in another state.
+  nonisolated static let latePolls: [(Learned, Ending, PollRead)] =
+    PollRead.allCases.map { (Learned.poll, Ending.ready, $0) }
+    + [Learned.yes, .refusal].flatMap { learned in
+      [Ending.ready, .failed, .needsSettings, .needsApproval].flatMap { before in
+        PollRead.allCases.map { (learned, before, $0) }
+      }
+    }
+
+  /// The poll asks sbd for the sources and for the shown list before the sign-in ends, and sbd answers both for the
+  /// first person. The app takes the answers after it forgot the source. The other source's answers still count.
+  @Test(arguments: latePolls)
+  func aPollFromBeforeTheAppForgotASourceChangesNothing(_ row: (Learned, Ending, PollRead)) async throws {
+    let (learned, before, read) = row
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[other] = Held.detail.state
+    var polled = source(state: before.state, signIn: Self.signedIn)
+    polled.count = 7
+    var others = source("other")
+    model.apply(itemSources: [polled, others])
+    others.count = 3
+    let answered = Counter()
+    model.send = { op, _ in
+      guard op == "extension-signout" else { return .null }
+      defer { answered.increment() }
+      if learned == .refusal { throw Refusal(description: "the Keychain is locked") }
+      return .null
+    }
+
+    let askedAt = nowMs()
+    let page = try #require(model.shownItems)
+    try await Task.sleep(for: .milliseconds(2))
+    // sbd keeps the count of its cached list after the sign-in ended.
+    var needsSignIn = source(state: .needsSignIn, signIn: Self.idle)
+    needsSignIn.count = 7
+    if learned == .poll {
+      model.apply(itemSources: [needsSignIn, others])
+    } else {
+      model.signOutExtension("fixture")
+      await settle { answered.value == 1 && !model.extensions.working.contains("fixture") }
+    }
+    let forgotten = try #require(model.itemSource("fixture"))
+    model.apply(itemSources: [learned == .poll ? needsSignIn : polled, others], askedAt: askedAt)
+    model.apply(itemRead: read.answer, for: page)
+
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.itemSource("other")?.count == 3)
+    #expect(model.work.items[other] != nil)
+    guard learned != .refusal else {
+      #expect(shown == polled)
+      #expect("\(model.work)".contains("Zephyr"))
+      return
+    }
+    #expect(shown == forgotten)
+    #expect(shown.count == nil)
+    #expect(shown.signIn == Self.idle)
+    let state: SourceDescriptor.State = [.ready, .failed].contains(before) ? .needsSignIn : before.state
+    #expect(shown.state == state)
+    #expect(!"\(model.work)".contains("Zephyr"), "\(model.work)")
+    #expect(model.shownItems(of: "fixture").isEmpty)
+    #expect(model.work.lists[openPage] == nil)
+  }
+
+  /// The model's own poll asks a client that reaches no sbd, so its read of the shown list fails.
+  @Test func theModelsPollDropsItsAnswerOnceTheAppForgotTheSource() async throws {
+    let model = itemsModel([item("A")])
+
+    model.refresh(followups: true)
+    model.forgetItems(of: "fixture")
+    // The polls run one after the other, so the answer of the second one comes after the first one's.
+    model.showItems("mine", of: "fixture")
+    await settle { model.work.readErrors[Self.minePage] != nil }
+
+    #expect(model.work.readErrors[Self.minePage] != nil)
+    #expect(model.work.readErrors[openPage] == nil)
+  }
+
+  /// A sign-in request that sbd never answered leaves an error that sbd doesn't list. A poll ends it only when the
+  /// source's descriptor changes, and the app's own sign-out has already changed the shown one.
+  @Test func theAppsOwnSignOutDropsTheErrorOfItsLastSignInRequest() async throws {
+    let model = itemsModel([item("A")])
+    let polled = source(state: .failed(Self.theirs), signIn: Self.signedIn)
+    model.apply(itemSources: [polled])
+    model.send = { op, _ in
+      if op == "extension-signin" { throw Refusal(description: "no answer from sbd") }
+      return .null
+    }
+    model.signIn(to: "fixture")
+    await settle { model.work.signIns["fixture"]?.problem != nil }
+    try #require(model.work.signIns["fixture"]?.problem != nil)
+
+    await Ending.failed.end(on: model, polled)
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+
+    #expect(model.work.signIns["fixture"]?.problem == nil)
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.signInProgress(of: shown)?.error == nil)
+  }
+
+  /// sbd puts the error of a first read that failed in the source's state, and the tab shows it before the list.
+  @Test(arguments: [Ending.ready, .failed, .needsSettings, .needsApproval])
+  func theAppsOwnSignOutResetsWhatTheDescriptorSaidAboutThePerson(_ before: Ending) async throws {
+    let model = itemsModel([item("A")])
+    model.send = { _, _ in .null }
+    var polled = source(state: before.state, signIn: Self.signedIn)
+    polled.count = 7
+    var others = source("other", state: .failed(Self.theirs), signIn: Self.signedIn)
+    others.count = 3
+
+    model.apply(itemSources: [polled, others])
+    let forgotten = model.work.forgotten["fixture"]
+    model.signOutExtension("fixture")
+    await settle { model.work.forgotten["fixture"] != forgotten }
+
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(shown.count == nil)
+    #expect(shown.signIn == Self.idle)
+    let state: SourceDescriptor.State = [.ready, .failed].contains(before) ? .needsSignIn : before.state
+    #expect(shown.state == state)
+    #expect(model.itemsContent(of: shown) != .failed(Self.theirs))
+    #expect(model.itemSource("other") == others)
+  }
+}
 
 @Suite struct SessionHeaderItemTests {
   private func link(_ url: String?) -> SessionInfo.Fact? {

@@ -170,3 +170,7 @@ extension String {
   /// The text unchanged, or nil when it is blank.
   var nonBlank: String? { isBlank ? nil : self }
 }
+
+extension Collection {
+  var nilIfEmpty: Self? { isEmpty ? nil : self }
+}

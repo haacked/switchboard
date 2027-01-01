@@ -45,7 +45,8 @@ func items(_ a: Args) {
     }
   case "do":
     takes(3)
-    let result = call("items-do", item().merging(["action": .string(words[2])]) { $1 }, timeout: 60)
+    // sbd can read the item before the action, and each of the two can take 30 seconds.
+    let result = call("items-do", item().merging(["action": .string(words[2])]) { $1 }, timeout: 120)
     if a.json { printJSON(result) } else { print("Ran \(words[2]) on \(words[1]).".printable) }
   case "release":
     takes(1)
@@ -97,7 +98,7 @@ private func printItems(_ list: WorkItemList) {
 
 private func printItem(_ d: WorkItemDetail) {
   let item = d.item
-  print(item.title.printable)
+  print((d.heading ?? item.title).printable)
   let facts = [item.id, item.status, item.repo, item.updatedAt.map { "updated \($0)" }].compactMap { $0 }
   print(facts.joined(separator: " · ").printable)
   for field in d.fields { print("\(field.label): \(field.value)".printable) }

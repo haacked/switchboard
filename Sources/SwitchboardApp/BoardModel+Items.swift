@@ -46,12 +46,25 @@ struct WorkItemState {
   var runningAction: String?
   /// sbd's refusal of the last action.
   var actionError: String?
+  /// Whether an action that needs the item's state failed after the last successful read of the detail. The action can
+  /// have run, so the detail doesn't say what the state allows now.
+  var isUnsure = false
+  /// What each action with a result started, by the action's id. It stays until the app quits or `forgetItems(of:)`
+  /// drops it.
+  var actionResults: [String: WorkItemActionResult] = [:]
 }
 
 struct WorkItemsState {
   struct Page: Hashable {
     var source: String
     var view: String
+  }
+
+  /// The page that a poll reads, with `forgotten` of its source when the poll began.
+  struct ShownItems {
+    var source: String
+    var view: String
+    var forgotten: Int?
   }
 
   struct Refusal: Equatable {
@@ -94,6 +107,13 @@ struct WorkItemsState {
 
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
   var sources: [SourceDescriptor] = []
+  /// How often the app forgot the `items` of each source. An answer that was on its way before the last time is about
+  /// another sign-in, so it changes nothing.
+  var forgotten: [String: Int] = [:]
+  /// When sbd said yes to the app's own sign-out of each source, in ms. A descriptor that a poll asked for before that
+  /// is about the sign-in that ended. The times don't order two events of one millisecond, so one from that
+  /// millisecond counts as from before.
+  var signedOutAt: [String: Int64] = [:]
   var lists: [Page: WorkItemList] = [:]
   /// Why the last poll of each list failed.
   var readErrors: [Page: String] = [:]
@@ -110,6 +130,10 @@ struct WorkItemsState {
   var queries: [String: String] = [:]
   /// The item that the user last moved to in each source's list, by id.
   var focus: [String: String] = [:]
+  /// The item of each source's last start that needs a state, or last action that needs one or has a result. The detail
+  /// pane shows it while it has the focus, also when the list drops it, because each of these can end what lists the
+  /// item.
+  var kept: [String: WorkItem] = [:]
   var items: [WorkItemKey: WorkItemState] = [:]
 }
 
@@ -228,9 +252,12 @@ extension BoardModel {
   /// to the Inbox. A source that sbd never read lists only its default views, so it keeps the views that the app last
   /// listed for it, and the tab keeps showing their items. `askedAt` is when the poll asked sbd, in ms.
   func apply(itemSources sources: [SourceDescriptor], askedAt: Int64 = nowMs()) {
-    let drawable = sources.map { source in
+    let drawable = sources.compactMap { source -> SourceDescriptor? in
+      if let signedOutAt = work.signedOutAt[source.id], askedAt <= signedOutAt { return itemSource(source.id) }
       var source = source
       source.signIn = signIn(source.signIn, of: source.id, readAt: askedAt)
+      // sbd keeps the count of its cached list until the next sign-in.
+      if source.state == .needsSignIn { source.count = nil }
       if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
       if source.title.isEmpty { source.title = source.id }
       let hasSymbol = NSImage(systemSymbolName: source.symbol, accessibilityDescription: nil) != nil
@@ -388,13 +415,49 @@ extension BoardModel {
     }
   }
 
-  /// Drops the items that sbd read for a source that now needs a sign-in, because the next one can be another person's.
-  /// Without this, `apply(itemList:)` would show them again until the first read of the new sign-in.
+  /// Forgets the items of each source that now needs a sign-in, as `forgetItems(of:)` does. Without this,
+  /// `apply(itemList:)` would show the items again until the first read of the new sign-in.
   private func forgetItemsWithoutASignIn(_ sources: [SourceDescriptor]) {
-    let signedOut = Set(sources.filter { $0.state == .needsSignIn }.map(\.id))
-    for (page, list) in work.lists where signedOut.contains(page.source) && list.polledAt != nil {
-      work.lists[page] = nil
+    for source in sources where source.state == .needsSignIn {
+      let id = source.id
+      let isNew = itemSource(id)?.state != .needsSignIn
+      let hasItems = work.items.keys.contains { $0.source == id }
+      let hasList = work.lists.contains { $0.key.source == id && $0.value.polledAt != nil }
+      // A request that is on its way has nothing stored yet, so the change of the state counts too. Each poll of a
+      // source without a sign-in stores why its read failed, which is about no person, so that alone forgets nothing.
+      if isNew || hasItems || hasList || work.kept[id] != nil { forgetItems(of: id) }
     }
+  }
+
+  /// Drops what sbd answered about the source's items and lists, because the next sign-in can be another person's: the
+  /// items, what sbd said about each of them, why a read or a refresh failed, and the count, the failure, and the
+  /// sign-in of its descriptor. An answer that is still on its way then changes nothing.
+  func forgetItems(of source: String) {
+    if let i = work.sources.firstIndex(where: { $0.id == source }) {
+      var shown = work.sources[i]
+      shown.count = nil
+      switch shown.state {
+      case .ready, .failed: shown.state = .needsSignIn
+      case .needsSignIn, .needsSettings, .needsApproval: break
+      }
+      if shown.signIn != nil { shown.signIn = SignInProgress(signedIn: false, waiting: false) }
+      if work.sources[i] != shown { work.sources[i] = shown }
+    }
+    work.kept[source] = nil
+    work.refusals[source] = nil
+    if work.items.keys.contains(where: { $0.source == source }) {
+      work.items = work.items.filter { $0.key.source != source }
+    }
+    for page in work.lists.keys where page.source == source { work.lists[page] = nil }
+    for page in work.readErrors.keys where page.source == source { work.readErrors[page] = nil }
+    work.forgotten[source, default: 0] += 1
+  }
+
+  /// A check that the app hasn't forgotten the source's items since this call. An answer that fails it is about an
+  /// earlier sign-in.
+  private func remembersItems(of source: String) -> () -> Bool {
+    let forgotten = work.forgotten[source]
+    return { self.work.forgotten[source] == forgotten }
   }
 
   // MARK: The list
@@ -431,9 +494,15 @@ extension BoardModel {
   }
 
   /// The source and the view whose list the window shows, which each poll reads.
-  var shownItems: WorkItemsState.Page? {
+  var shownItems: WorkItemsState.ShownItems? {
     guard case .source(let source)? = visibleView, let view = itemView(of: source) else { return nil }
-    return .init(source: source, view: view)
+    return .init(source: source, view: view, forgotten: work.forgotten[source])
+  }
+
+  /// Stores the poll's answer, unless the app forgot the source's items after the poll began.
+  func apply(itemRead read: Result<WorkItemList, Error>, for shown: WorkItemsState.ShownItems) {
+    guard work.forgotten[shown.source] == shown.forgotten else { return }
+    apply(itemRead: read, for: .init(source: shown.source, view: shown.view))
   }
 
   /// Stores the poll's answer for the page. A failed poll keeps the page's list, and the tab shows why it failed until
@@ -486,6 +555,7 @@ extension BoardModel {
   func showItems(_ view: String, of source: String) {
     guard work.viewPicks[source] != view else { return }
     work.viewPicks[source] = view
+    work.kept[source] = nil
     refresh(followups: true)
   }
 
@@ -497,11 +567,15 @@ extension BoardModel {
   func refreshItems(_ source: String, olderThan seconds: Int) {
     let args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
     let askedAt = nowMs()
-    let refused = { (why: String) in self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
+    let isRemembered = remembersItems(of: source)
+    let refused = { (why: String) in
+      if isRemembered() { self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
+    }
     work.refreshes[source, default: 0] += 1
     perform(
       "items-refresh", args, on: itemWork,
       then: { reply in
+        guard isRemembered() else { return }
         guard let list = try? JSONCoding.convert(reply, to: WorkItemList.self) else {
           return refused("sbd's answer to the refresh is not a list of items")
         }
@@ -520,13 +594,18 @@ extension BoardModel {
     itemSource(source).map { itemsContent(of: $0).items } ?? []
   }
 
-  /// The source's focused item while the list shows it, else the first row.
+  /// The source's focused item while the list shows it or the last action keeps it, else the first row. A search shows
+  /// only what it matches.
   func currentItem(of source: String) -> WorkItem? {
     currentItem(of: source, in: shownItems(of: source))
   }
 
   func currentItem(of source: String, in items: [WorkItem]) -> WorkItem? {
-    work.focus[source].flatMap { id in items.first { $0.id == id } } ?? items.first
+    guard let id = work.focus[source] else { return items.first }
+    if let listed = items.first(where: { $0.id == id }) { return listed }
+    let isSearching = work.queries[source]?.contains { !$0.isWhitespace } == true
+    if !isSearching, let kept = work.kept[source], kept.id == id { return kept }
+    return items.first
   }
 
   func moveItem(of source: String, by step: Int, wrap: Bool = true) {
@@ -556,6 +635,7 @@ extension BoardModel {
     work.items[key, default: WorkItemState()].reads = read
     work.items[key]?.reading = item
     work.items[key]?.isStale = false
+    let forgotten = work.forgotten[key.source]
     let send = send
     itemWork.async {
       let result = Result {
@@ -563,13 +643,15 @@ extension BoardModel {
           try send("item", ["source": .string(key.source), "id": .string(key.id)]), to: WorkItemDetail.self)
       }
       Task { @MainActor in
-        guard var state = self.work.items[key], state.reads == read else { return }
+        guard self.work.forgotten[key.source] == forgotten, var state = self.work.items[key], state.reads == read
+        else { return }
         state.reading = nil
         switch result {
         case .success(let detail):
           state.detail = detail
           state.detailError = nil
           state.heldBy = nil
+          state.isUnsure = false
         case .failure(let error):
           state.detailError = "\(error)"
           state.isStale = true
@@ -614,30 +696,88 @@ extension BoardModel {
         work.lists[page]?.items[i].session = nil
       }
     }
+    for (source, item) in work.kept where item.session.map(gone.contains) == true { work.kept[source]?.session = nil }
   }
 
   // MARK: Actions
 
+  /// Whether the tab offers the action: it hasn't answered a result, and a loaded detail allows it when it needs the
+  /// item's state. After a failure of such an action, only a newer read counts.
+  func offersItemAction(_ action: SourceDescriptor.Action, on item: WorkItem) -> Bool {
+    let state = itemState(item)
+    guard state.actionResults[action.id] == nil else { return false }
+    guard action.needsDetail == true else { return true }
+    guard let detail = state.detail, !state.isUnsure else { return false }
+    // A state that allows a start means that the action does the work in place of a session.
+    let isInPlaceOfAStart = itemSource(item.source)?.startNeedsDetail == true && detail.startRefusal == nil
+    if isInPlaceOfAStart, itemSession(item) != nil { return false }
+    return detail.actionRefusals?[action.id] == nil
+  }
+
+  /// Whether a start of the item is on its way to sbd, or an action that sbd doesn't run beside a start.
+  func isItemBusy(_ item: WorkItem) -> Bool {
+    let state = itemState(item)
+    return state.starting || conditionalActions(item).contains { $0.id == state.runningAction }
+  }
+
+  /// The source's actions that need a state of the item.
+  private func conditionalActions(_ item: WorkItem) -> [SourceDescriptor.Action] {
+    itemSource(item.source)?.actions.filter { $0.needsDetail == true } ?? []
+  }
+
+  /// Sends the action once. An action that needs the item's state can have run although it failed, so the app then
+  /// reads the item before it offers the action again.
   func runItemAction(_ action: SourceDescriptor.Action, on item: WorkItem) {
     let key = item.key
-    guard itemState(item).runningAction == nil else { return }
+    guard itemState(item).runningAction == nil, offersItemAction(action, on: item),
+      action.needsDetail != true || !itemState(item).starting
+    else { return }
+    if action.needsDetail == true || action.hasResult == true {
+      work.focus[key.source] = key.id
+      work.kept[key.source] = item.asTracked
+    }
+    let isRemembered = remembersItems(of: key.source)
+    let failed = { (why: String) in
+      guard isRemembered() else { return }
+      self.work.items[key]?.actionError = why
+      guard action.needsDetail == true else { return }
+      self.work.items[key]?.isUnsure = true
+      self.readItem(item)
+    }
     work.items[key, default: WorkItemState()].runningAction = action.id
     work.items[key]?.actionError = nil
     perform(
       "items-do", ["source": .string(key.source), "id": .string(key.id), "action": .string(action.id)], on: itemWork,
-      then: { _ in
+      then: { reply in
+        guard isRemembered() else { return }
+        if action.hasResult == true {
+          guard let result = try? JSONCoding.convert(reply, to: WorkItemActionResult.self),
+            URL(httpsOnly: result.url) != nil
+          else { return failed("sbd's answer to \(action.title) names no URL, so the action may have run") }
+          self.work.items[key]?.actionResults[action.id] = result
+        }
         // The refresh reads the current item's detail again.
         self.refreshItems(key.source, olderThan: 0)
         if self.currentItem(of: key.source)?.key != key { self.readItem(item) }
       },
-      failed: { self.work.items[key]?.actionError = "\($0)" },
-      finally: { self.work.items[key]?.runningAction = nil })
+      failed: { failed("\($0)") },
+      finally: { if isRemembered() { self.work.items[key]?.runningAction = nil } })
   }
 
   // MARK: Start
 
-  /// Whether the tab offers Start: no session works on the item, and no one holds it.
-  func showsItemStart(_ item: WorkItem) -> Bool { itemSession(item) == nil && itemHolder(item) == nil }
+  /// Whether the tab offers Start: no session works on the item, and no one holds it. For a source whose items need a
+  /// state for a start, a loaded detail also has to allow it.
+  func showsItemStart(_ item: WorkItem) -> Bool {
+    guard itemSession(item) == nil, itemHolder(item) == nil else { return false }
+    guard itemSource(item.source)?.startNeedsDetail == true else { return true }
+    let state = itemState(item)
+    guard let detail = state.detail, detail.startRefusal == nil, !state.isUnsure else { return false }
+    // While the state still allows an action that already ran, the tracker doesn't show that work on the item began.
+    return !conditionalActions(item).contains {
+      state.actionResults[$0.id] != nil && detail.actionRefusals?[$0.id] == nil
+    }
+  }
 
   /// The project that Start uses for the item: the user's pick, else the one that holds the most sessions in the
   /// item's repository.
@@ -651,10 +791,10 @@ extension BoardModel {
   }
 
   /// Whether the tab offers Take Over: another person holds the item, its source can take it from them, no session works
-  /// on it, and no start is on its way.
+  /// on it, and neither a start nor an action that excludes one is on its way.
   func showsTakeOver(for item: WorkItem) -> Bool {
     guard let holder = itemHolder(item), !holder.isYou, itemSession(item) == nil else { return false }
-    return itemSource(item.source)?.links?.takesOver == true && !itemState(item).starting
+    return itemSource(item.source)?.links?.takesOver == true && !isItemBusy(item)
   }
 
   /// Whether the item's last start went to this Mac, where Clone and Choose Folder can help.
@@ -680,7 +820,7 @@ extension BoardModel {
   /// Whether a start can go to sbd: a takeover only from the holder that the tab shows, and a plain start only while no
   /// one holds the item.
   private func canStart(_ item: WorkItem, from takeover: WorkItemHolder?) -> Bool {
-    guard let takeover else { return showsItemStart(item) && !itemState(item).starting }
+    guard let takeover else { return showsItemStart(item) && !isItemBusy(item) }
     return showsTakeOver(for: item) && itemHolder(item) == takeover
   }
 
@@ -729,16 +869,20 @@ extension BoardModel {
     guard canStart(item, from: takeover), let repo = item.repo else { return }
     let preset = itemState(item).startPreset ?? startPreset(for: item)
     beginStart(item, preset, takeover)
+    let isRemembered = remembersItems(of: item.source)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
-      then: { self.sendStart(item, preset, on: .mac(folder: $0["path"]?.string), takeover: takeover) },
-      failed: { self.endStart(item, error: "\($0)") })
+      then: {
+        if isRemembered() { self.sendStart(item, preset, on: .mac(folder: $0["path"]?.string), takeover: takeover) }
+      },
+      failed: { if isRemembered() { self.endStart(item, error: "\($0)") } })
   }
 
   /// Marks the item as starting and keeps it current.
   private func beginStart(_ item: WorkItem, _ preset: IssuePreset?, _ takeover: WorkItemHolder?) {
     if let preset { rememberPreset(preset) }
     work.focus[item.source] = item.id
+    if itemSource(item.source)?.startNeedsDetail == true { work.kept[item.source] = item.asTracked }
     work.items[item.key, default: WorkItemState()].starting = true
     work.items[item.key]?.startError = nil
     work.items[item.key]?.startPreset = preset
@@ -753,8 +897,10 @@ extension BoardModel {
   private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, on target: StartTarget, takeover: WorkItemHolder?) {
     let key = item.key
     work.items[key]?.startTarget = target
+    let isRemembered = remembersItems(of: key.source)
     // The start can have changed the item before it failed.
     let failed = { (why: String) in
+      guard isRemembered() else { return }
       if !target.isDevbox { self.work.items[key]?.startTarget = nil }
       self.endStart(item, error: why)
       self.readItem(item)
@@ -765,12 +911,15 @@ extension BoardModel {
     if let preset { args["preset"] = .string(preset.name) }
     if let group = itemGroup(item) { args["group"] = .string(group) }
     if let takeover {
-      args["takeover"] = .object(
-        ["name": .string(takeover.name)].merging(takeover.since.map { ["since": .string($0)] } ?? [:]) { $1 })
+      var seen: [String: JSON] = ["name": .string(takeover.name)]
+      seen["since"] = takeover.since.map(JSON.string)
+      seen["claimId"] = takeover.claimId.map(JSON.string)
+      args["takeover"] = .object(seen)
     }
     perform(
       "items-start", args, on: itemWork,
       then: { reply in
+        guard isRemembered() else { return }
         let answer = try? JSONCoding.convert(reply, to: ItemStart.self)
         if let session = answer?.started {
           self.markWorked(key, by: session.id)
@@ -805,6 +954,7 @@ extension BoardModel {
 
   /// Names the session in the item's rows until sbd's next list does, so the tab offers no second Start.
   private func markWorked(_ key: WorkItemKey, by session: String) {
+    if work.kept[key.source]?.id == key.id { work.kept[key.source]?.session = session }
     for page in work.lists.keys where page.source == key.source {
       guard let i = work.lists[page]?.items.firstIndex(where: { $0.id == key.id }) else { continue }
       work.lists[page]?.items[i].session = session

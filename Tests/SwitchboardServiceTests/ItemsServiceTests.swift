@@ -55,13 +55,22 @@ private final class CountingSource: WorkItemSource {
   let id: String
   /// The error of every action, or nil when each one works.
   private let actionError: String?
+  private let links: SourceDescriptor.Links?
+  private let startNeedsDetail: Bool?
+  private let ignoresCase: Bool
+  /// Whether each start gets a link.
+  private let makesLink: Bool
+  /// Runs in each action, after it is counted.
+  private let acting: @Sendable () throws -> Void
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
     items: [WorkItem], onlyView: String? = nil, title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
-    total: Int? = nil, id: String = fixtureId, actionError: String? = nil,
+    total: Int? = nil, id: String = fixtureId, actionError: String? = nil, links: SourceDescriptor.Links? = nil,
+    startNeedsDetail: Bool? = nil, ignoresCase: Bool = false, makesLink: Bool = false,
+    acting: @escaping @Sendable () throws -> Void = {},
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -75,6 +84,11 @@ private final class CountingSource: WorkItemSource {
     self.total = total
     self.id = id
     self.actionError = actionError
+    self.links = links
+    self.startNeedsDetail = startNeedsDetail
+    self.ignoresCase = ignoresCase
+    self.makesLink = makesLink
+    self.acting = acting
     self.answer = answer
   }
 
@@ -83,8 +97,11 @@ private final class CountingSource: WorkItemSource {
   var descriptor: SourceDescriptor {
     SourceDescriptor(
       id: id, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
-      actions: actions, state: .ready, count: nil, runsCode: false)
+      actions: actions, state: .ready, count: nil, runsCode: false, links: links,
+      startNeedsDetail: startNeedsDetail)
   }
+
+  func itemId(_ id: String) -> String? { ignoresCase ? id.lowercased() : id }
 
   func list(view: String) -> WorkItemList {
     WorkItemList(
@@ -97,6 +114,11 @@ private final class CountingSource: WorkItemSource {
     if let refreshed { shownViews.withLock { $0 = refreshed } }
   }
 
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink? {
+    guard makesLink else { return nil }
+    return ItemLink(source: id, itemId: item.id, server: "http://127.0.0.1:1/mcp", state: .starting, createdMs: nil)
+  }
+
   func detail(id: String) throws -> WorkItemDetail {
     log.withLock { $0.detail += 1 }
     return try answer(id)
@@ -104,6 +126,7 @@ private final class CountingSource: WorkItemSource {
 
   func perform(action: String, id: String) throws -> JSON {
     log.withLock { $0.perform += 1 }
+    try acting()
     if let actionError { throw APIError(actionError) }
     return ["action": .string(action), "id": .string(id)]
   }
@@ -584,6 +607,350 @@ private let writes: [(op: String, args: [String: JSON])] = [
       #expect(!response.ok)
       #expect(response.error?.contains("item") == true, "\(response.error ?? "")")
       #expect(sessionIds(service).isEmpty)
+    }
+  }
+}
+
+// MARK: - Taking an item over
+
+@Suite struct ItemsTakeoverServiceTests {
+  private static let since = "2026-12-01T09:00:00Z"
+
+  private static func ana(_ claim: String? = "C-1", isYou: Bool = false) -> WorkItemHolder {
+    WorkItemHolder(name: "Ana", since: since, isYou: isYou, claimId: claim)
+  }
+
+  private static func seen(_ name: String = "Ana", since: String? = since, claim: JSON? = nil) -> JSON {
+    var seen: [String: JSON] = ["name": .string(name)]
+    seen["since"] = since.map(JSON.string)
+    seen["claimId"] = claim
+    return .object(seen)
+  }
+
+  /// The answer to a takeover of an item that `holder` holds.
+  private func takeOver(_ holder: WorkItemHolder, _ seen: JSON) throws -> Response {
+    let detail = WorkItemDetail(item: listed("SEC-12"), holder: holder)
+    let source = CountingSource(items: [listed("SEC-12")], links: .init(takesOver: true)) { _ in detail }
+    var response: Response?
+    try withItems(source) { service, _ in
+      response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", "takeover": seen])
+      #expect(sessionIds(service).isEmpty)
+    }
+    return try #require(response)
+  }
+
+  /// sbd looks for the checkout after it has compared the holders, and this service has none.
+  private func wentOn(_ response: Response) -> Bool { response.error?.contains(Followup.missingCheckout) == true }
+
+  @Test(arguments: [
+    Named("the same holder", seen(claim: "C-1")), Named("another name", seen("Ana Reed", claim: "C-1")),
+    Named("another time", seen(since: "2026-12-02T09:00:00Z", claim: "C-1")),
+    Named("no time", seen(since: nil, claim: "C-1")),
+  ])
+  func aTakeoverOfTheClaimThatTheUserSawGoesOn(_ seen: Named<JSON>) throws {
+    let response = try takeOver(Self.ana(), seen.value)
+
+    #expect(wentOn(response), "\(response.error ?? response.result?.text ?? "")")
+  }
+
+  @Test(
+    arguments: [
+      Named("another claim with the same name and time", (ana("C-2"), seen(claim: "C-1"))),
+      Named("another case of the claim's id", (ana("c-1"), seen(claim: "C-1"))),
+      Named("a claim that is gone", (ana(nil), seen(claim: "C-1"))),
+      Named("a request without the claim", (ana(), seen())),
+      Named("your own claim", (ana(isYou: true), seen(claim: "C-1"))),
+      Named("your own item without a claim", (ana(nil, isYou: true), seen())),
+    ] as [Named<(WorkItemHolder, JSON)>])
+  func aTakeoverOfAnotherClaimOrYourOwnAnswersTheHolder(
+    _ takeover: Named<(WorkItemHolder, JSON)>
+  ) throws {
+    let (holder, seen) = takeover.value
+
+    let response = try takeOver(holder, seen)
+
+    #expect(try startResult(response).heldBy == holder)
+  }
+
+  @Test func aTakeoverIsRefusedWhenSbdCannotTellWhetherTheHolderIsYou() throws {
+    var unknown = Self.ana()
+    unknown.youNeeds = "Your account"
+
+    let response = try takeOver(unknown, Self.seen(claim: "C-1"))
+
+    #expect(response.error?.contains("Your account") == true, "\(response.error ?? "no error")")
+    // Another claim comes first, because the user agreed to take the item from the one that they saw.
+    #expect(try startResult(takeOver(unknown, Self.seen(claim: "C-2"))).heldBy == unknown)
+    #expect(try startResult(takeOver(unknown, Self.seen())).heldBy == unknown)
+  }
+
+  /// The holder that the user saw has the same name and time, and no claim id either.
+  @Test(arguments: [
+    ana(" C-1"), ana(String(repeating: "c", count: 201)),
+    WorkItemHolder(name: "Ana", since: since, claimIsUnusable: true),
+  ])
+  func aTakeoverOfAClaimWithAnUnusableIdIsRefused(_ holder: WorkItemHolder) throws {
+    let response = try takeOver(holder, Self.seen())
+
+    #expect(response.error?.contains("can't use the id of the claim") == true, "\(response.error ?? "no error")")
+  }
+
+  @Test(arguments: [7, true, .null, "", ["C-1"]] as [JSON])
+  func aClaimThatIsNoTextTakesNothingOver(_ claim: JSON) throws {
+    let response = try takeOver(Self.ana(), Self.seen(claim: claim))
+
+    #expect(response.error?.contains("takeover.claimId") == true, "\(response.error ?? "no error")")
+  }
+
+  @Test(arguments: [
+    (seen(), true), (seen("Bo"), false), (seen(since: "2026-12-02T09:00:00Z"), false), (seen(since: nil), false),
+  ])
+  func withoutAClaimTheNameAndTheTimeCount(_ seen: JSON, _ goesOn: Bool) throws {
+    let holder = Self.ana(nil)
+
+    let response = try takeOver(holder, seen)
+
+    #expect(wentOn(response) == goesOn, "\(response.error ?? response.result?.text ?? "")")
+    if !goesOn { #expect(try startResult(response).heldBy == holder) }
+  }
+}
+
+// MARK: - Conditions
+
+/// What the state of an item in its tracker allows. The sources here say it in the detail, as a manifest's `when` does.
+@Suite struct ItemsConditionServiceTests {
+  private static let run = SourceDescriptor.Action(id: "run", title: "Run", needsDetail: true)
+  private static let refusal = "the item is snoozed"
+  private static let ana = WorkItemHolder(name: "Ana", claimId: "C-1")
+  private static let you = WorkItemHolder(name: "Sam", isYou: true, claimId: "C-1")
+
+  private static func detail(
+    _ id: String = "SEC-12", holder: WorkItemHolder? = nil, isRefused: Bool = false
+  ) -> WorkItemDetail {
+    WorkItemDetail(
+      item: listed(id), holder: holder, startRefusal: isRefused ? refusal : nil,
+      actionRefusals: isRefused ? ["run": refusal] : nil)
+  }
+
+  private static func args(_ id: String = "SEC-12", _ extra: [String: JSON] = [:]) -> [String: JSON] {
+    ["source": .string(fixtureId), "id": .string(id)].merging(extra) { $1 }
+  }
+
+  private static func act(_ service: Service, _ action: String = "run", on id: String = "SEC-12") -> Response {
+    ask(service, "items-do", args(id, ["action": .string(action)]))
+  }
+
+  // MARK: The order of a start's checks
+
+  enum Outcome: Sendable {
+    /// sbd looks for the checkout after these checks, and this service has none.
+    case goesOn
+    case held
+    case refused(String)
+  }
+
+  struct StartRow: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let holder: WorkItemHolder?
+    /// The claim that the user agreed to take the item from.
+    let takeover: String?
+    let isRefused: Bool
+    let outcome: Outcome
+  }
+
+  static let startRows: [StartRow] = [
+    .init(testDescription: "a free item", holder: nil, takeover: nil, isRefused: false, outcome: .goesOn),
+    .init(
+      testDescription: "a free item in another state", holder: nil, takeover: nil, isRefused: true,
+      outcome: .refused(refusal)),
+    .init(testDescription: "Ana's item", holder: ana, takeover: nil, isRefused: true, outcome: .held),
+    .init(testDescription: "your item", holder: you, takeover: nil, isRefused: true, outcome: .held),
+    .init(testDescription: "a takeover", holder: ana, takeover: "C-1", isRefused: true, outcome: .goesOn),
+    .init(
+      testDescription: "a takeover of another claim", holder: ana, takeover: "C-2", isRefused: true, outcome: .held),
+    .init(testDescription: "a takeover of your claim", holder: you, takeover: "C-1", isRefused: true, outcome: .held),
+    .init(
+      testDescription: "a takeover of a free item", holder: nil, takeover: "C-1", isRefused: true,
+      outcome: .refused("no one holds the item")),
+  ]
+
+  @Test(arguments: startRows)
+  func theHolderCountsBeforeTheState(_ row: StartRow) throws {
+    let detail = Self.detail(holder: row.holder, isRefused: row.isRefused)
+    let source = CountingSource(
+      items: [listed("SEC-12")], links: .init(takesOver: true), startNeedsDetail: true
+    ) { _ in detail }
+    try withItems(source) { service, _ in
+      let takeover: [String: JSON] = row.takeover.map { ["takeover": ["name": "Ana", "claimId": .string($0)]] } ?? [:]
+
+      let response = ask(service, "items-start", Self.args("SEC-12", takeover))
+
+      switch row.outcome {
+      case .goesOn: #expect(response.error?.contains(Followup.missingCheckout) == true, "\(response)")
+      case .held:
+        let start = try startResult(response)
+        #expect(start.heldBy == row.holder)
+      case .refused(let why): #expect(response.error?.contains(why) == true, "\(response)")
+      }
+      #expect(sessionIds(service).isEmpty)
+    }
+  }
+
+  // MARK: Actions
+
+  @Test(arguments: [true, false])
+  func anActionReadsTheItemAndRunsOnlyInItsState(_ isRefused: Bool) throws {
+    let source = CountingSource(items: [listed("SEC-12")], actions: [Self.run]) { id in
+      Self.detail(id, isRefused: isRefused)
+    }
+    try withItems(source) { service, source in
+      let response = Self.act(service)
+
+      #expect(response.ok != isRefused)
+      if isRefused { #expect(response.error?.contains(Self.refusal) == true, "\(response.error ?? "ok")") }
+      #expect(source.calls == .init(detail: 1, perform: isRefused ? 0 : 1))
+    }
+  }
+
+  @Test func anActionWhoseReadFailsRunsNothing() throws {
+    let source = CountingSource(items: [listed("SEC-12")], actions: [Self.run]) { _ in
+      throw APIError("the tracker is down")
+    }
+    try withItems(source) { service, source in
+      #expect(Self.act(service).error?.contains("the tracker is down") == true)
+      #expect(source.calls.perform == 0)
+    }
+  }
+
+  @Test func anActionWithoutAConditionReadsNothing() throws {
+    try withItems { service, source in
+      #expect(Self.act(service, "snooze").ok)
+      #expect(source.calls == .init(detail: 0, perform: 1))
+    }
+  }
+
+  // MARK: The item's slot
+
+  enum ItemRequest: String, CaseIterable, Sendable {
+    case start, run
+
+    func send(_ service: Service, _ id: String) -> Response {
+      switch self {
+      case .start: ask(service, "items-start", ItemsConditionServiceTests.args(id))
+      case .run: ItemsConditionServiceTests.act(service, on: id)
+      }
+    }
+  }
+
+  /// Holds a first request in the source, and gives its answer once `body` ended.
+  private func whileHeld(
+    _ first: ItemRequest, on id: String, at gate: Gate, _ service: Service, _ body: () throws -> Void
+  ) throws -> Response {
+    nonisolated(unsafe) let service = service
+    let answer = OSAllocatedUnfairLock<Response?>(initialState: nil)
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      let response = first.send(service, id)
+      answer.withLock { $0 = response }
+      done.signal()
+    }
+    do {
+      defer { gate.open() }
+      try gate.waitForEntry()
+      try body()
+    }
+    try #require(done.wait(timeout: .now() + 20) == .success, "the first request never ended")
+    return try #require(answer.withLock { $0 })
+  }
+
+  /// A source that holds each start in its read, and each run in the action itself.
+  private func heldSource(_ first: ItemRequest, _ gate: Gate, ignoresCase: Bool = false) -> CountingSource {
+    CountingSource(
+      items: [listed("ab-1")], actions: [Self.run] + snooze, ignoresCase: ignoresCase,
+      acting: { if first == .run { try gate.pass() } },
+      answer: { id in
+        if first == .start { try gate.pass() }
+        return Self.detail(id, holder: first == .start ? Self.ana : nil)
+      })
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: [(ItemRequest.run, ItemRequest.start), (.start, .run), (.run, .run)],
+    ["ab-1", "AB-1"])
+  func aRunAndAStartOfOneItemExcludeEachOther(_ requests: (ItemRequest, ItemRequest), _ spelling: String) throws {
+    let (first, second) = requests
+    let gate = Gate()
+    try withItems(heldSource(first, gate, ignoresCase: true)) { service, source in
+      let answer = try whileHeld(first, on: "ab-1", at: gate, service) {
+        let before = source.calls
+        let refused = second.send(service, spelling)
+
+        #expect(refused.error?.contains("already in flight") == true, "\(refused.error ?? "ok")")
+        #expect(source.calls == before)
+      }
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func anIdInAnotherCaseIsAnotherItemWhenTheCaseCounts() throws {
+    let gate = Gate()
+    try withItems(heldSource(.run, gate)) { service, source in
+      let answer = try whileHeld(.run, on: "ab-1", at: gate, service) {
+        let other = ItemRequest.start.send(service, "AB-1")
+
+        #expect(other.error?.contains("already in flight") != true, "\(other.error ?? "ok")")
+        #expect(source.calls.detail == 2)
+      }
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func anActionWithoutAConditionRunsDuringAStart() throws {
+    let gate = Gate()
+    try withItems(heldSource(.start, gate)) { service, source in
+      _ = try whileHeld(.start, on: "ab-1", at: gate, service) {
+        #expect(Self.act(service, "snooze", on: "ab-1").ok)
+        #expect(source.calls.perform == 1)
+      }
+    }
+  }
+
+  @Test(arguments: [true, false]) func aRunThatEndedLeavesTheItemFree(_ fails: Bool) throws {
+    let source = CountingSource(
+      items: [listed("SEC-12")], actions: [Self.run], actionError: fails ? "the run failed" : nil
+    ) { Self.detail($0) }
+    try withItems(source) { service, source in
+      for _ in 0..<2 { #expect(Self.act(service).ok != fails) }
+
+      #expect(source.calls.perform == 2)
+      let start = ItemRequest.start.send(service, "SEC-12")
+      #expect(start.error?.contains(Followup.missingCheckout) == true, "\(start.error ?? "ok")")
+    }
+  }
+
+  // MARK: What the app gets
+
+  /// sbd cleans both answers field by field.
+  @Test func theAppLearnsWhatNeedsTheDetailAndWhatTheStateRefuses() throws {
+    let refused = "shut\n\u{1B}[31mnow"
+    let action = SourceDescriptor.Action(id: "run", title: "Run", needsDetail: true, hasResult: true)
+    let source = CountingSource(items: [listed("SEC-12")], actions: [action] + snooze, startNeedsDetail: true) { id in
+      WorkItemDetail(item: listed(id), startRefusal: refused, actionRefusals: ["run": refused])
+    }
+    try withItems(source) { service, _ in
+      let sources = try JSONCoding.convert(
+        try #require(ask(service, "items-sources", [:]).result), to: [SourceDescriptor].self)
+      let detail = try JSONCoding.convert(
+        try #require(ask(service, "item", Self.args()).result), to: WorkItemDetail.self)
+
+      #expect(sources.first?.startNeedsDetail == true)
+      #expect(sources.first?.actions == [action] + snooze)
+      for text in [detail.startRefusal, detail.actionRefusals?["run"]] {
+        let text = try #require(text)
+        #expect(text.contains("shut") && !text.contains("\n") && !text.contains("\u{1B}"), "\(text)")
+      }
     }
   }
 }
@@ -1254,6 +1621,153 @@ enum StartLeftover: CaseIterable, Sendable {
 
       #expect(answer.ok, "\(answer.error ?? "")")
       #expect(source.calls.refreshAges == [age])
+    }
+  }
+}
+
+// MARK: - What a manifest says about ids and hosts
+
+/// A credential that works and counts the reads of the Keychain.
+private final class CountingCredential: ExtensionCredential {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
+
+  var loads: Int { count.withLock { $0 } }
+  var blocked: SourceDescriptor.State? { nil }
+  var isSet: Bool { true }
+  var isUnknown: Bool { false }
+  var signIn: SignInProgress? { nil }
+  func load() { count.withLock { $0 += 1 } }
+  func header() throws -> (name: String, value: String, secret: String) { ("X-Acme-Key", "tok_FAKE", "tok_FAKE") }
+  func rejected(_ secret: String, afterRetry: Bool) -> Bool { false }
+}
+
+@Suite struct ItemsManifestServiceTests {
+  /// A service with the `approvedSource` of the manifest. The manifest has no detail
+  /// tool, so a request for an item that no row names answers "no item" without a call.
+  private func withTickets(
+    item: [String: JSON] = [:], _ changes: [String: JSON] = [:], sessions: [Session] = [],
+    _ body: (Service, CountingCredential) throws -> Void
+  ) throws {
+    let credential = CountingCredential()
+    let base: [String: JSON] = [
+      "item": .object(["id": "$.key", "title": "$.name"].merging(item) { $1 }),
+      "actions": [["id": "close", "title": "Close", "tool": "close_ticket", "args": ["key": "{item.id}"]]],
+    ]
+    let source = try approvedSource(base.merging(changes) { $1 }, credential: credential)
+    try withItems(sessions: sessions) { service, _ in
+      service.queue.sync { service.itemSources = [SampleExtension.id: source] }
+      try body(service, credential)
+    }
+  }
+
+  private static func args(_ id: String) -> [String: JSON] {
+    ["source": .string(SampleExtension.id), "id": .string(id), "action": "close"]
+  }
+
+  // MARK: Hosts
+
+  /// A host must not learn that the source exists, so it gets the answer for an unknown one.
+  @Test(arguments: ["items", "item"])
+  func aHostGetsNothingFromAHiddenSource(_ op: String) throws {
+    try withTickets(["hostsMayRead": false]) { service, credential in
+      var unknown = Self.args("T-1")
+      unknown["source"] = "acme.nope"
+
+      let hidden = ask(service, op, Self.args("T-1"), from: mini, caller: .client(pid: nil))
+      let missing = ask(service, op, unknown, from: mini, caller: .client(pid: nil))
+
+      #expect(!hidden.ok)
+      #expect(
+        hidden.error == missing.error?.replacingOccurrences(of: "acme.nope", with: SampleExtension.id),
+        "\(hidden.error ?? "ok")")
+      #expect(credential.loads == 0)
+    }
+  }
+
+  @Test(arguments: [(nil, true), (true, true), (false, false)] as [(JSON?, Bool)])
+  func onlyAManifestThatSaysSoHidesItsSourceFromHosts(_ value: JSON?, _ isShown: Bool) throws {
+    try withTickets(value.map { ["hostsMayRead": $0] } ?? [:]) { service, _ in
+      let fromHost = ask(service, "items-sources", [:], from: mini, caller: .client(pid: nil))
+      let fromMac = ask(service, "items-sources", [:])
+
+      #expect(fromHost.result?.array?.map { $0["id"] } == (isShown ? [.string(SampleExtension.id)] : []))
+      #expect(fromMac.result?.array?.map { $0["id"] } == [.string(SampleExtension.id)])
+    }
+  }
+
+  // MARK: Ids
+
+  @Test(
+    arguments: ["item", "items-start", "items-do"],
+    ["T-1", "ab cd", "../ab", "ab_1", String(repeating: "a", count: 65)])
+  func anIdOutsideThePatternIsRefusedBeforeTheKeyIsRead(_ op: String, _ id: String) throws {
+    try withTickets(item: ["idPattern": "hex"]) { service, credential in
+      let refused = ask(service, op, Self.args(id))
+
+      #expect(!refused.ok)
+      #expect(refused.error?.contains("no item") == false, "\(refused.error ?? "ok")")
+      #expect(credential.loads == 0)
+
+      let good = ask(service, op, Self.args("ab-1"))
+      #expect(!good.ok && credential.loads > 0, "an id inside the pattern gets past the check")
+    }
+  }
+
+  @Test(arguments: [(true, "ab-1"), (false, "AB-1")])
+  func aRequestsIdIsInLowerCaseOnlyWhenTheCaseDoesNotCount(_ ignoresCase: Bool, _ id: String) throws {
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)]) { service, _ in
+      let answer = ask(service, "item", Self.args("AB-1"))
+
+      #expect(answer.error?.contains("no item \(id) in") == true, "\(answer.error ?? "ok")")
+    }
+  }
+
+  /// An update can turn `idIgnoresCase` on after the session started, so either spelling can be the saved one. Two
+  /// spellings of one id would otherwise start two sessions on one item.
+  @Test(arguments: [("AB-1", "ab-1"), ("ab-1", "AB-1")], [true, false])
+  func aSessionSavedInAnotherCaseStillWorksOnTheItem(
+    _ ids: (saved: String, asked: String), _ ignoresCase: Bool
+  ) throws {
+    let session = worker("w1", item: ids.saved, source: SampleExtension.id)
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)], sessions: [session]) { service, _ in
+      let answer = ask(service, "items-start", Self.args(ids.asked))
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("already works on this item") == ignoresCase, "\(answer.error ?? "ok")")
+      let found = service.queue.sync { service.sessionWorking(onItem: ids.saved, of: SampleExtension.id) }
+      #expect(found == "w1", "the session's own link asks with the id as it was saved")
+    }
+  }
+
+  /// Each session's link asks for its own session, so the end of the other one must not release it.
+  @Test func twoSessionsSavedUnderTwoSpellingsKeepTheirOwn() throws {
+    let sessions = [("w1", "AB-1"), ("w2", "ab-1"), ("w3", "Ab-1")].map {
+      worker($0.0, item: $0.1, source: SampleExtension.id)
+    }
+    try withTickets(item: ["idIgnoresCase": true], sessions: sessions) { service, _ in
+      let found = service.queue.sync {
+        ["AB-1", "ab-1", "Ab-1"].map { service.sessionWorking(onItem: $0, of: SampleExtension.id) }
+      }
+
+      #expect(found == ["w1", "w2", "w3"])
+    }
+  }
+
+  /// sbd still has to tell the tracker about a session that is gone, whose link an update left in the old spelling.
+  @Test(arguments: [true, false])
+  func aLinkSavedInAnotherCaseStopsAStart(_ ignoresCase: Bool) throws {
+    let source = CountingSource(items: [listed("ab-1")], ignoresCase: ignoresCase, makesLink: true) {
+      WorkItemDetail(item: listed($0))
+    }
+    try withItems(source) { service, _ in
+      let link = ItemLink(
+        source: fixtureId, itemId: "AB-1", server: "http://127.0.0.1:1/mcp", state: .ending, createdMs: 1)
+      try service.queue.sync { try service.store.save(link: link) }
+
+      let answer = ask(service, "items-start", ["source": .string(fixtureId), "id": "ab-1"])
+
+      let expected = ignoresCase ? "sbd still has to tell" : Followup.missingCheckout
+      #expect(answer.error?.contains(expected) == true, "\(answer.error ?? "ok")")
     }
   }
 }

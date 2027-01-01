@@ -46,8 +46,8 @@ public struct JSONPath: Equatable, Sendable {
   private enum Found {
     case value(JSON)
     case nothing
-    /// A step met a value that can't have it, such as a name in a text.
-    case wrongType
+    /// A step met this value, which can't have it, such as a name in a text.
+    case wrongType(JSON)
   }
 
   private func find(in json: JSON) -> Found {
@@ -58,7 +58,7 @@ public struct JSONPath: Equatable, Sendable {
       case (_, .null): return .nothing
       case (.name(let name), .object(let object)): next = object[name]
       case (.index(let i), .array(let array)): next = array.indices.contains(i) ? array[i] : nil
-      default: return .wrongType
+      default: return .wrongType(value)
       }
       guard let next else { return .nothing }
       value = next
@@ -69,8 +69,10 @@ public struct JSONPath: Equatable, Sendable {
   /// The scalar at the path as text, or nil for null, an array, an object, or nothing. A whole number has no decimal
   /// point. A whole number at or above `JSON.idLimit` gives nil, because a `Double` can hold another number than the
   /// one that was written, and an id would then name another item.
-  public func text(in json: JSON) -> String? {
-    switch value(in: json) {
+  public func text(in json: JSON) -> String? { Self.scalarText(value(in: json)) }
+
+  private static func scalarText(_ value: JSON?) -> String? {
+    switch value {
     case .string(let s): s
     case .bool(let b): b ? "true" : "false"
     case .number(let n):
@@ -78,6 +80,28 @@ public struct JSONPath: Equatable, Sendable {
     case .null, .array, .object, nil: nil
     }
   }
+
+  /// The scalars at the path that aren't empty, as `text(in:)` gives them: the value itself, or each one of a list.
+  func texts(in json: JSON) -> [String] {
+    let value = value(in: json)
+    return (value?.array ?? [value ?? .null]).compactMap(Self.scalarText).filter { !$0.isEmpty }
+  }
+
+  /// Whether the answer holds something at the path or on the way to it that `texts(in:)` leaves out.
+  func holdsUnreadable(in json: JSON) -> Bool {
+    guard let list = value(in: json)?.array else { return isUnreadable(in: json) }
+    return list.contains { $0 != .null && Self.scalarText($0) == nil }
+  }
+
+  /// Whether a list or an object stands on the way to the path where a step can't enter it, so what the path should find
+  /// can be inside it.
+  func isHidden(in json: JSON) -> Bool {
+    guard case .wrongType(let value) = find(in: json) else { return false }
+    return value.array != nil || value.object != nil
+  }
+
+  /// Whether the path is `other` with more steps after it.
+  func goesOn(from other: JSONPath) -> Bool { steps.count > other.steps.count && steps.starts(with: other.steps) }
 
   /// Whether the answer holds something at the path or on the way to it that `text(in:)` can't give. A key that is
   /// missing or null holds nothing.

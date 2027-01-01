@@ -32,8 +32,8 @@ extension Service {
     defer { retryLinks(of: id) }
     switch op {
     case "extension-rm":
-      let links = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }
-      return ["removed": .string(id), "links": .number(Double(links))]
+      if let force = args["force"], force.bool == nil { throw APIError("force is true or false") }
+      return try removeExtension(id, force: args["force"]?.bool ?? false)
     case "extension-enable":
       guard let enabled = args["enabled"]?.bool else { throw APIError("enabled is true or false") }
       return try JSON(encoding: extensions.enable(id, enabled, save: saveExtension))
@@ -49,6 +49,28 @@ extension Service {
       return try JSON(encoding: extensions.set(id, values, save: saveExtension))
     default:
       throw APIError("unknown request \(op)")
+    }
+  }
+
+  /// `extension-rm`: ends the claims of the extension's guarded links, then removes the extension. While one of them
+  /// remains, it changes nothing else and throws, unless `force` is true. `links` in the answer counts the records that
+  /// it dropped. `claims` counts the ones of them whose claim can stay in the tracker, and is absent without one.
+  private func removeExtension(_ id: String, force: Bool) throws -> JSON {
+    // Any id can come from a request, so only an installed extension gets an engine.
+    guard extensions.installed(id) != nil, let links = links(of: id) else {
+      throw APIError("no extension \(id). sb ext lists the installed ones")
+    }
+    return try links.whileRemoving(tryingFor: 60) { claims in
+      guard claims == 0 || force else {
+        let (what, them) = claims == 1 ? ("1 claim", "it") : ("\(claims) claims", "them")
+        throw APIError(
+          "sbd can't release \(what) of \(id) yet, so the extension stays installed. Its sessions stay too, but sbd is giving up their claims, and it keeps trying. sb ext rm \(id) --force removes the extension now and leaves \(them) in the tracker"
+        )
+      }
+      let dropped = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }
+      var answer: [String: JSON] = ["removed": .string(id), "links": .number(Double(dropped))]
+      if claims > 0 { answer["claims"] = .number(Double(claims)) }
+      return .object(answer)
     }
   }
 

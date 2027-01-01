@@ -125,7 +125,7 @@ enum PlannedScope {
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
     "selfdriving-wait",
-    "items-refresh", "items-start", "items-do", "items-release",
+    "items-refresh", "items-start", "items-do", "items-release", "items-wait",
     "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout",
     "extension-browse", "extension-preview", "extension-install", "extension-order",

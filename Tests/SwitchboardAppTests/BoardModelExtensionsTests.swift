@@ -1522,6 +1522,40 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     }
   }
 
+  /// The removal releases the claims of the links that sbd started as guarded, and drops every other record without a
+  /// call, whatever the manifest says now. A source lists one count of the links that wait, for both kinds. The app
+  /// reads nothing else about the stored links, so each sentence has to hold for every mix of them: none, guarded,
+  /// not guarded and held with a token, and either kind waiting.
+  @Test(arguments: [true, false], [nil, 0, 1, 3] as [Int?])
+  func theConfirmationIsTrueForEveryMixOfStoredLinks(_ manifestGuards: Bool, _ waiting: Int?) async throws {
+    let hasSource = waiting != nil
+    var info = SampleExtension.info(enabled: hasSource)
+    info.permissions?.guarded = manifestGuards ? true : nil
+    let bench = Bench(installed: [info])
+    await bench.loaded()
+    if let waiting {
+      bench.model.apply(itemSources: [
+        SourceDescriptor(
+          id: SampleExtension.id, title: "Tickets", symbol: "tray", kind: .extension,
+          views: [.init(id: "open", title: "Open")], links: .init(takesOver: true, waiting: waiting))
+      ])
+    }
+
+    bench.askToRemove()
+    let message = try #require(bench.removal).message
+
+    #expect(message.contains("If sbd holds guarded claims on its items, it first releases them"), "\(message)")
+    #expect(message.contains("removes nothing while it can't release one"), "\(message)")
+    #expect(
+      message.contains("The other items stay as they are in the tracker, also the ones that a session took"),
+      "\(message)")
+    #expect(!message.contains("holds claims"), "\(message)")
+    let drops = "The removal drops these updates, except the ones of guarded claims."
+    #expect(message.contains(drops) == (waiting != 0), "\(message)")
+    let count = ([nil: "Some items may still wait", 1: "1 item waits", 3: "3 items wait"] as [Int?: String])[waiting]
+    if let count { #expect(message.contains("\(count) to be updated in the tracker. \(drops)"), "\(message)") }
+  }
+
   /// sbd fails before it changes anything, or after the removal because the folder stays. The row follows what sbd
   /// lists, and the error shows in both cases.
   @Test(arguments: [false, true])

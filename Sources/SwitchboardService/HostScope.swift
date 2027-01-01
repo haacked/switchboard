@@ -147,7 +147,7 @@ enum HostScope {
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
       "selfdriving-wait",
       // The source runs on this Mac with this Mac's login, and a start makes a session here.
-      "items-refresh", "items-start", "items-do", "items-release",
+      "items-refresh", "items-start", "items-do", "items-release", "items-wait",
       // An extension's server and its API key are this Mac's.
       "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
       "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout",

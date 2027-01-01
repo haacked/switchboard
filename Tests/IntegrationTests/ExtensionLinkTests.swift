@@ -736,6 +736,186 @@ import os
     #expect(b.calls("drop_ticket") == [["key": "T-1", "url": "https://tickets.example.com/T-1", "team": "infra"]])
   }
 
+  /// An update adds a setting with a default, so the link's record has no value for it.
+  @Test func anEndUsesTheDefaultOfASettingThatTheStartDidNotHave() throws {
+    let b = try bench()
+    let s = try linked(b)
+    let args: JSON = ["key": "{item.id}", "team": "{setting.team}"]
+    let team: JSON = ["key": "team", "label": "Team", "type": "string", "default": "infra"]
+    try b.add(
+      b.linked(["endWithoutPullRequest": [["tool": "drop_ticket", "args": args]]])
+        .merging(["settings": [team]]) { $1 })
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "team": "infra"]])
+  }
+
+  /// The record of a link from before sbd had `{item.shortId}` doesn't hold it.
+  @Test func anEndOfAnOldLinkFillsInTheShortId() throws {
+    let b = try bench()
+    let s = try linked(b)
+    try #require(try b.records().first?["values"]?["item.shortId"] == "t1")
+    let update = try b.sbd.sqlite("UPDATE item_links SET json = json_remove(json, '$.values.\"item.shortId\"')")
+    try #require(update.status == 0, "\(text(update))")
+    try #require(try b.records().first?["values"]?["item.shortId"] == nil)
+    let args: JSON = ["key": "{item.id}", "short": "{item.shortId}"]
+    try b.add(b.linked(["endWithoutPullRequest": [["tool": "drop_ticket", "args": args]]]))
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "short": "t1"]])
+  }
+
+  /// The tracker keeps a claim in the project that the headers name, so a give-back with the settings of now would miss
+  /// it. The region had no value at the start.
+  @Test func anEndSendsTheHeadersOfTheStartAndReadsInASessionOfItsOwn() throws {
+    let b = try ExtensionBench()
+    b.fake.takesCommands = true
+    let server = b.server([
+      "headers": ["X-Team": "{setting.team}", "X-Region": "{setting.region}"], "readHeaders": ["X-Read-Only": "true"],
+      "command": ExtensionBench.command,
+    ])
+    let settings: JSON = [
+      ["key": "team", "label": "Team", "type": "string"],
+      ["key": "region", "label": "Region", "type": "string", "optional": true],
+    ]
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=infra"])
+    let s = try linked(b)
+    let readsOfTheStart = b.fake.connections(calling: "read_ticket").count
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+    _ = try b.ext(["set", ExtensionBench.id, "region=north"])
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+    try #require(try b.list("--refresh").error == nil)
+
+    func values(_ header: String, _ sessions: [[HTTPMessage]]) -> Set<String?> {
+      Set(sessions.joined().map { $0.headers[header] })
+    }
+    let reads = b.fake.connections(calling: "read_ticket")
+    let writes = b.fake.connections(calling: "take_ticket") + b.fake.connections(calling: "drop_ticket")
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+    try #require(readsOfTheStart > 0 && reads.count > readsOfTheStart, "the give-back depends on a read")
+    #expect(writes.count == 2)
+    #expect(!writes.joined().contains { $0.body?.text.contains("read_ticket") == true })
+    for sessions in [reads, writes] {
+      #expect(values("x-team", sessions) == ["infra"])
+      #expect(values("x-region", sessions) == [nil])
+    }
+    #expect(values("x-read-only", reads) == ["true"])
+    #expect(values("x-read-only", writes) == [nil])
+    let now = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(values("x-team", [now]) == ["ops"])
+    #expect(values("x-region", [now]) == ["north"])
+  }
+
+  /// An approved update changes a constant header, adds one, and drops the header of reads. The calls of the claim
+  /// still go where the start's headers sent them. A record from before sbd saved the headers gets the manifest's.
+  /// Only a give-back reads the item, and only a session with a PR tells the tracker about one.
+  @Test(arguments: [true, false], [true, false])
+  func theCallsAfterAnUpdateSendTheHeadersThatTheStartSaved(_ isSaved: Bool, _ hasPR: Bool) throws {
+    let b = try ExtensionBench(github: try FakeGitHub())
+    let before = b.server(["headers": ["X-Mode": "cli"], "readHeaders": ["X-Read-Only": "true"]])
+    try b.add(b.withLink.merging(["server": before]) { $1 })
+    let s = try linked(b)
+    #expect(try b.records().first?["headers"] == ["X-Mode": "cli"])
+    #expect(try b.records().first?["readHeaders"] == ["X-Read-Only": "true"])
+    if !isSaved {
+      let update = try b.sbd.sqlite("UPDATE item_links SET json = json_remove(json, '$.headers', '$.readHeaders')")
+      try #require(update.status == 0, "\(text(update))")
+    }
+    let readsOfTheStart = b.fake.connections(calling: "read_ticket").count
+    try b.add(b.withLink.merging(["server": b.server(["headers": ["X-Mode": "app", "X-New": "1"]])]) { $1 })
+
+    if hasPR {
+      try b.givePR(s)
+      try b.sbd.waitFor("the call about the PR") { b.calls("add_ticket_link").count == 1 }
+    }
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    func values(_ header: String, _ sessions: [[HTTPMessage]]) -> Set<String?> {
+      Set(sessions.joined().map { $0.headers[header] })
+    }
+    let reads = hasPR ? [] : Array(b.fake.connections(calling: "read_ticket").dropFirst(readsOfTheStart))
+    let link = b.fake.connections(calling: "add_ticket_link")
+    let end = b.fake.connections(calling: hasPR ? "set_ticket_phase" : "drop_ticket")
+    try #require(reads.isEmpty == hasPR && link.count == (hasPR ? 1 : 0) && end.count == 1)
+    for (call, sessions) in [("a read", reads), ("the PR", link), ("the end", end)] where !sessions.isEmpty {
+      #expect(values("x-mode", sessions) == [isSaved ? "cli" : "app"], "\(call)")
+      #expect(values("x-new", sessions) == [isSaved ? nil : "1"], "\(call)")
+    }
+    if !hasPR { #expect(values("x-read-only", reads) == [isSaved ? "true" : nil]) }
+    #expect(values("x-read-only", link + end) == [nil])
+  }
+
+  /// An approved update adds a header. The start stored no value for its setting, or one with a letter outside ASCII.
+  /// The user has a good value now, but the item can be in the place that the start's value names.
+  @Test(arguments: ["no value", "another letter"])
+  func anEndWaitsWhenAHeaderHasNoGoodValueFromTheStart(_ stored: String) throws {
+    let b = try ExtensionBench()
+    let settings: JSON = [["key": "team", "label": "Team", "type": "string"]]
+    let isStored = stored == "another letter"
+    try b.add(isStored ? b.withLink.merging(["settings": settings]) { $1 } : b.withLink)
+    if isStored { _ = try b.ext(["set", ExtensionBench.id, "team=gro\u{DF}"]) }
+    let s = try linked(b)
+    let server = b.server(["headers": ["X-Team": "{setting.team}"]])
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+    let before = b.linkCalls
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+
+    #expect(b.linkCalls == before)
+    #expect(try b.records().map { $0["state"] } == ["ending"])
+    #expect(b.waits(of: 30) == 0, "a blocked link is no failed call")
+    let log = try String(contentsOfFile: b.sbd.home.log, encoding: .utf8)
+    #expect(log.contains("X-Team") && log.contains("{setting.team}"))
+
+    try b.add(b.withLink)
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+  }
+
+  /// The call about a PR has no read before it, and it doesn't send the headers of reads.
+  @Test func aCallAboutAPRWaitsWhenOnlyAHeaderOfReadsHasNoValue() throws {
+    let b = try bench(github: true)
+    let s = try linked(b)
+    let server = b.server(["readHeaders": ["X-Team": "{setting.team}"]])
+    let settings: JSON = [["key": "team", "label": "Team", "type": "string"]]
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+
+    try b.givePR(s)
+    try b.waitForBlock()
+
+    #expect(b.calls("add_ticket_link").isEmpty)
+    try b.add(b.withLink)
+    try b.sbd.waitFor("the call about the PR") { b.calls("add_ticket_link").count == 1 }
+  }
+
+  /// The headers aren't part of the server that the user signed in to.
+  @Test func anUpdateOfOnlyTheHeadersKeepsTheSignIn() throws {
+    let b = try signedInBench()
+    var update = b.withLink.merging(b.withSignIn()) { $1 }
+    var server = try #require(update["server"]?.object)
+    server["clientName"] = "Acme Desk"
+    server["headers"] = ["X-Mode": "cli"]
+    update["server"] = .object(server)
+
+    try b.add(update)
+
+    #expect(try b.list("--refresh").error == nil)
+    let last = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(last[0].headers["x-mode"] == "cli")
+    #expect(last[0].headers["authorization"]?.hasPrefix("Bearer ") == true)
+  }
+
   // MARK: Giving an item back
 
   /// Someone's change of the item after the start.
@@ -1001,6 +1181,103 @@ import os
     #expect(b.startFailure("T-1", ["takeover": Self.ana]) != "no error")
 
     try expectNoStartCall(b)
+  }
+
+  /// A bench where Ana holds T-1 with the claim C-9, and whose takeover names the claim.
+  private func benchWithAClaim(
+    takeover: JSON = [["tool": "take_over_ticket", "args": ["key": "{item.id}", "claim": "{holder.claim}"]]]
+  ) throws -> ExtensionBench {
+    let held = ExtensionBench.row(
+      "T-1", "Rotate the key",
+      [
+        "phase": "TAKEN", "owner": "Ana", "takenAt": .string(Self.since), "claimId": "C-9", "ownerId": "U-ANA",
+      ])
+    let b = try ExtensionBench(rows: [held, ExtensionBench.row("T-2", "Audit the logs")])
+    var changes = b.linked(["takeover": takeover])
+    changes["detail"] = [
+      "tool": "read_ticket", "args": ["key": "{item.id}"],
+      "holder": [
+        "name": "$.owner", "since": "$.takenAt", "when": ["path": "$.phase", "equals": "TAKEN"],
+        "claim": "$.claimId", "you": ["value": "$.ownerId", "equals": "{setting.myUserId}"],
+      ],
+    ]
+    // A required setting without a value would refuse every start before sbd compares anything.
+    changes["settings"] = [["key": "myUserId", "label": "Account", "type": "string", "optional": true]]
+    try b.add(changes)
+    return b
+  }
+
+  private static func seen(_ claim: String, _ name: String = "Ana") -> [String: JSON] {
+    ["takeover": ["name": .string(name), "since": .string(since), "claimId": .string(claim)]]
+  }
+
+  @Test func aTakeoverNeedsAHolderThatSbdKnowsIsNotYou() throws {
+    let b = try benchWithAClaim()
+
+    let unset = b.startFailure("T-1", Self.seen("C-9"))
+    #expect(unset.contains("myUserId") || unset.contains("Account"), "\(unset)")
+    #expect(try b.start().heldBy?.name == "Ana", "a plain start still answers the unknown holder")
+
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+    b.change(["ownerId": .null])
+    let unnamed = b.startFailure("T-1", Self.seen("C-9"))
+    #expect(unnamed.contains("myUserId") || unnamed.contains("Account"), "\(unnamed)")
+
+    b.change(["ownerId": "u-robin"])
+    #expect(
+      try b.start("T-1", Self.seen("C-9")).heldBy
+        == WorkItemHolder(name: "Ana", since: Self.since, isYou: true, claimId: "C-9"))
+
+    try expectNoStartCall(b)
+  }
+
+  @Test func aTakeoverTellsTheTrackerTheClaimThatTheUserSaw() throws {
+    let b = try benchWithAClaim()
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+
+    #expect(
+      try b.start("T-1", Self.seen("C-8")).heldBy == WorkItemHolder(name: "Ana", since: Self.since, claimId: "C-9"))
+    try expectNoStartCall(b)
+
+    _ = try b.started("T-1", Self.seen("C-9", "Ana Reed"))
+    #expect(b.calls("take_over_ticket") == [["key": "T-1", "claim": "C-9"]])
+    #expect(b.calls("take_ticket").isEmpty)
+
+    _ = try b.started("T-2")
+    #expect(b.calls("take_ticket").count == 1, "an item without a claim starts too")
+  }
+
+  /// Ana's item is TAKEN, so it never meets `start.when`.
+  @Test func aStartNeedsTheStateAndATakeoverDoesNot() throws {
+    let held = ExtensionBench.row(
+      "T-1", "Rotate the key", ["phase": "TAKEN", "owner": "Ana", "takenAt": .string(Self.since)])
+    let b = try ExtensionBench(rows: [held, ExtensionBench.row("T-2", "Audit the logs", ["phase": "SNOOZED"])])
+    try b.add(b.withLink.merging(["start": ["when": ["path": "$.phase", "equals": "OPEN"]]]) { $1 })
+
+    #expect(try b.start().heldBy?.name == "Ana")
+    let refused = b.startFailure("T-2")
+    #expect(refused.contains("SNOOZED"), "\(refused)")
+    try expectNoStartCall(b)
+
+    _ = try b.started("T-1", ["takeover": Self.ana])
+
+    #expect(b.writes == ["take_over_ticket"])
+  }
+
+  /// Only the second call names the claim, so a check at each call would come after the first one.
+  @Test func aTakeoverThatNeedsAClaimSendsNothingToAHolderWithoutOne() throws {
+    let b = try benchWithAClaim(takeover: [
+      ["tool": "take_over_ticket", "args": ["key": "{item.id}"]],
+      ["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "{holder.claim}"]],
+    ])
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+    b.change(["claimId": .null])
+
+    let error = b.startFailure("T-1", ["takeover": Self.ana])
+
+    #expect(error.contains("{holder.claim}"), "\(error)")
+    try expectNoStartCall(b)
+    _ = try b.started("T-2")
   }
 
   /// `sb` has no flag for a takeover, so the request is raw. The control is the same request from the app.

@@ -352,6 +352,42 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(cleaned.holder?.name.hasPrefix("Ro") == true)
   }
 
+  @Test(arguments: ["0a1b2c3d-0000-4000-8000-abcdef012345", nil])
+  func aCleanedHolderKeepsItsClaim(_ claim: String?) throws {
+    let holder = WorkItemHolder(name: "Ana", since: "2026-12-01T10:00:00Z", isYou: true, claimId: claim)
+
+    #expect(WorkItems.cleaned(WorkItemDetail(item: workItem(), holder: holder))?.holder == holder)
+  }
+
+  /// Without the field, a takeover would read the holder as another person.
+  @Test func aCleanedHolderKeepsThatSbdCannotTellWhetherItIsYou() throws {
+    let holder = WorkItemHolder(name: "Ana", youNeeds: "Your account")
+
+    #expect(WorkItems.cleaned(WorkItemDetail(item: workItem(), holder: holder))?.holder == holder)
+  }
+
+  @Test(arguments: ["", " c-1", "c\n1", "c\u{200B}1", String(repeating: "c", count: 201)])
+  func aCleanedHolderDropsAClaimThatIsNoValidId(_ claim: String) throws {
+    let holder = WorkItemHolder(name: "Ana", claimId: claim)
+
+    #expect(
+      WorkItems.cleaned(WorkItemDetail(item: workItem(), holder: holder))?.holder
+        == WorkItemHolder(name: "Ana", claimIsUnusable: claim.isEmpty ? nil : true))
+  }
+
+  @Test func aCleanedHolderKeepsThatItsClaimIsUnusable() throws {
+    let holder = WorkItemHolder(name: "Ana", claimIsUnusable: true)
+
+    #expect(WorkItems.cleaned(WorkItemDetail(item: workItem(), holder: holder))?.holder == holder)
+  }
+
+  @Test func theJSONOfAHolderSaysUnknownOnlyWhenSbdCannotTell() throws {
+    #expect(try JSON(encoding: WorkItemHolder(name: "Ana")) == ["name": "Ana", "isYou": false])
+    #expect(
+      try JSON(encoding: WorkItemHolder(name: "Ana", youNeeds: "Your account"))
+        == ["name": "Ana", "isYou": false, "youNeeds": "Your account"])
+  }
+
   /// The body is Markdown, whose line breaks carry meaning.
   @Test func theBodyKeepsItsLineBreaks() throws {
     let detail = WorkItemDetail(item: workItem(), fields: [], body: "# Steps\n\n- one\n- two", holder: nil)

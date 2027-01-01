@@ -243,6 +243,7 @@ final class FakePostHog: @unchecked Sendable {
   private var races: [String: (holder: JSON, conflict: Bool)] = [:]
   private var releaseFailure: Reply?
   private var releaseToolError: String?
+  private var attachToolError: String?
 
   /// It answers the list with list-results.json, a retrieve of any id with report-unclaimed.json under that id, and a
   /// run with run.json, until a test sets other replies.
@@ -330,6 +331,7 @@ final class FakePostHog: @unchecked Sendable {
       routeFailures = [:]
       releaseFailure = nil
       releaseToolError = nil
+      attachToolError = nil
     }
   }
 
@@ -349,6 +351,9 @@ final class FakePostHog: @unchecked Sendable {
 
   /// Answers every later release with an `isError` result that holds the text.
   func releaseError(_ text: String) { lock.withLock { releaseToolError = text } }
+
+  /// Answers every later attach of a PR with an `isError` result that holds the text.
+  func attachError(_ text: String) { lock.withLock { attachToolError = text } }
 
   func clearReleaseFailures() {
     lock.withLock {
@@ -441,7 +446,7 @@ final class FakePostHog: @unchecked Sendable {
         if tool == FakePostHog.runTool, droppingRuns { return (nil, false, true) }
         if let reply = toolFailures[tool] { return (reply, false, false) }
         if let text = toolErrors[tool] {
-          let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+          let result = FakeMCP.toolError(text)
           return (Reply(status: 200, body: message(id, result: result)), false, false)
         }
         if tool == FakePostHog.claimTool {
@@ -513,7 +518,7 @@ final class FakePostHog: @unchecked Sendable {
       return Reply(status: 200, body: message(id, result: result))
     }
     func refuse(_ text: String) -> Reply {
-      let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+      let result = FakeMCP.toolError(text)
       return Reply(status: 200, body: message(id, result: result))
     }
     func newClaim() -> JSON {
@@ -532,6 +537,7 @@ final class FakePostHog: @unchecked Sendable {
       holders[reportId] = nil
       return answer()
     case .attach:
+      if let attachToolError { return refuse(attachToolError) }
       guard active != nil, args["claim_id"]?.string == activeId else { return refuse(FakePostHog.noLongerActive) }
       for url in args["pull_requests"]?.array?.compactMap(\.string) ?? []
       where !(linkedPRs[reportId] ?? []).contains(url) {

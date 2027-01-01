@@ -208,7 +208,7 @@ public struct ReportHolder: Codable, Equatable, Sendable {
   public var sinceMs: Int64? { since.flatMap(GitHubEventStream.milliseconds) }
 
   /// The name of a holder whose claim names no person.
-  public static let unnamed = "Someone"
+  public static let unnamed = WorkItemHolder.unnamed
 }
 
 /// `selfdriving-start`'s answer: the session it started, or the holder of a report that someone else holds.
@@ -446,12 +446,7 @@ public enum SelfDriving {
   }
 
   /// Whether the id is 1 to 64 ASCII hex digits and hyphens. sbd refuses any other id before it reads the key.
-  public static func isReportId(_ id: String) -> Bool {
-    (1...64).contains(id.utf8.count)
-      && id.utf8.allSatisfy {
-        (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D
-      }
-  }
+  public static func isReportId(_ id: String) -> Bool { WorkItems.isHexId(id) }
 
   /// P0 to P4 first, then a missing or unknown priority. Within a priority, newest first, then by id.
   public static func sorted(_ reports: [InboxReport]) -> [InboxReport] {
@@ -509,47 +504,17 @@ public enum SelfDriving {
   /// digits are a timestamp that reports made close together share, and whose last 12 digits are 48 random bits.
   public static func branch(for report: InboxReport, prefix: String) -> String {
     let base = "\(prefix)report-\(shortId(report.id))"
-    let slug = Followup.slug(plainTitle(report.title), max: 30)
+    let slug = Followup.slug(ConventionalCommit.plainTitle(report.title), max: 30)
     return slug.isEmpty ? base : "\(base)-\(slug)"
   }
 
   /// The slug of the plain title, or `report-<last 12 hex digits of the id>` for a title with no ASCII letters or digits.
   public static func sessionName(for report: InboxReport) -> String {
-    let slug = Followup.slug(plainTitle(report.title), max: 30)
+    let slug = Followup.slug(ConventionalCommit.plainTitle(report.title), max: 30)
     return slug.isEmpty ? "report-\(shortId(report.id))" : slug
   }
 
   private static func shortId(_ id: String) -> String {
     String(id.lowercased().filter { $0.isASCII && $0.isHexDigit }.suffix(12))
-  }
-
-  /// Whether two endpoint URLs name the same endpoint: the scheme and the host in any case, a default port written or
-  /// left out, and a path with or without a trailing slash. Any other difference counts.
-  public static func sameEndpoint(_ a: String, _ b: String) -> Bool {
-    func key(_ text: String) -> String? {
-      guard var parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased() else { return nil }
-      parts.scheme = scheme
-      parts.host = parts.host?.lowercased()
-      if parts.port == ["https": 443, "http": 80][scheme] { parts.port = nil }
-      while parts.path.hasSuffix("/") { parts.path.removeLast() }
-      return parts.string
-    }
-    guard let left = key(a) else { return a == b }
-    return left == key(b)
-  }
-
-  /// Whether sbd attaches the URL to a claim: a github.com PR, exactly `https://github.com/<owner>/<name>/pull/<N>`.
-  /// PostHog refuses any other URL.
-  public static func isAttachablePR(_ url: String) -> Bool {
-    guard let ref = GitHubRef(url: url), ref.isPull else { return false }
-    return ref.url.absoluteString == url
-  }
-
-  /// The title without its conventional-commit prefix, such as `feat(flags)!: `. A title that is only a prefix stays
-  /// whole.
-  public static func plainTitle(_ title: String) -> String {
-    guard let match = title.prefixMatch(of: #/[a-z]+(\([^)]*\))?!?:\s*/#.ignoresCase()) else { return title }
-    let rest = title[match.range.upperBound...]
-    return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? title : String(rest)
   }
 }

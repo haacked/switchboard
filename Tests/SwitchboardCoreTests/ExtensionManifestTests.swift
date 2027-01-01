@@ -91,6 +91,12 @@ private let linkJSON: JSON = [
 /// `fullManifest` has a pinned hash, so it can't hold the `link`.
 private let linkedManifest = fullManifest.replacing(["link"], with: linkJSON)
 
+/// The full manifest with every key of `server` that says how sbd talks to it.
+private let transportManifest = fullManifest.replacing(["server", "clientName"], with: "Acme Desk")
+  .replacing(["server", "headers"], with: ["X-Project": "{setting.team}", "X-Mode": "cli"])
+  .replacing(["server", "readHeaders"], with: ["X-Read-Only": "true"])
+  .replacing(["server", "command"], with: ["tool": "exec", "argument": "command", "prefix": "call --json"])
+
 /// The keys of `link` that hold calls.
 private let linkEvents = [
   "start", "takeover", "pullRequest", "endWithPullRequest", "endMerged", "endWithoutPullRequest",
@@ -110,7 +116,29 @@ private let row: JSON = [
   "changed": "2026-12-02T10:00:00Z", "labels": ["hinge", "paint"], "priority": "high",
 ]
 
-private func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
+/// The manifests and the row above, for the suites in other files.
+enum ManifestSamples {
+  static let full = fullManifest
+  static let small = smallManifest
+  static let linked = linkedManifest
+  static let ticket = row
+}
+
+/// For a test that needs no settings.
+extension ExtensionManifest {
+  /// `settings` holds the values that `filled(_:)` gives.
+  func item(from row: JSON, settings: [String: String] = [:]) -> WorkItem? {
+    item(from: row, values: Self.values(settings: settings))
+  }
+
+  func detail(id: String, answer: JSON, cached: WorkItem?) throws -> WorkItemDetail {
+    try detail(id: id, answer: answer, cached: cached, settings: [:])
+  }
+
+  func mark(id: String, answer: JSON) -> String? { mark(id: id, answer: answer, values: [:]) }
+}
+
+func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
   try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
 
@@ -128,7 +156,7 @@ enum ManifestStep: Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLit
 extension JSON {
   /// The value with the one at `path` replaced, or removed for nil. An index equal to the array's count appends. A
   /// path that names no place changes nothing.
-  fileprivate func replacing(_ path: [ManifestStep], with value: JSON?) -> JSON {
+  func replacing(_ path: [ManifestStep], with value: JSON?) -> JSON {
     guard let step = path.first else { return value ?? self }
     let rest = Array(path.dropFirst())
     switch (step, self) {
@@ -182,7 +210,7 @@ struct ManifestChange: Sendable, CustomTestStringConvertible {
 }
 
 /// Checks that the manifest is refused with an error that holds each text.
-private func expectRefused(
+func expectRefused(
   _ json: JSON, naming texts: [String], allowLoopback: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
 ) {
   let error = #expect(throws: APIError.self, sourceLocation: sourceLocation) {
@@ -190,7 +218,7 @@ private func expectRefused(
   }
   guard let message = error?.description else { return }
   for text in texts {
-    #expect(message.localizedCaseInsensitiveContains(text), "\(message)", sourceLocation: sourceLocation)
+    #expect(message.contains(text), "\(message)", sourceLocation: sourceLocation)
   }
 }
 
@@ -266,6 +294,7 @@ private func expectRefused(
     let linkPlaces: [(String, [ManifestStep])] =
       [("link", ["link"])] + linkEvents.map { ("a call in link.\($0)", ["link", .key($0), 0]) }
     return places.map { change($0, $1, in: fullManifest) } + linkPlaces.map { change($0, $1, in: linkedManifest) }
+      + [change("server.command", ["server", "command"], in: transportManifest)]
 
     func change(_ name: String, _ path: [ManifestStep], in base: JSON) -> ManifestChange {
       // The error names the key and the closest key of an object above it.
@@ -631,11 +660,261 @@ private func expectRefused(
   }
 }
 
+// MARK: Headers, the client name, and the command tool
+
+@Suite struct ExtensionManifestServerTests {
+  static let headerSets = ["headers", "readHeaders"]
+
+  /// `transportManifest` with only these headers in the set.
+  private func manifest(_ set: String, _ headers: [String: JSON]) -> JSON {
+    transportManifest.replacing(["server", .key(set)], with: .object(headers))
+  }
+
+  private static func headers(_ count: Int) -> [String: JSON] {
+    Dictionary(uniqueKeysWithValues: (0..<count).map { ("X-Extra-\($0)", "1") })
+  }
+
+  // MARK: Accepted
+
+  static let accepted: [ManifestChange] = [
+    .init("every key of the transport", ["version"], "2.0.0", in: transportManifest),
+    .init("only a client name", ["server", "clientName"], "Acme Desk", in: smallManifest),
+    .init("only headers", ["server", "headers"], ["X-Mode": "cli"], in: smallManifest),
+    .init("only headers of reads", ["server", "readHeaders"], ["X-Mode": "cli"], in: smallManifest),
+    .init(
+      "only a command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"],
+      in: smallManifest),
+    .init("headers beside a browser sign-in", ["server", "headers"], ["X-Mode": "cli"], in: oauthManifest),
+  ]
+
+  @Test(arguments: accepted)
+  func aTransportInsideTheRulesDecodes(_ change: ManifestChange) throws {
+    #expect(try decode(change.manifest()).id == "acme.tickets")
+  }
+
+  @Test(
+    arguments: headerSets,
+    ["cli", "{setting.team}", "team {setting.team}/{setting.region}", "{setting.region}", "!\"#$%&'()*+,-./:;<=>?@~"])
+  func aHeadersValueCanHoldPrintableASCIIAndSettings(_ set: String, _ value: String) throws {
+    #expect(try decode(manifest(set, ["X-Extra": .string(value)])).id == "acme.tickets")
+  }
+
+  @Test(arguments: headerSets) func aValueOf500CharactersDecodesAndALongerOneIsRefused(_ set: String) throws {
+    let longest = String(repeating: "x", count: 500)
+
+    #expect(try decode(manifest(set, ["X-Extra": .string(longest)])).id == "acme.tickets")
+    expectRefused(manifest(set, ["X-Extra": .string(longest + "x")]), naming: ["server.\(set).X-Extra", "500"])
+  }
+
+  /// An empty object adds nothing to approve.
+  @Test(arguments: headerSets) func noHeadersInASetKeepTheHash(_ set: String) throws {
+    let empty = smallManifest.replacing(["server", .key(set)], with: [:])
+    let hash = try decode(empty).permissions.hash
+
+    #expect(try hash == decode(smallManifest).permissions.hash)
+  }
+
+  @Test func aClientNameOf60CharactersAndACommandWithoutAPrefixDecode() throws {
+    let name = String(repeating: "x", count: 60)
+
+    let named = try decode(transportManifest.replacing(["server", "clientName"], with: .string(name)))
+    let bare = try decode(transportManifest.replacing(["server", "command", "prefix"], with: nil))
+
+    #expect(named.requests.clientName == name)
+    let command = try #require(bare.requests.command)
+    #expect(command.arguments(running: "close_ticket", ["key": "T-1"]) == ["command": #"close_ticket {"key":"T-1"}"#])
+  }
+
+  /// JSON leaves these line breaks unescaped, and a command is one line.
+  @Test(arguments: ["\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n", "\u{B}", "\u{C}"])
+  func aCommandIsOneLineWhateverTheArgumentsHold(_ lineBreak: String) throws {
+    let args: JSON = ["no\(lineBreak)te": [.string("a\(lineBreak)b\\u2028")]]
+    let command = try #require(try decode(transportManifest).requests.command)
+
+    let text = try #require(command.arguments(running: "close_ticket", args)["command"]?.string)
+
+    let start = "call --json close_ticket "
+    try #require(text.hasPrefix(start))
+    #expect(text.split(omittingEmptySubsequences: false) { $0.isNewline }.count == 1)
+    #expect(JSON.parse(String(text.dropFirst(start.count))) == args)
+  }
+
+  // MARK: Filled in
+
+  /// `region` is the optional setting.
+  @Test func aHeaderIsLeftOutOnlyWithoutAnOptionalSetting() throws {
+    let headers: JSON = ["X-Team": "{setting.team}", "X-Both": "{setting.team}/{setting.region}"]
+    let manifest = try decode(transportManifest.replacing(["server", "headers"], with: headers))
+
+    #expect(
+      try manifest.headers(isRead: true, ["setting.team": "infra"]) == ["X-Team": "infra", "X-Read-Only": "true"])
+    #expect(
+      try manifest.headers(isRead: false, ["setting.team": "infra", "setting.region": "{setting.team}"])
+        == ["X-Team": "infra", "X-Both": "infra/{setting.team}"])
+    let error = #expect(throws: APIError.self) {
+      try manifest.headers(isRead: false, ["setting.region": "north"])
+    }
+    #expect(error?.description.contains("{setting.team}") == true)
+  }
+
+  @Test(arguments: headerSets) func tenHeadersDecode(_ set: String) throws {
+    #expect(try decode(manifest(set, Self.headers(10))).id == "acme.tickets")
+  }
+
+  // MARK: Refused headers
+
+  @Test(arguments: headerSets) func anEleventhHeaderIsRefused(_ set: String) {
+    expectRefused(manifest(set, Self.headers(11)), naming: ["server.\(set)", "10"])
+  }
+
+  @Test(
+    arguments: headerSets,
+    [
+      "Accept", "Content-Type", "Content-Length", "Host", "Connection", "Transfer-Encoding", "Mcp-Session-Id",
+      "MCP-Protocol-Version", "host", "CONTENT-TYPE",
+    ])
+  func aHeaderThatHTTPOrMCPOwnsIsRefused(_ set: String, _ header: String) {
+    expectRefused(manifest(set, [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  @Test(arguments: headerSets, ["X-Acme-Key", "x-acme-key"])
+  func theHeaderOfTheAPIKeyIsRefused(_ set: String, _ header: String) {
+    expectRefused(manifest(set, [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  /// The sign-in's token goes there.
+  @Test(arguments: headerSets, ["Authorization", "AUTHORIZATION"])
+  func theHeaderOfTheBrowserSignInIsRefused(_ set: String, _ header: String) {
+    expectRefused(
+      oauthManifest.replacing(["server", .key(set)], with: [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  @Test(arguments: headerSets) func oneNameInTwoCasesIsRefused(_ set: String) {
+    expectRefused(manifest(set, ["X-Extra": "1", "x-extra": "2"]), naming: ["server.\(set)", "x-extra"])
+  }
+
+  /// A read sends both sets, so one of the two values would win.
+  @Test(arguments: ["X-Mode", "x-mode"]) func oneNameInBothSetsIsRefused(_ header: String) {
+    expectRefused(manifest("readHeaders", [header: "x"]), naming: ["X-Mode"])
+  }
+
+  static let badNames = [
+    Named("empty", ""), Named("a space", "X Extra"), Named("a colon", "X-Extra:"), Named("an accent", "X-\u{C9}tra"),
+    Named("a line break", "X-Extra\r\nX-Other"), Named("an invisible character", "X-Extra\u{200B}"),
+    Named("a Kelvin sign", "X-\u{212A}ey"),
+  ]
+
+  @Test(arguments: headerSets, badNames)
+  func aNameThatNoHeaderCanHaveIsRefused(_ set: String, _ name: Named<String>) {
+    expectRefused(manifest(set, [name.value: "x"]), naming: ["server.\(set)"])
+  }
+
+  static let badValues: [Named<JSON>] = [
+    Named("an accent", "caf\u{E9}"), Named("a line feed", "a\nX-Other: b"), Named("a line break", "a\r\nX-Other: b"),
+    Named("a tab", "a\tb"), Named("a delete", "a\u{7F}b"), Named("an invisible character", "a\u{200B}b"),
+    Named("a full-width digit", "\u{FF11}"), Named("an accent beside a setting", "{setting.team}\u{E9}"),
+    Named("no text", ""), Named("a number", 7), Named("true", true), Named("null", .null), Named("a list", ["x"]),
+  ]
+
+  @Test(arguments: headerSets, badValues)
+  func aValueThatIsNotPrintableASCIIIsRefused(_ set: String, _ value: Named<JSON>) {
+    expectRefused(manifest(set, ["X-Extra": value.value]), naming: ["server.\(set)", "X-Extra"])
+  }
+
+  /// `token` is the secret setting. A header is filled in for calls that are about no item.
+  @Test(arguments: headerSets, ["setting.token", "setting.ghost", "item.id", "session.name", "link.token", "surprise"])
+  func aPlaceholderThatIsNotAPlainSettingIsRefused(_ set: String, _ name: String) {
+    expectRefused(manifest(set, ["X-Extra": .string("x {\(name)}")]), naming: [name])
+  }
+
+  @Test(arguments: headerSets, ["X-Mode: cli", ["X-Mode"], .null, 7] as [JSON])
+  func headersThatAreNotAnObjectAreRefused(_ set: String, _ value: JSON) {
+    expectRefused(transportManifest.replacing(["server", .key(set)], with: value), naming: ["server.\(set) isn't"])
+  }
+
+  // MARK: The client name and the command
+
+  static let refused: [ManifestChange] = [
+    .init(
+      "a client name that is a number", ["server", "clientName"], 7, names: ["server.clientName isn't text"],
+      in: transportManifest),
+    .init(
+      "an empty client name", ["server", "clientName"], "", names: ["server.clientName needs"], in: transportManifest),
+    .init(
+      "a client name of 61 characters", ["server", "clientName"], .string(String(repeating: "x", count: 61)),
+      names: ["server.clientName needs", "60"], in: transportManifest),
+    .init(
+      "an empty prefix", ["server", "command", "prefix"], "", names: ["server.command.prefix"],
+      in: transportManifest),
+    .init(
+      "a client name of two lines", ["server", "clientName"], "Acme\nDesk", names: ["server.clientName needs"],
+      in: transportManifest),
+    .init(
+      "a client name with an invisible character", ["server", "clientName"], "Acme\u{200B}",
+      names: ["server.clientName needs"], in: transportManifest),
+    .init(
+      "a command that is text", ["server", "command"], "exec", names: ["server.command isn't"], in: transportManifest),
+    .init(
+      "a command without a tool", ["server", "command", "tool"], nil, names: ["server.command.tool"],
+      in: transportManifest),
+    .init(
+      "a command without an argument", ["server", "command", "argument"], nil, names: ["server.command.argument"],
+      in: transportManifest),
+    .init(
+      "a prefix of two lines", ["server", "command", "prefix"], "call\n--json", names: ["server.command.prefix"],
+      in: transportManifest),
+    .init(
+      "a prefix that is a number", ["server", "command", "prefix"], 7, names: ["server.command.prefix"],
+      in: transportManifest),
+  ]
+
+  @Test(arguments: refused)
+  func aTransportThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
+    expectRefused(try change.manifest(), naming: change.named)
+  }
+
+  /// Every place that names an inner tool.
+  static let toolPlaces: [Named<[ManifestStep]>] =
+    [
+      Named("the list", ["list", "tool"]), Named("the detail", ["detail", "tool"]),
+      Named("an action", ["actions", 1, "tool"]), Named("the link's second call", ["link", "pullRequest", 1, "tool"]),
+    ] + linkEvents.map { Named("link.\($0)", ["link", .key($0), 0, "tool"]) }
+
+  static let linkedTransport = transportManifest.replacing(["link"], with: linkJSON)
+
+  /// Each of these would end the tool's name in the command, or start its arguments.
+  @Test(
+    arguments: toolPlaces,
+    [
+      "close ticket", "close\"ticket", "close/ticket", "close{x}", "close;ticket", "cl\u{F4}se", "close\u{FF11}",
+      "{item.id}",
+    ])
+  func aToolNameThatWouldBreakTheCommandIsRefused(_ place: Named<[ManifestStep]>, _ tool: String) {
+    let json = Self.linkedTransport.replacing(place.value, with: .string(tool))
+
+    expectRefused(json, naming: [tool])
+  }
+
+  @Test(arguments: toolPlaces)
+  func aToolNameOfPlainCharactersIsAcceptedWithACommand(_ place: Named<[ManifestStep]>) throws {
+    let json = Self.linkedTransport.replacing(place.value, with: "Close-ticket_2.v1")
+
+    #expect(try decode(json).id == "acme.tickets")
+  }
+
+  @Test(arguments: toolPlaces)
+  func anyToolNameIsAcceptedWithoutACommand(_ place: Named<[ManifestStep]>) throws {
+    let json = linkedManifest.replacing(place.value, with: "close ticket/2")
+
+    #expect(try decode(json).id == "acme.tickets")
+  }
+}
+
 // MARK: Placeholders
 
 /// A place in the manifest that holds a template.
 enum TemplatePlace: String, CaseIterable, Sendable {
-  case listArgs, viewArgs, detailArgs, actionArgs, branch, prompt
+  case listArgs, viewArgs, detailArgs, actionArgs, branch, prompt, note
   case linkStart, linkTakeover, linkPullRequest, linkEndWithPullRequest, linkEndMerged, linkEndWithoutPullRequest
 
   static let afterTheStart: [TemplatePlace] = [
@@ -650,6 +929,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     case .actionArgs: ["actions", 0, "args", "extra"]
     case .branch: ["start", "branch"]
     case .prompt: ["start", "prompt"]
+    case .note: ["start", "note"]
     case .linkStart: ["link", "start", 0, "args", "extra"]
     case .linkTakeover: ["link", "takeover", 0, "args", "extra"]
     case .linkPullRequest: ["link", "pullRequest", 0, "args", "extra"]
@@ -661,7 +941,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   private var base: JSON {
     switch self {
-    case .listArgs, .viewArgs, .detailArgs, .actionArgs, .branch, .prompt: fullManifest
+    case .listArgs, .viewArgs, .detailArgs, .actionArgs, .branch, .prompt, .note: fullManifest
     case .linkStart, .linkTakeover, .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged,
       .linkEndWithoutPullRequest:
       linkedManifest
@@ -674,13 +954,14 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   }
 
   var allowed: Set<String> {
-    let item: Set = ["item.id", "item.slug", "item.url", "item.repo"]
+    let item: Set = ["item.id", "item.shortId", "item.slug", "item.url", "item.repo"]
     let linkStart = item.union(["setting.team", "session.name", "session.branch"])
     return switch self {
     case .listArgs, .viewArgs: ["setting.team"]
     case .detailArgs, .actionArgs: item.union(["setting.team"])
     case .branch: item
     case .prompt: item.union(["setting.team", "title", "url", "body"])
+    case .note: ["item.id", "item.url", "item.repo", "setting.team"]
     case .linkStart, .linkTakeover: linkStart
     case .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged:
       linkStart.union(["session.id", "pr.url", "link.token"])
@@ -691,7 +972,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
 @Suite struct ExtensionManifestPlaceholderTests {
   static let known = TemplatePlace.allCases.reduce(into: Set()) { $0.formUnion($1.allowed) }.sorted()
-  static let argumentPlaces = TemplatePlace.allCases.filter { ![.branch, .prompt].contains($0) }
+  static let argumentPlaces = TemplatePlace.allCases.filter { ![.branch, .prompt, .note].contains($0) }
 
   @Test(arguments: TemplatePlace.allCases, known)
   func aPlaceholderIsAcceptedOnlyWhereItsValueExists(_ place: TemplatePlace, _ name: String) throws {
@@ -1048,6 +1329,18 @@ enum TemplatePlace: String, CaseIterable, Sendable {
         oauthManifest.replacing(["sessionMcp"], with: true),
         "b23392d4cdeb9f9775e2087b7989f8284d3b509bd581b0d2f6efc9d55f9da694"
       )),
+    Named(
+      "with a browser sign-in and no client",
+      (bareOAuthManifest, "250ff3be4bf3ef351d2035af601292c996000f867b5a3a731ce5cba4f8cc6de8")),
+    Named(
+      "with a link and no holder",
+      (
+        fullManifest.replacing(["detail", "holder"], with: nil).replacing(["link"], with: ["start": [touchTicket]]),
+        "5ac36d32f022a30d35d32cc2849571c98b84c5910ea1a72dc24ca4c28f953eb2"
+      )),
+    Named(
+      "with a guarded link",
+      (GuardedSamples.withRefusals, "ba5357f33101783e7e33a17d57c1ee37942418c4869267fe84f6cd23111d3235")),
   ]
 
   @Test(arguments: storedHashes)
@@ -1057,48 +1350,108 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(hash == stored.value.hash)
   }
 
-  static let permissionChanges: [ManifestChange] = [
-    .init("the server", ["server", "url"], "https://other.example.com/mcp"),
-    .init("the path on the server", ["server", "url"], "https://tickets.example.com/admin"),
-    .init("the port", ["server", "url"], "https://tickets.example.com:8443/mcp"),
-    .init("the key's header", ["server", "apiKey", "header"], "Authorization"),
-    .init("the list tool", ["list", "tool"], "find_tickets"),
-    .init("a list argument", ["list", "args", "sort"], "size"),
-    .init("a new list argument", ["list", "args", "extra"], true),
-    .init("no list arguments", ["list", "args"], nil),
-    .init("the paging offset's argument", ["list", "paging", "offset"], "start"),
-    .init("a view's argument", ["list", "views", 0, "args", "state"], "closed"),
-    .init("a value deep in a view's arguments", ["list", "views", 1, "args", "regions", 0], "north"),
-    .init(
-      "a view with other arguments", ["list", "views", 2], ["id": "all", "title": "All", "args": ["state": "any"]]),
-    .init("the detail tool", ["detail", "tool"], "read_ticket"),
-    .init("a detail argument", ["detail", "args", "key"], "{item.slug}"),
-    .init("an action's tool", ["actions", 0, "tool"], "delete_ticket"),
-    .init("an action's argument", ["actions", 1, "args", "by"], 2),
-    .init("an argument's type", ["actions", 1, "args", "by"], "1"),
-    .init("an action that no longer asks first", ["actions", 0, "confirm"], nil),
-    .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
-    .init("one action less", ["actions", 1], nil),
-    .init("the start prompt", ["start", "prompt"], "Close {title}."),
-    .init("none to a browser sign-in", ["server", "auth"], "oauth", in: smallManifest),
-    .init("a new client id", ["server", "oauth"], ["clientId": "acme-app"], in: bareOAuthManifest),
-    .init("another client id", ["server", "oauth", "clientId"], "acme-app", in: oauthManifest),
-    .init("no client id and no port", ["server", "oauth"], nil, in: oauthManifest),
-    .init(
-      "a new port", ["server", "oauth", "callbackPort"], 8765,
-      in: oauthManifest.replacing(["server", "oauth", "callbackPort"], with: nil)),
-    .init("another port", ["server", "oauth", "callbackPort"], 8766, in: oauthManifest),
-    .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
-    .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
-    .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
-    .init("a link", ["link"], linkJSON),
-    .init("no link", ["link"], nil, in: linkedManifest),
-    .init(
-      "a new start token", ["link", "startToken"], "$.claim.id",
-      in: linkedManifest.replacing(["link", "startToken"], with: nil)),
-    .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
-    .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
-  ]
+  static let permissionChanges: [ManifestChange] =
+    [
+      .init("the server", ["server", "url"], "https://other.example.com/mcp"),
+      .init("the path on the server", ["server", "url"], "https://tickets.example.com/admin"),
+      .init("the port", ["server", "url"], "https://tickets.example.com:8443/mcp"),
+      .init("the key's header", ["server", "apiKey", "header"], "Authorization"),
+      .init("the list tool", ["list", "tool"], "find_tickets"),
+      .init("a list argument", ["list", "args", "sort"], "size"),
+      .init("a new list argument", ["list", "args", "extra"], true),
+      .init("no list arguments", ["list", "args"], nil),
+      .init("the paging offset's argument", ["list", "paging", "offset"], "start"),
+      .init("a view's argument", ["list", "views", 0, "args", "state"], "closed"),
+      .init("a value deep in a view's arguments", ["list", "views", 1, "args", "regions", 0], "north"),
+      .init(
+        "a view with other arguments", ["list", "views", 2], ["id": "all", "title": "All", "args": ["state": "any"]]),
+      .init("the detail tool", ["detail", "tool"], "read_ticket"),
+      .init("a detail argument", ["detail", "args", "key"], "{item.slug}"),
+      .init("an action's tool", ["actions", 0, "tool"], "delete_ticket"),
+      .init("an action's argument", ["actions", 1, "args", "by"], 2),
+      .init("an argument's type", ["actions", 1, "args", "by"], "1"),
+      .init("an action that no longer asks first", ["actions", 0, "confirm"], nil),
+      .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
+      .init("one action less", ["actions", 1], nil),
+      .init("the start prompt", ["start", "prompt"], "Close {title}."),
+      .init("none to a browser sign-in", ["server", "auth"], "oauth", in: smallManifest),
+      .init("a new client id", ["server", "oauth"], ["clientId": "acme-app"], in: bareOAuthManifest),
+      .init("another client id", ["server", "oauth", "clientId"], "acme-app", in: oauthManifest),
+      .init("no client id and no port", ["server", "oauth"], nil, in: oauthManifest),
+      .init(
+        "a new port", ["server", "oauth", "callbackPort"], 8765,
+        in: oauthManifest.replacing(["server", "oauth", "callbackPort"], with: nil)),
+      .init("another port", ["server", "oauth", "callbackPort"], 8766, in: oauthManifest),
+      .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
+      .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
+      .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
+      .init("a new client name", ["server", "clientName"], "Acme Desk"),
+      .init("another client name", ["server", "clientName"], "Acme Phone", in: transportManifest),
+      .init("no client name", ["server", "clientName"], nil, in: transportManifest),
+      .init("new headers", ["server", "headers"], ["X-Mode": "cli"]),
+      .init("a header's value", ["server", "headers", "X-Project"], "{setting.region}", in: transportManifest),
+      .init("one more header", ["server", "headers", "X-Extra"], "1", in: transportManifest),
+      .init("one header less", ["server", "headers", "X-Mode"], nil, in: transportManifest),
+      .init("no headers", ["server", "headers"], nil, in: transportManifest),
+      .init("new headers of reads", ["server", "readHeaders"], ["X-Read-Only": "true"]),
+      .init("the value of a read's header", ["server", "readHeaders", "X-Read-Only"], "false", in: transportManifest),
+      .init("one more header of reads", ["server", "readHeaders", "X-Extra"], "1", in: transportManifest),
+      .init("no headers of reads", ["server", "readHeaders"], nil, in: transportManifest),
+      .init(
+        "a new command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"]),
+      .init("the command's tool", ["server", "command", "tool"], "shell", in: transportManifest),
+      .init("the command's argument", ["server", "command", "argument"], "line", in: transportManifest),
+      .init("the command's prefix", ["server", "command", "prefix"], "call --force", in: transportManifest),
+      .init("no command", ["server", "command"], nil, in: transportManifest),
+      .init("a link", ["link"], linkJSON),
+      .init("no link", ["link"], nil, in: linkedManifest),
+      .init(
+        "a new start token", ["link", "startToken"], "$.claim.id",
+        in: linkedManifest.replacing(["link", "startToken"], with: nil)),
+      .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
+      .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
+      .init("hidden from hosts", ["hostsMayRead"], false),
+      .init("shown to hosts again", ["hostsMayRead"], nil, in: hiddenFromHosts),
+      .init("a new default", ["settings", 0, "default"], "infra"),
+      .init("another default", ["settings", 0, "default"], "ops", in: withDefault),
+      .init("no default", ["settings", 0, "default"], nil, in: withDefault),
+      .init("a default that nothing uses", ["settings", 1, "default"], "north", in: unusedRegion),
+      .init("a text in place of the item's url", ["item", "url"], writtenURL),
+      .init(
+        "another text for the item's url", ["item", "url", 1, "text"], "https://other.example.com", in: withWrittenURL),
+      .init("a text in place of the item's repository", ["item", "repo"], ["text": "acme/other"]),
+    ] + conditionChanges
+
+  /// The keys that say when a start or an action may run, what an action answers, and what every session reads first.
+  static let conditionChanges: [ManifestChange] = {
+    let all = ConditionSamples.full
+    let when: JSON = ["path": "$.state", "equals": "open"]
+    return [
+      .init("a new condition of a start", ["start", "when"], when),
+      .init("the path of a start's condition", ["start", "when", "path"], "$.phase", in: all),
+      .init("the state that a start needs", ["start", "when", "equals"], "doing", in: all),
+      .init("a start without a condition", ["start", "when"], nil, in: all),
+      .init("a new note", ["start", "note"], "Read {item.url} first."),
+      .init("another note", ["start", "note"], "Never open {item.url}.", in: all),
+      .init("no note", ["start", "note"], nil, in: all),
+      .init("a new condition of an action", ["actions", 0, "when"], when),
+      .init("the path of an action's condition", ["actions", 0, "when", "path"], "$.phase", in: all),
+      .init("the state that an action needs", ["actions", 0, "when", "equals"], "doing", in: all),
+      .init("an action without a condition", ["actions", 0, "when"], nil, in: all),
+      .init("a new result", ["actions", 0, "result"], ["url": "$.task_url"]),
+      .init("the path of a result's URL", ["actions", 0, "result", "url"], "$.link", in: all),
+      .init("the path of a result's problem", ["actions", 0, "result", "problem"], "$.why", in: all),
+      .init("a result without a problem", ["actions", 0, "result", "problem"], nil, in: all),
+      .init("an action without a result", ["actions", 0, "result"], nil, in: all),
+    ]
+  }()
+
+  private static let writtenURL: JSON = ["$.link", ["text": "https://tickets.example.com/{item.id}"]]
+  private static let withWrittenURL = fullManifest.replacing(["item", "url"], with: writtenURL)
+  private static let unusedRegion = fullManifest.replacing(["list", "views", 1], with: nil)
+  private static let hiddenFromHosts = fullManifest.replacing(["hostsMayRead"], with: false)
+  /// The list and a header use the setting.
+  private static let withDefault = transportManifest.replacing(["settings", 0, "default"], with: "infra")
 
   static let linkChanges: [ManifestChange] = linkEvents.flatMap { event -> [ManifestChange] in
     let calls: [ManifestStep] = ["link", .key(event)]
@@ -1120,6 +1473,14 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   @Test func theHashChangesWithTheSignInKind() throws {
     #expect(try hash(withKey) != hash(smallManifest))
+  }
+
+  /// The names and values stay, and only the requests that carry the header change.
+  @Test func theHashChangesWhenAHeaderMovesFromReadsToEveryRequest() throws {
+    let base = fullManifest.replacing(["server", "readHeaders"], with: ["X-Read-Only": "true"])
+    let moved = fullManifest.replacing(["server", "headers"], with: ["X-Read-Only": "true"])
+
+    #expect(try hash(moved) != hash(base))
   }
 
   @Test func theHashChangesWhenTwoActionsSwapTheirTools() throws {
@@ -1149,17 +1510,127 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the version", ["version"], "2.0.0"), .init("the name", ["name"], "Acme Tickets"),
     .init("a view's title", ["list", "views", 0, "title"], "Still open"),
     .init("an item path", ["item", "title"], "$.headline"),
+    .init("the path of the item's url", ["item", "url"], "$.parent.link"),
+    .init("the path of the item's repository", ["item", "repo"], "$.parent.repo"),
     .init("sessionMcp false without a sign-in", ["sessionMcp"], false, in: smallManifest),
     .init("sessionMcp false with an API key", ["sessionMcp"], false),
     .init("sessionMcp false with a browser sign-in", ["sessionMcp"], false, in: oauthManifest),
     .init("an empty oauth object", ["server", "oauth"], [:], in: bareOAuthManifest),
     .init("the version with a link", ["version"], "2.0.0", in: linkedManifest),
     .init("the name with a link", ["name"], "Acme Tickets", in: linkedManifest),
+    .init("hostsMayRead true", ["hostsMayRead"], true),
+    .init("ids in any case without a link", ["item", "idIgnoresCase"], true),
+    .init("plain titles without a link", ["item", "plainTitle"], true),
+    .init("ids in one case with a link", ["item", "idIgnoresCase"], false, in: linkedManifest),
+    .init("whole titles with a link", ["item", "plainTitle"], false, in: linkedManifest),
+    .init("another form of the title", ["item", "title"], ["$.summary", ["text": "No title"]]),
+    .init("another form of the rows", ["list", "rows"], ["$.tickets", "$"]),
   ]
+
+  /// A manifest whose setting `team` one place uses.
+  static let defaultUses: [ManifestChange] = {
+    let base = smallManifest.replacing(["settings"], with: [["key": "team", "label": "Team", "type": "string"]])
+    let args: JSON = ["team": "{setting.team}"]
+    let detail: JSON = ["tool": "get_ticket", "args": args]
+    let action: JSON = ["id": "close", "title": "Close", "tool": "close_ticket", "args": args]
+    return [
+      ManifestChange("a list argument", ["list", "args"], args, in: base),
+      ManifestChange("a view's argument", ["list", "views", 0, "args"], args, in: base),
+      ManifestChange("a detail argument", ["detail"], detail, in: base),
+      ManifestChange("an action's argument", ["actions"], [action], in: base),
+      ManifestChange("a header", ["server", "headers"], ["X-Team": "team {setting.team}"], in: base),
+      ManifestChange("a header of reads", ["server", "readHeaders"], ["X-Team": "{setting.team}"], in: base),
+      ManifestChange(
+        "a link's argument", ["link"], ["pullRequest": [["tool": "note_ticket", "args": args]]], in: base),
+    ]
+  }()
+
+  /// The user approves what sbd sends, and sbd sends the default while the user sets no value.
+  @Test(arguments: defaultUses)
+  func theHashCoversADefaultThatACallOrAHeaderUses(_ use: ManifestChange) throws {
+    let plain = try use.manifest()
+    let infra = plain.replacing(["settings", 0, "default"], with: "infra")
+    let ops = plain.replacing(["settings", 0, "default"], with: "ops")
+
+    #expect(try Set([plain, infra, ops].map(hash)).count == 3)
+    let lines = try decode(infra).permissions.lines
+    #expect(lines.contains { $0.contains("team") && $0.contains("infra") }, "\(lines)")
+  }
 
   @Test(arguments: otherChanges)
   func theHashStaysForAChangeThatGrantsNothing(_ change: ManifestChange) throws {
     #expect(try hash(change.manifest()) == hash(change.base))
+  }
+
+  @Test func theLinesShowTheItemsLinkAndRepositoryThatTheManifestWrites() throws {
+    let lines = try decode(Self.withWrittenURL.replacing(["item", "repo"], with: ["text": "acme/other"])).permissions
+      .lines
+
+    #expect(
+      lines.contains { $0.contains("item.url") && $0.contains("https://tickets.example.com/{item.id}") }, "\(lines)")
+    #expect(lines.contains { $0.contains("item.repo") && $0.contains("acme/other") }, "\(lines)")
+  }
+
+  /// One value of an item's link or repository, and the same value with one of its parts changed.
+  struct WrittenText: Sendable, CustomTestStringConvertible {
+    let name: String
+    /// `url` or `repo`.
+    var place = "url"
+    let value: JSON
+    let changed: JSON
+    /// Whether the manifest writes the changed part itself, so the approval holds it.
+    let isWritten: Bool
+
+    var testDescription: String { "\(name) of item.\(place)" }
+
+    init(_ name: String, _ value: JSON, _ changed: JSON, isWritten: Bool) {
+      self.name = name
+      self.value = value
+      self.changed = changed
+      self.isWritten = isWritten
+    }
+
+    func at(_ place: String) -> WrittenText {
+      var row = self
+      row.place = place
+      return row
+    }
+  }
+
+  static let writtenTexts: [WrittenText] = {
+    let join: JSON = ["join": ["$.scheme", "$.path"], "with": "://one.example/"]
+    let moved = join.replacing(["with"], with: "://two.example/")
+    let text: JSON = ["text": "https://one.example/{item.id}"]
+    let other: JSON = ["text": "https://two.example/{item.id}"]
+    let rows: [WrittenText] = [
+      .init("a path", "$.link", "$.parent.link", isWritten: false),
+      .init("one of two paths", ["$.link", "$.web"], ["$.link", "$.parent.link"], isWritten: false),
+      .init("the separator of a join", join, moved, isWritten: true),
+      .init("a path of a join", join, join.replacing(["join", 1], with: "$.key"), isWritten: true),
+      .init("a join in place of a path", "$.link", join, isWritten: true),
+      .init("the separator of a join after a path", ["$.link", join], ["$.link", moved], isWritten: true),
+      .init("a text", text, other, isWritten: true),
+      .init("a text after a path", ["$.link", text], ["$.link", other], isWritten: true),
+    ]
+    return ["url", "repo"].flatMap { place in rows.map { $0.at(place) } }
+  }()
+
+  /// A link that reads the place holds the whole value in `linkSources`, so every change of it counts there.
+  @Test(
+    arguments: writtenTexts,
+    [
+      Named("without a link", fullManifest), Named("with a link that reads neither", using("pr.url")),
+      Named("with a link that reads item.url", using("item.url")),
+      Named("with a link that reads item.repo", using("item.repo")),
+    ])
+  func theHashHoldsEachPartOfAnItemsLinkAndRepositoryThatTheManifestWrites(
+    _ row: WrittenText, _ base: Named<JSON>
+  ) throws {
+    let old = base.value.replacing(["item", .key(row.place)], with: row.value)
+    let new = base.value.replacing(["item", .key(row.place)], with: row.changed)
+    let isRead = base.testDescription.hasSuffix("item.\(row.place)")
+
+    #expect((try hash(new) != hash(old)) == (row.isWritten || isRead))
   }
 
   @Test func theHashStaysForAnotherLayoutOfTheSameFile() throws {
@@ -1172,7 +1643,12 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try ExtensionManifest(text: fullManifest.prettyText).permissions.hash == hash(fullManifest))
   }
 
-  @Test(arguments: [Named("without a link", fullManifest), Named("with a link", linkedManifest)])
+  @Test(arguments: [
+    Named("without a link", fullManifest), Named("with a link", linkedManifest),
+    Named("with headers, a client name, and a command", transportManifest),
+    Named("with a default", withDefault), Named("hidden from hosts", hiddenFromHosts),
+    Named("with conditions, a result, and a note", ConditionSamples.full),
+  ])
   func permissionsKeepTheirHashThroughJSON(_ manifest: Named<JSON>) throws {
     let permissions = try decode(manifest.value).permissions
 
@@ -1242,6 +1718,33 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     let lines = try decode(fullManifest).permissions.lines
 
     #expect(lines.contains { $0.contains(text) }, "\(lines)")
+  }
+
+  @Test(arguments: [
+    ["Acme Desk"], ["X-Project", "{setting.team}"], ["X-Mode", "cli"], ["X-Read-Only", "true"],
+    ["exec", "command", "call --json"],
+  ])
+  func aLineShowsEachPartOfTheTransport(_ texts: [String]) throws {
+    let lines = try decode(transportManifest).permissions.lines
+
+    #expect(lines.contains { line in texts.allSatisfy { line.contains($0) } }, "\(lines)")
+  }
+
+  /// A header of the reads that reads like one of every request would hide which calls lack it.
+  @Test func theLinesTellTheHeadersOfReadsFromTheOthers() throws {
+    let inReads = fullManifest.replacing(["server", "readHeaders"], with: ["X-Mode": "cli"])
+    let inAll = fullManifest.replacing(["server", "headers"], with: ["X-Mode": "cli"])
+
+    #expect(try decode(inReads).permissions.lines != decode(inAll).permissions.lines)
+  }
+
+  /// The user approves the inner tools, because the outer one is the same for every call.
+  @Test func theCallsOfAManifestWithACommandNameTheirInnerTools() throws {
+    let plain = try decode(fullManifest).permissions
+    let wrapped = try decode(transportManifest).permissions
+
+    #expect(wrapped.reads == plain.reads)
+    #expect(wrapped.writes == plain.writes)
   }
 
   @Test func theLinesShowEachCallsArgumentsAndThePrompt() throws {
@@ -1402,11 +1905,52 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the condition's value", ["detail", "holder", "when", "equals"], "open", in: linkedManifest),
     .init("no condition", ["detail", "holder", "when"], nil, in: linkedManifest),
     .init("the status", ["item", "status"], "$.phase", in: linkedManifest),
+    .init("ids in any case", ["item", "idIgnoresCase"], true, in: linkedManifest),
+    .init("plain titles", ["item", "plainTitle"], true, in: linkedManifest),
     .init("the holder's name before a start", ["detail", "holder", "name"], "$.reporter", in: takingOnly),
     .init("no holder before a start", ["detail", "holder"], nil, in: takingOnly),
     .init(
       "no holder before a takeover", ["detail", "holder"], nil,
       in: takingOnly.replacing(["link", "start"], with: nil)),
+    .init("one more place for the rows", ["list", "rows"], ["$.tickets", "$"], in: using("pr.url")),
+    .init("one more path of the title", ["item", "title"], ["$.summary", "$.headline"], in: using("item.slug")),
+    .init(
+      "the order of the title's paths", ["item", "title"], ["$.headline", "$.summary"],
+      in: using("session.name").replacing(["item", "title"], with: ["$.summary", "$.headline"])),
+    .init("the title as a join", ["item", "title"], ["join": ["$.summary"], "with": " "], in: using("item.slug")),
+    .init(
+      "the separator of a join", ["item", "title", "with"], "-",
+      in: using("item.slug").replacing(["item", "title"], with: ["join": ["$.key", "$.summary"], "with": " "])),
+    .init(
+      "a text in place of the url", ["item", "url"], ["text": "https://tickets.example.com/{item.id}"],
+      in: using("item.url")),
+    .init("one more path of the repo", ["item", "repo"], ["$.project.repo", "$.repo"], in: using("item.repo")),
+    .init("one more path of the status", ["item", "status"], ["$.state", "$.phase"], in: linkedManifest),
+    .init(
+      "one more path of the holder's name", ["detail", "holder", "name"], ["$.owner", "$.reporter"],
+      in: linkedManifest),
+    .init(
+      "one more path of the holder's time", ["detail", "holder", "since"], ["$.ownedAt", "$.changed"],
+      in: linkedManifest),
+    .init("a new claim", ["detail", "holder", "claim"], "$.claim.id", in: linkedManifest),
+    .init("another claim", ["detail", "holder", "claim"], "$.assignee.id", in: HolderSamples.linked),
+    .init(
+      "a new holder.you", ["detail", "holder", "you"], ["value": "$.ownerId", "equals": "{setting.team}"],
+      in: linkedManifest),
+    .init("the value of you", ["detail", "holder", "you", "value", 1], "$.author.uuid", in: HolderSamples.linked),
+    .init("one value of you less", ["detail", "holder", "you", "value", 1], nil, in: HolderSamples.linked),
+    .init("the setting of you", ["detail", "holder", "you", "equals"], "{setting.team}", in: HolderSamples.linked),
+    .init("no holder.you", ["detail", "holder", "you"], nil, in: HolderSamples.linked),
+    .init(
+      "a new holder.ours", ["detail", "holder", "ours"], [["path": "$.kind", "equals": "agent"]],
+      in: HolderSamples.linked.replacing(["detail", "holder", "ours"], with: nil)),
+    .init("the path of ours", ["detail", "holder", "ours", 0, "path"], "$.kind", in: HolderSamples.linked),
+    .init("the value of ours", ["detail", "holder", "ours", 1, "equals"], "Acme Desk", in: HolderSamples.linked),
+    .init("one condition of ours less", ["detail", "holder", "ours", 1], nil, in: HolderSamples.linked),
+    .init(
+      "one more condition of ours", ["detail", "holder", "ours", 2], ["path": "$.state", "equals": "doing"],
+      in: HolderSamples.linked),
+    .init("no holder.ours", ["detail", "holder", "ours"], nil, in: HolderSamples.linked),
   ]
 
   @Test(arguments: sourceChanges)

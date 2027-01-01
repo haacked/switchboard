@@ -25,6 +25,8 @@ protocol WorkItemSource: ItemLinkSource {
   var descriptor: SourceDescriptor { get }
   /// Whether a session on a remote host may read the source. A host that may not gets the answer for an unknown source.
   var hostsMayRead: Bool { get }
+  /// The id as the source lists it, or nil when it can't name one of the source's items. It waits on nothing.
+  func itemId(_ id: String) -> String?
   /// Every item of the view from the cache. It never waits on the tracker. The view is one of the descriptor's.
   func list(view: String) -> WorkItemList
   /// Reads the tracker into the cache, unless the last read is younger than `ms`. The read can change the
@@ -42,11 +44,12 @@ protocol WorkItemSource: ItemLinkSource {
   /// Where sbd's own start puts a session on the item. A source gives at most a template of that session's prompt.
   /// `Service+Items` expands it, because it has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
-  /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
+  /// Runs one of the descriptor's actions on the item, and returns the tracker's answer, or a `WorkItemActionResult` for
+  /// an action with `hasResult`. sbd has checked the item's state for an action with `needsDetail`.
   func perform(action: String, id: String) throws -> JSON
   /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
-  /// the item lacks a value that a later step needs.
-  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
+  /// the item, or the holder that `takeover` takes it from, lacks a value that a later step needs.
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink?
 }
 
 /// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
@@ -63,8 +66,12 @@ struct StartPlan: Equatable {
   var name: String
   /// The source's own prompt, which a start that names no preset uses.
   var preset: IssuePreset?
-  /// The values of the placeholders that only this source has, such as `setting.team`. The user wrote them.
+  /// The values of the placeholders that only this source has, such as `setting.team`, and its own `item.slug`. They
+  /// go into the prompt without a fence, so only the user and the manifest write them, or they hold only letters,
+  /// digits, and dashes.
   var promptValues: [String: String] = [:]
+  /// What the source says in every first message, whatever preset the start uses. It has the same placeholders.
+  var note: String?
 }
 
 enum LinkStep: Equatable {
@@ -96,7 +103,7 @@ struct LinkRefused: Error, CustomStringConvertible {
   var description: String { "\(underlying)" }
 }
 
-/// The call may have run, and the source can't find out later.
+/// The call may have run.
 struct LinkUnknown: Error, CustomStringConvertible {
   var underlying: any Error
   var description: String { "\(underlying)" }
@@ -114,6 +121,9 @@ struct LinkBlocked: Error, CustomStringConvertible {
 final class LinkPass {
   private var first: Result<String, any Error>?
   private var loaded: AnyObject?
+  /// Deletes the record of the start that the pass runs. A source calls it once the answer to the call that claims the
+  /// item is a definite refusal, before it makes another call. nil for a pass that runs no start.
+  var claimRefused: (() throws -> Void)?
 
   /// Runs `load` once for a source that keeps its key or error itself. An extension that changes during the pass is
   /// another source, whose key can differ.
@@ -139,9 +149,11 @@ extension ItemLinkSource {
 }
 
 extension WorkItemSource {
-  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink? { nil }
 
   var hostsMayRead: Bool { true }
+
+  func itemId(_ id: String) -> String? { id }
 
   func sessions(_ summaries: () -> [SessionSummary]) -> [String: String] { [:] }
 

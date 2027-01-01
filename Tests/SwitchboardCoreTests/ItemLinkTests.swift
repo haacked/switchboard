@@ -181,6 +181,24 @@ private let fullLink = {
     }
   }
 
+  /// A record without the key belongs to a link that isn't guarded, and an earlier sbd can write one.
+  @Test(arguments: [true, nil] as [Bool?])
+  func aLinkKeepsWhetherItIsGuarded(_ isGuarded: Bool?) throws {
+    var row: [String: JSON] = [
+      "source": .string(Self.tickets), "itemId": "T-1", "server": "https://mcp.example.com/mcp", "session": "swb_2",
+      "state": "held", "sentPRs": [], "token": "C-1", "createdMs": 1000, "values": ["item.id": "T-1"],
+      "mark": #"["Robin",null,"TAKEN"]"#, "took": true,
+    ]
+    row["guarded"] = isGuarded.map(JSON.bool)
+    try withStore { store, _ in
+      try store.save(link: JSONCoding.decode(ItemLink.self, from: JSON.object(row).text))
+
+      let saved = try #require(try store.link(source: Self.tickets, item: "T-1"))
+
+      #expect(try JSON(encoding: saved) == .object(row))
+    }
+  }
+
   @Test func aPullRequestNeedsSendingOnceAndOnlyFromGitHub() {
     #expect(fullLink.needsSending("https://github.com/acme/ledger/pull/3"))
     #expect(!fullLink.needsSending("https://github.com/acme/ledger/pull/1"))

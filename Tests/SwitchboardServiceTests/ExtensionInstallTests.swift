@@ -798,6 +798,65 @@ private final class InstallBench {
           approved: try hash(Sample.bytes(settings)), settings: ["team": "infra"], source: old))
   }
 
+  // MARK: Settings that aren't secret
+
+  private static func teamSetting(default value: JSON? = nil) -> [String: JSON] {
+    var setting: [String: JSON] = ["key": "team", "label": "Team", "type": "string"]
+    setting["default"] = value
+    return ["settings": [.object(setting)]]
+  }
+
+  private static func team(_ value: JSON) -> [String: JSON] {
+    ["id": .string(Sample.id), "values": ["team": value]]
+  }
+
+  /// A list of reviewers holds many UUIDs. An item's id keeps its limit of 200.
+  @Test func aSettingTakes2000CharactersAndNoMore() throws {
+    let b = try InstallBench()
+    try b.add(Sample.bytes(Self.teamSetting()))
+    let longest = String(repeating: "x", count: 2_000)
+
+    try b.call("extension-settings", Self.team(.string(longest)))
+    let error = try b.refusal("extension-settings", Self.team(.string(longest + "x")))
+
+    #expect(error.contains("2,000") && !error.contains("xxx"), "\(error)")
+    #expect(try b.info().settings.map(\.value) == [longest])
+    #expect(!WorkItems.validId(longest))
+  }
+
+  @Test(arguments: ["", "a\nb", " a", "a ", "a\u{200B}"])
+  func aSettingIsStillOneLineWithoutASpaceAtEitherEnd(_ value: String) throws {
+    let b = try InstallBench()
+    try b.add(Sample.bytes(Self.teamSetting()))
+
+    let error = try b.refusal("extension-settings", Self.team(.string(value)))
+
+    #expect(error.contains("team"), "\(error)")
+    #expect(b.saved()?.settings == [:])
+  }
+
+  /// config.json holds only what the user set, so an update can bring another default.
+  @Test func aDefaultIsTheValueWhileTheUserSetsNone() throws {
+    let b = try InstallBench()
+    try b.add(Sample.bytes(Self.teamSetting(default: "infra")))
+    func setting() throws -> ExtensionInfo.Setting { try #require(try b.info().settings.first) }
+
+    #expect(try setting().value == "infra")
+    #expect(try setting().isDefault == true)
+    #expect(b.saved()?.settings == [:])
+
+    try b.call("extension-settings", Self.team("ops"))
+    #expect(try setting().value == "ops")
+    #expect(try setting().isDefault != true)
+
+    try b.call("extension-settings", Self.team(.null))
+    #expect(try setting().value == "infra")
+    #expect(try setting().isDefault == true)
+
+    try b.add(Sample.bytes(Self.teamSetting(default: "web")))
+    #expect(try setting().value == "web")
+  }
+
   /// The second install begins and ends while gh still reads the manifest of the first.
   @Test func anInstallThatAnotherOneOvertookIsRefused() throws {
     let b = try InstallBench()

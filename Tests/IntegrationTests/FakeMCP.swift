@@ -51,6 +51,7 @@ final class FakeMCP: @unchecked Sendable {
   private var cookie: String?
   private var toolAnswers: [String: Answer] = [:]
   private var nextToolAnswers: [String: [Answer?]] = [:]
+  private var commands = false
 
   init() throws {
     tools = try FakeMCP.tools()
@@ -67,6 +68,52 @@ final class FakeMCP: @unchecked Sendable {
   /// The params of each `tools/call`, oldest first.
   var calls: [JSON] { requests.filter { $0.body?["method"] == "tools/call" }.compactMap { $0.body?["params"] } }
 
+  // MARK: Connections and commands
+
+  /// The requests of each MCP session, in the order that the sessions began. The first one is its `initialize`.
+  var connections: [[HTTPMessage]] {
+    let requests = requests
+    return requests.filter { $0.body?["method"] == "initialize" }.enumerated().map { index, initialize in
+      // `handle` numbers the sessions in the order of the log.
+      [initialize] + requests.filter { $0.headers["mcp-session-id"] == "fake-session-\(index + 1)" }
+    }
+  }
+
+  /// The sessions that called the tool, oldest first.
+  func connections(calling tool: String) -> [[HTTPMessage]] {
+    connections.filter { $0.contains { toolCall($0)?.name == tool } }
+  }
+
+  /// Whether the server has one tool, `exec`, which runs the tool that the `command` argument names as
+  /// `call --json <tool> <arguments>`.
+  var takesCommands: Bool {
+    get { lock.withLock { commands } }
+    set { lock.withLock { commands = newValue } }
+  }
+
+  /// The tool and the arguments of each call that the server could read, oldest first. With `takesCommands`, they are
+  /// those of the inner tool.
+  var toolCalls: [(name: String, arguments: JSON)] { requests.compactMap(toolCall) }
+
+  private func toolCall(_ request: HTTPMessage) -> (name: String, arguments: JSON)? {
+    Self.toolCall(request, commands: takesCommands)
+  }
+
+  private static func toolCall(_ request: HTTPMessage, commands: Bool) -> (name: String, arguments: JSON)? {
+    guard request.body?["method"] == "tools/call", let params = request.body?["params"],
+      let name = params["name"]?.string
+    else { return nil }
+    let arguments = params["arguments"] ?? [:]
+    guard commands else { return (name, arguments) }
+    let prefix = "call --json "
+    guard name == "exec", arguments.object?.count == 1, let command = arguments["command"]?.string,
+      command.hasPrefix(prefix), !command.contains(where: \.isNewline)
+    else { return nil }
+    let parts = command.dropFirst(prefix.count).split(separator: " ", maxSplits: 1)
+    guard parts.count == 2, let inner = JSON.parse(String(parts[1])), inner.object != nil else { return nil }
+    return (String(parts[0]), inner)
+  }
+
   /// Adds a tool that answers with this result, or replaces the one with its name.
   func add(_ name: String, result: JSON) { add(Tool(tool: ["name": .string(name)], result: result)) }
 
@@ -81,6 +128,26 @@ final class FakeMCP: @unchecked Sendable {
   /// arguments.
   func add(_ name: String, respond: @escaping @Sendable (JSON) -> JSON) {
     add(Tool(tool: ["name": .string(name)], result: .null, respond: { ["structuredContent": respond($0)] }))
+  }
+
+  /// The result of a call whose tool failed with this text.
+  static func toolError(_ text: String) -> JSON {
+    ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+  }
+
+  /// Adds a tool, or replaces the one with its name, whose structuredContent is what `respond` gives. What it throws is
+  /// a tool error with that text.
+  func addRefusing(_ name: String, respond: @escaping @Sendable (JSON) throws -> JSON) {
+    add(
+      Tool(
+        tool: ["name": .string(name)], result: .null,
+        respond: {
+          do {
+            return ["structuredContent": try respond($0)]
+          } catch {
+            return Self.toolError("\(error)")
+          }
+        }))
   }
 
   /// Answers every later request of the JSON-RPC method this way, or as usual for nil.
@@ -148,7 +215,7 @@ final class FakeMCP: @unchecked Sendable {
         return (next[0], reply(request), nil)
       }
       if method == "initialize" { sessions += 1 }
-      let tool = method == "tools/call" ? request.body?["params"]?["name"]?.string : nil
+      let tool = Self.toolCall(request, commands: commands)?.name
       if let tool, let next = nextToolAnswers[tool], !next.isEmpty {
         nextToolAnswers[tool] = Array(next.dropFirst())
         return (next[0], reply(request), nil)
@@ -202,11 +269,15 @@ final class FakeMCP: @unchecked Sendable {
       if index + 1 < tools.count { page["nextCursor"] = .string("\(index + 1)") }
       return message("result", .object(page))
     case "tools/call":
-      let name = params?["name"]
-      guard let tool = tools.first(where: { $0.tool["name"] == name }) else {
-        return message("error", ["code": -32602, "message": .string("unknown tool \(name?.string ?? "")")])
+      let call = Self.toolCall(request, commands: commands)
+      guard let call, let tool = tools.first(where: { $0.tool["name"] == .string(call.name) }) else {
+        let name = call?.name ?? params?["name"]?.string ?? ""
+        return message("error", ["code": -32602, "message": .string("unknown tool \(name)")])
       }
-      return message("result", tool.respond?(params?["arguments"] ?? [:]) ?? tool.result)
+      let result = tool.respond?(call.arguments) ?? tool.result
+      // Like PostHog's `exec`, the command tool puts the inner tool's output in the text.
+      guard commands, let output = result["structuredContent"] else { return message("result", result) }
+      return message("result", ["content": [["type": "text", "text": .string(output.text)]]])
     default:
       return message("error", ["code": -32601, "message": "method not found"])
     }

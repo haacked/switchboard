@@ -5,13 +5,22 @@ extension ExtensionPermissions {
   enum Row: Encodable, Equatable, Sendable {
     case server(String)
     case signIn(keyHeader: String?, browser: ExtensionManifest.Server.SignIn?)
+    case clientName(String)
+    case header(name: String, value: String)
+    case command(ExtensionManifest.Requests.Command)
     /// `takesOver` is true for a call that sbd also makes when the user takes an item over from its holder.
     case call(Call, takesOver: Bool)
     case sessionServer(signsIn: Bool)
     case startToken(String)
     /// An entry of `LinkSources`.
     case source(place: String, value: String)
+    /// `takesOver` is true when the user can take an item over from its holder, which doesn't need the condition.
+    case startCondition(Condition, takesOver: Bool)
     case prompt(String)
+    case defaultValue(setting: String, value: String)
+    case hiddenFromHosts
+    case guarded
+    case refusal(String)
 
     /// Compares what `hash` covers. The `==` of the values calls -0 and 0 equal, and two encodings of one letter with
     /// an accent, although the hash tells them apart.
@@ -28,16 +37,31 @@ extension ExtensionPermissions {
       case .signIn(nil, let signIn?):
         "in the browser" + (signIn.clientId.map { ", as the client \($0)" } ?? "")
           + (signIn.callbackPort.map { ", with the callback port \($0)" } ?? "")
+      case .clientName(let name): name
+      case .header(let name, let value): "\(name): \(value)"
+      case .command(let command):
+        "each tool below runs through \(JSON.string(command.tool).text), whose argument "
+          + "\(JSON.string(command.argument).text) is "
+          + (command.prefix.map { "\(JSON.string($0).text), the tool's name, and its arguments" }
+            ?? "the tool's name and its arguments")
       case .call(let call, let takesOver):
         "\(call.tool) \(call.args.text), when \(call.use.text)"
           + (takesOver ? ", or you take one over from its holder" : "")
+          + (call.when.map { ", and only while \($0.text)" } ?? "") + (call.result.map { ". \($0.text)" } ?? "")
       case .sessionServer(let signsIn):
         "each session that you start from it on this Mac gets this server, with every tool that it has"
           + (signsIn ? ", and signs in itself" : "")
       case .startToken(let path):
         "the value at \(path) in the first answer when an item is started or taken over"
       case .source(let place, let value): "\(place): \(value)"
+      case .startCondition(let condition, let takesOver):
+        condition.text + (takesOver ? ", unless you take the item over from its holder" : "")
       case .prompt(let prompt): prompt
+      case .defaultValue(let setting, let value): "\(setting): \(value)"
+      case .hiddenFromHosts: "a session on a remote host can't read its items"
+      case .guarded:
+        "the server refuses a call about a claim that no longer holds the item, so sbd ends its own claims by their id, also while the extension is off"
+      case .refusal(let text): JSON.string(text).text
       }
     }
   }
@@ -51,9 +75,11 @@ extension ExtensionPermissions {
     fileprivate var lines: [String] {
       switch rows.first {
       case nil: return [empty.map { "\(title): \($0)" } ?? "\(title):"]
-      case .server, .signIn, .sessionServer, .startToken: return rows.map { "\(title): \($0.text)" }
+      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .startCondition, .hiddenFromHosts,
+        .guarded:
+        return rows.map { "\(title): \($0.text)" }
       case .prompt(let prompt): return ["\(title):"] + prompt.split(separator: "\n").map { "  \($0)" }
-      case .call, .source: return ["\(title):"] + rows.map { "  \($0.text)" }
+      case .header, .call, .source, .defaultValue, .refusal: return ["\(title):"] + rows.map { "  \($0.text)" }
       }
     }
   }
@@ -61,23 +87,46 @@ extension ExtensionPermissions {
   /// The whole set. A part that the set doesn't have gives no section, except that a set without a sign-in or a write
   /// says so.
   var sections: [Section] {
+    // A guarded link takes an item over only with the calls of its own takeover.
     let hasTakeover = writes.contains { $0.use == .link(.takeover) }
+    let startTakesOver = !hasTakeover && guarded != true
     func calls(_ calls: [Call]) -> [Row] {
-      calls.map { .call($0, takesOver: $0.use == .link(.start) && !hasTakeover) }
+      calls.map { .call($0, takesOver: $0.use == .link(.start) && startTakesOver) }
     }
     func places(_ sources: [String: String]) -> [Row] {
       sources.sorted { $0.key < $1.key }.map { .source(place: $0.key, value: $0.value) }
     }
+    func headerRows(_ headers: [String: String]) -> [Row] {
+      headers.sorted { $0.key < $1.key }.map { .header(name: $0.key, value: $0.value) }
+    }
     var sections = [
       Section(title: "server", rows: [.server(server)]),
       Section(title: "sign-in", rows: [.signIn(keyHeader: keyHeader, browser: signIn)]),
+    ]
+    if let clientName { sections.append(Section(title: "client name", rows: [.clientName(clientName)])) }
+    if let headers { sections.append(Section(title: "headers of every request", rows: headerRows(headers))) }
+    if let readHeaders { sections.append(Section(title: "headers of every read", rows: headerRows(readHeaders))) }
+    if let command { sections.append(Section(title: "command tool", rows: [.command(command)])) }
+    sections += [
       Section(title: "tools that read", rows: calls(reads)),
       Section(title: "tools that write", rows: calls(writes), empty: "none"),
     ]
     if sessionServer == true {
       sections.append(Section(title: "sessions", rows: [.sessionServer(signsIn: signIn != nil)]))
     }
+    if hostsMayRead == false { sections.append(Section(title: "hosts", rows: [.hiddenFromHosts])) }
+    if let defaults {
+      sections.append(
+        Section(
+          title: "values of settings that you leave empty",
+          rows: defaults.sorted { $0.key < $1.key }.map { .defaultValue(setting: $0.key, value: $0.value) }))
+    }
     if let startToken { sections.append(Section(title: "{link.token}", rows: [.startToken(startToken)])) }
+    if guarded == true { sections.append(Section(title: "claims", rows: [.guarded])) }
+    if let refusals {
+      sections.append(
+        Section(title: "errors that say that a start took nothing", rows: refusals.map { .refusal($0) }))
+    }
     if let linkSources {
       sections.append(
         Section(title: "where the calls for a session get their values", rows: places(linkSources.values)))
@@ -85,6 +134,19 @@ extension ExtensionPermissions {
         sections.append(
           Section(title: "what sbd checks before it takes an item or gives it back", rows: places(checks)))
       }
+    }
+    if let itemTexts {
+      sections.append(Section(title: "what an item's link and repository are", rows: places(itemTexts)))
+    }
+    if let startWhen {
+      // Only a set with a holder and with calls for a start or a takeover has these checks.
+      let takesOver = linkSources?.checks != nil && (hasTakeover || startTakesOver)
+      sections.append(
+        Section(
+          title: "what an item needs before it starts", rows: [.startCondition(startWhen, takesOver: takesOver)]))
+    }
+    if let startNote {
+      sections.append(Section(title: "note in the first message of every session", rows: [.prompt(startNote)]))
     }
     if let prompt { sections.append(Section(title: "first message of a session", rows: [.prompt(prompt)])) }
     return sections
@@ -218,5 +280,15 @@ extension ExtensionOrigin {
       ("publisher", origin.publisher), ("marketplace", origin.marketplace.text), ("repository", origin.pin.repo),
       ("path", origin.pin.path), ("commit", origin.pin.commit),
     ]
+  }
+}
+
+extension ExtensionPermissions.Condition {
+  fileprivate var text: String { "the value at \(path) in the item is \(JSON.string(equals).text)" }
+}
+
+extension ExtensionPermissions.Result {
+  fileprivate var text: String {
+    "The app opens the URL at \(url) of the answer" + (problem.map { " and shows the problem at \($0)" } ?? "")
   }
 }

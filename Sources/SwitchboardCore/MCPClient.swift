@@ -4,10 +4,14 @@ import Foundation
 /// tool result. `MCPConnection` sends them.
 public enum MCPClient {
   /// The params of `initialize`: the protocol version that `MCPToolServer` speaks, and sbd as the client.
-  public static let initializeParams: JSON = [
-    "protocolVersion": .string(MCPToolServer.protocolVersion), "capabilities": [:],
-    "clientInfo": ["name": "sbd", "version": "1"],
-  ]
+  public static let initializeParams = initializeParams(clientName: "sbd")
+
+  public static func initializeParams(clientName: String) -> JSON {
+    [
+      "protocolVersion": .string(MCPToolServer.protocolVersion), "capabilities": [:],
+      "clientInfo": ["name": .string(clientName), "version": "1"],
+    ]
+  }
 
   /// The notification that a client sends after the answer to `initialize`.
   public static let initialized: JSON = ["jsonrpc": "2.0", "method": "notifications/initialized"]

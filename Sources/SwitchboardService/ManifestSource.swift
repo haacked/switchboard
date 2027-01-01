@@ -30,11 +30,15 @@ final class ManifestSource: WorkItemSource {
   let manifest: ExtensionManifest
   let installed: InstalledExtension
   let isApproved: Bool
+  /// The values of the settings that aren't secret, with the manifest's defaults. Everything that needs a value reads
+  /// this and not `installed`, which holds only what the user set.
+  let settings: [String: String]
   /// The views whose optional settings all have a value.
   private let views: [ExtensionManifest.View]
   private let folder: String
   /// nil for a server that takes no sign-in.
   private let credential: ExtensionCredential?
+
   private let now: @Sendable () -> Int64
   private let state: OSAllocatedUnfairLock<State>
   /// Held through a read of the server, so two reads store their results in the order that they began.
@@ -50,11 +54,13 @@ final class ManifestSource: WorkItemSource {
     self.manifest = manifest
     self.installed = installed
     isApproved = installed.approved == manifest.permissions.hash
-    views = manifest.list.views.filter { $0.needs.allSatisfy { installed.settings[$0] != nil } }
+    let settings = manifest.filled(installed.settings)
+    self.settings = settings
+    views = manifest.list.views.filter { $0.needs.allSatisfy { settings[$0] != nil } }
     self.folder = folder
     self.credential = credential
     self.now = now
-    let digest = Self.digest(manifest, installed.settings)
+    let digest = Self.digest(manifest, settings)
     let saved = (try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFile(folder))))
       .flatMap { try? JSONCoding.decoder.decode(Cache.self, from: $0) }
     state = OSAllocatedUnfairLock(
@@ -86,7 +92,7 @@ final class ManifestSource: WorkItemSource {
   /// few seconds.
   private var blocked: SourceDescriptor.State? {
     if !isApproved { return .needsApproval }
-    let missing = manifest.settings.contains { !$0.secret && !$0.optional && installed.settings[$0.key] == nil }
+    let missing = manifest.settings.contains { !$0.secret && !$0.optional && settings[$0.key] == nil }
     if missing || views.isEmpty { return .needsSettings }
     return credential?.blocked
   }
@@ -111,13 +117,28 @@ final class ManifestSource: WorkItemSource {
     if let refusal { throw refusal }
   }
 
-  /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
-  /// no call happens without the approval, the settings, and the credential.
+  /// Calls a tool that the manifest names with these arguments, and returns its answer.
+  typealias Ask = (_ tool: String, _ args: JSON) throws -> JSON
+
+  /// Opens a session with the server and passes `body` what calls its tools. Every call that the source makes goes
+  /// through here, so no call happens without the approval, the settings, and the credential. `values` fills in the
+  /// headers.
   ///
-  /// After a 401 and a renewed sign-in, it opens the session once more. Only `rerun` lets it run a `body` again that
-  /// got the 401 itself, because the server can have run the tool.
-  func connected<T>(rerun: Bool = false, _ body: (MCPConnection) throws -> T) throws -> T {
+  /// The session of a read has `server.readHeaders` too, so a `body` that writes passes false for `isRead`. After a 401
+  /// and a renewed sign-in, this opens the session once more. It runs a `body` that got the 401 itself again only for a
+  /// read, because the server can have run the tool.
+  func connected<T>(isRead: Bool, _ values: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
     try requireUsable()
+    return try open(isRead: isRead, headers: try manifest.headers(isRead: isRead, values), body)
+  }
+
+  /// `connected(isRead:_:_:)` with headers that are filled in already, which a link saved at its start.
+  func connected<T>(isRead: Bool, headers: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
+    try requireUsable()
+    return try open(isRead: isRead, headers: headers, body)
+  }
+
+  private func open<T>(isRead: Bool, headers: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
     let signsIn = manifest.server.oauth != nil
     var isRetry = false
     while true {
@@ -127,20 +148,41 @@ final class ManifestSource: WorkItemSource {
       do {
         let connection = try MCPConnection(
           over: MCPHTTPTransport(
-            url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
-            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live))
+            url: manifest.server.url,
+            headers: Self.sent(headers, credential: header.map { ($0.name, $0.value) }),
+            secret: header?.secret ?? "",
+            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live),
+          params: manifest.requests.clientName.map(MCPClient.initializeParams(clientName:))
+            ?? MCPClient.initializeParams)
         isOpen = true
-        return try body(connection)
+        return try body { try self.answer($0, $1, over: connection) }
       } catch let error as MCPError {
         guard case .http(status: 401, _) = error, let credential, let header,
           try credential.rejected(header.secret, afterRetry: isRetry), !isRetry
         else { throw refusal ?? APIError(error.message(server: manifest.name)) }
-        guard rerun || !isOpen else {
+        guard isRead || !isOpen else {
           throw APIError("\(manifest.name) refused the sign-in. sbd renewed the sign-in, so try again")
         }
         isRetry = true
       }
     }
+  }
+
+  /// The headers of a request. The credential's header replaces one of the same name in any case, because a link's
+  /// saved headers can be from a manifest that used the name for something else.
+  static func sent(_ headers: [String: String], credential: (name: String, value: String)?) -> [String: String] {
+    guard let credential else { return headers }
+    var sent = headers.filter { $0.key.lowercased() != credential.name.lowercased() }
+    sent[credential.name] = credential.value
+    return sent
+  }
+
+  private func answer(_ tool: String, _ args: JSON, over connection: MCPConnection) throws -> JSON {
+    guard let command = manifest.requests.command else { return try connection.answer(tool, args) }
+    let result = try connection.callTool(
+      command.tool, command.arguments(running: tool, args), running: tool)
+    // The command tool puts the inner tool's output in the text, so this doesn't read `structuredContent`.
+    return try connection.textAnswer(of: result, tool: tool)
   }
 
   private var signInNeeded: APIError {
@@ -159,10 +201,15 @@ final class ManifestSource: WorkItemSource {
     return SourceDescriptor(
       id: manifest.id, title: manifest.name, symbol: manifest.icon, kind: .extension,
       views: views.map { .init(id: $0.id, title: $0.title) },
-      actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
+      actions: manifest.actions.map {
+        .init(
+          id: $0.id, title: $0.title, confirm: $0.confirm, needsDetail: $0.hasCondition ? true : nil,
+          hasResult: $0.hasResult ? true : nil)
+      },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
       ownPrompt: manifest.preset != nil, links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) },
-      signIn: credential?.signIn, sessionMcp: manifest.sessionMcp)
+      signIn: credential?.signIn, sessionMcp: manifest.sessionMcp,
+      startNeedsDetail: manifest.startHasCondition ? true : nil)
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
@@ -274,11 +321,9 @@ final class ManifestSource: WorkItemSource {
   /// server that ignores the offset still ends.
   private func read(_ view: ExtensionManifest.View) throws -> WorkItemList {
     let list = manifest.list
-    let args =
-      try ExtensionManifest.arguments(
-        .object(view.args), ExtensionManifest.values(settings: installed.settings)
-      ).object ?? [:]
-    return try connected(rerun: true) { connection in
+    let values = ExtensionManifest.values(settings: settings)
+    let args = try ExtensionManifest.arguments(.object(view.args), values).object ?? [:]
+    return try connected(isRead: true, values) { ask in
       var items: [WorkItem] = []
       var seen: Set<String> = []
       var count = 0
@@ -292,13 +337,15 @@ final class ManifestSource: WorkItemSource {
           args[paging.offset] = .number(Double(count))
           args[paging.limit] = .number(Double(size))
         }
-        let answer = try connection.answer(list.tool, .object(args))
-        guard let rows = list.rows.value(in: answer)?.array else {
+        let answer = try ask(list.tool, .object(args))
+        guard let rows = manifest.rows(in: answer) else {
           throw APIError("\(manifest.name)'s answer to \(list.tool) has no list where list.rows says")
         }
         total = list.total?.value(in: answer)?.int
         for row in rows.prefix(room) {
-          if let item = manifest.item(from: row), seen.insert(item.id).inserted { items.append(item) }
+          if let item = manifest.item(from: row, values: values), seen.insert(item.id).inserted {
+            items.append(item)
+          }
         }
         count += min(rows.count, room)
         let isFull = count >= WorkItems.maxItems
@@ -311,11 +358,16 @@ final class ManifestSource: WorkItemSource {
         throw APIError("no row of \(manifest.name)'s answer to \(list.tool) has an id where item.id says")
       }
       return WorkItemList(
-        source: manifest.id, view: view.id, items: items, total: total.map { max($0, items.count) }, truncated: more)
+        source: manifest.id, view: view.id, items: manifest.sorted(items), total: total.map { max($0, items.count) },
+        truncated: more)
     }
   }
 
   // MARK: One item
+
+  var hostsMayRead: Bool { manifest.hostsMayRead }
+
+  func itemId(_ id: String) -> String? { manifest.itemId(id) }
 
   /// The item's row in the cache, or nil when no view lists it.
   private func cached(_ id: String) -> WorkItem? {
@@ -325,7 +377,7 @@ final class ManifestSource: WorkItemSource {
   }
 
   private func values(for id: String) -> [String: String] {
-    ExtensionManifest.values(id: id, item: cached(id), settings: installed.settings)
+    ExtensionManifest.values(id: id, item: cached(id).map(manifest.named), settings: settings)
   }
 
   func detail(id: String) throws -> WorkItemDetail {
@@ -333,33 +385,41 @@ final class ManifestSource: WorkItemSource {
     guard let detail = manifest.detail else {
       try requireUsable()
       guard let cached else { throw APIError("no item \(id) in \(manifest.id)") }
-      return WorkItemDetail(item: cached)
+      return manifest.detail(of: cached)
     }
-    let args = try ExtensionManifest.arguments(detail.args, values(for: id))
-    let answer = try connected(rerun: true) { try $0.answer(detail.tool, args) }
-    return try manifest.detail(id: id, answer: answer, cached: cached)
+    let values = values(for: id)
+    let args = try ExtensionManifest.arguments(detail.args, values)
+    let answer = try connected(isRead: true, values) { ask in try ask(detail.tool, args) }
+    return try manifest.detail(id: id, answer: answer, cached: cached, settings: settings)
   }
 
   func perform(action: String, id: String) throws -> JSON {
     guard let action = manifest.actions.first(where: { $0.id == action }) else {
       throw APIError("\(manifest.id) has no action \(action)")
     }
-    let args = try ExtensionManifest.arguments(action.args, values(for: id))
-    return try connected {
+    let values = values(for: id)
+    let args = try ExtensionManifest.arguments(action.args, values)
+    let answer = try connected(isRead: false, values) { ask in
       do {
-        return try $0.answer(action.tool, args)
+        return try ask(action.tool, args)
       } catch MCPError.notJSON(_, let text) {
         // The tool ran, so its prose is an answer and not a failure.
-        return .string(text)
+        return JSON.string(text)
       }
     }
+    return try manifest.actionResult(of: action.id, in: answer).map { try JSON(encoding: $0) } ?? answer
   }
 
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
-    StartPlan(
-      repo: item.repo,
-      branch: manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: item, prefix: branchPrefix),
-      name: WorkItems.sessionName(for: item), preset: manifest.preset,
-      promptValues: ExtensionManifest.values(settings: installed.settings))
+    let named = manifest.named(item)
+    let branch = manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: named, prefix: branchPrefix)
+    // These two hold only letters, digits, and dashes, so a prompt can have them outside its fences.
+    let own = ["item.slug": WorkItems.titleSlug(named), "item.shortId": ExtensionManifest.shortId(item.id)]
+    return StartPlan(
+      repo: item.repo, branch: branch,
+      name: manifest.sessionName(for: item, branch: String(branch.dropFirst(branchPrefix.count))),
+      preset: manifest.preset,
+      promptValues: ExtensionManifest.values(settings: settings).merging(own) { $1 },
+      note: manifest.note)
   }
 }

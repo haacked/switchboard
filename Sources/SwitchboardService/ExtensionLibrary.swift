@@ -43,6 +43,10 @@ final class ExtensionLibrary: Sendable {
     entries.withLock { $0 }.compactMapValues { $0.installed.enabled ? try? $0.source.get() : nil }
   }
 
+  /// The source of the extension, also while it is off. nil for one that isn't installed, and for one whose manifest sbd
+  /// can't read.
+  func source(_ id: String) -> ManifestSource? { try? entries.withLock { $0[id] }?.source.get() }
+
   /// Reads the manifests of config.json's extensions when sbd starts. The keys load in the background, because a
   /// locked Keychain can take 10 seconds to answer.
   func load(_ installed: [String: InstalledExtension]) {
@@ -96,11 +100,13 @@ final class ExtensionLibrary: Sendable {
       enabled: entry.installed.enabled, approved: source.isApproved, state: descriptor.state,
       signIn: descriptor.signIn, permissions: manifest.permissions,
       settings: manifest.settings.map {
-        let value = $0.secret ? nil : entry.installed.settings[$0.key]
+        let own = $0.secret ? nil : entry.installed.settings[$0.key]
+        let value = $0.secret ? nil : source.settings[$0.key]
         return .init(
           key: $0.key, label: $0.label, secret: $0.secret, optional: $0.optional, value: value,
-          isSet: $0.secret ? source.hasKey : value != nil,
-          isUnknown: $0.secret && source.isKeyUnknown ? true : nil)
+          isSet: $0.secret ? source.hasKey : own != nil,
+          isUnknown: $0.secret && source.isKeyUnknown ? true : nil,
+          isDefault: value != nil && own == nil ? true : nil)
       })
     info.source = entry.installed.source
     return info
@@ -385,8 +391,8 @@ final class ExtensionLibrary: Sendable {
           if let text = value.string { try ExtensionKey.check(text) }
           secret = value
         } else {
-          if let text = value.string, !WorkItems.validId(text) {
-            throw APIError("the value of \(key) needs 1 to 200 characters on one line, without a space at either end")
+          if let text = value.string, !ExtensionManifest.Setting.takes(text) {
+            throw APIError("the value of \(key) needs \(ExtensionManifest.Setting.valueRule)")
           }
           installed.settings[key] = value.string
         }
@@ -440,8 +446,8 @@ final class ExtensionLibrary: Sendable {
   /// before another extension can get the id. When sbd can't delete the folder, it finishes the rest and then throws.
   func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
-      // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
       let entry = try entry(id)
+      // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
       do {
         if let auth = entry.auth {
           try auth.signOut()

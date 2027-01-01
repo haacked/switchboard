@@ -55,7 +55,7 @@ sb pause <session> --reason "waiting on Slack" --until <slack thread link> --rem
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb pause $SB_SESSION_ID --until "#1190"   # inside a session: pauses it when its turn ends; sb resume cancels that until then
 sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself. When the session's worktree is gone, this makes it again and puts back the files that sbd saved from it
-sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
+sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay; for an item of an extension whose manifest sets link.guarded, waits while sbd tries to release the session's claim (see extensions.md)
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
 sb rm <session> --worktree   # also deletes its worktree and the files that sbd saved from it, and stops every detached process left in it, whoever started it
 sb rm $SB_SESSION_ID --worktree   # inside a session: checks the worktree now and removes the session when its turn ends; a new prompt, a message, or sb resume cancels that
@@ -90,7 +90,7 @@ sb ext update [<id>] [--yes]  # updates one extension from its marketplace, or e
 sb ext approve <id> [--yes]  # shows what the extension can do and asks for your approval, unless you already approved it
 sb ext set <id> <key>=<value>  # sets one of its settings; <key>= clears it, and only <key> reads an API key from stdin
 sb ext on|off <id>           # turns the extension on or off
-sb ext rm <id>               # removes the extension and its sign-in or API key
+sb ext rm <id> [--force]     # removes the extension and its sign-in or API key; --force also while it holds claims
 sb ext signin <id>           # signs sbd in to the extension's MCP server in the browser, prints the page's URL, and waits until the sign-in ends; asks first when the sign-in uses different hosts, with the server's URL and each host, and then exits 1 without a terminal or with --json
 sb ext signout <id>          # deletes sbd's tokens for the extension and its cached items; the server can still list the sign-in
 sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes

@@ -97,18 +97,26 @@ struct ManifestReader {
 
   /// The key's list of at most `max` values, each with its place. A key left out gives an empty list.
   mutating func list(_ key: String, max: Int) throws -> [(value: JSON, place: String)] {
-    guard let given = take(key) else { return [] }
-    guard let values = given.array else { throw APIError("\(name(key)) isn't a list") }
-    guard values.count <= max else { throw APIError("\(name(key)) holds more than \(max) entries") }
-    return values.enumerated().map { ($0.element, "\(name(key))[\($0.offset)]") }
+    try take(key).map { try Self.entries($0, at: name(key), max: max) } ?? []
+  }
+
+  /// The list's values, each with its place.
+  private static func entries(_ list: JSON, at place: String, max: Int) throws -> [(value: JSON, place: String)] {
+    guard let values = list.array else { throw APIError("\(place) isn't a list") }
+    guard values.count <= max else { throw APIError("\(place) holds more than \(max) entries") }
+    return values.enumerated().map { ($0.element, "\(place)[\($0.offset)]") }
+  }
+
+  /// `entries` of a list that can't be empty.
+  static func someEntries(_ list: JSON, at place: String, max: Int) throws -> [(value: JSON, place: String)] {
+    let entries = try entries(list, at: place, max: max)
+    guard !entries.isEmpty else { throw APIError("\(place) needs at least one entry") }
+    return entries
   }
 
   /// The key's list of 1 to `max` values, each with its place, or nil when the manifest leaves the key out.
   mutating func optionalList(_ key: String, max: Int) throws -> [(value: JSON, place: String)]? {
-    guard object[key] != nil else { return nil }
-    let values = try list(key, max: max)
-    guard !values.isEmpty else { throw APIError("\(name(key)) needs at least one entry") }
-    return values
+    try take(key).map { try Self.someEntries($0, at: name(key), max: max) }
   }
 
   /// The key's object read by `body`, which must read every key of it. nil when the manifest leaves the key out.

@@ -40,13 +40,16 @@ extension Service {
       let (source, id) = try itemNamed(args, for: origin)
       let asked = args["action"]?.string ?? ""
       let descriptor = cleanDescriptor(source)
-      guard let action = descriptor.actions.first(where: { $0.id == asked })?.id else {
+      guard let action = descriptor.actions.first(where: { $0.id == asked }) else {
         throw APIError("\(descriptor.id) has no action \(asked)")
       }
-      return try cleaningError { try source.perform(action: action, id: id) }
+      return try perform(action, on: id, of: source)
     case "items-release":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
       return try releaseItem(args)
+    case "items-wait":
+      try waitForGuardedReleases(of: idList(args, key: "sessions", op: op))
+      return [:]
     default:
       throw APIError("unknown request \(op)")
     }
@@ -103,20 +106,22 @@ extension Service {
   /// The source and the id that the request names. Every later comparison of the id relies on `validId`.
   private func itemNamed(_ args: JSON, for origin: RequestOrigin) throws -> (any WorkItemSource, String) {
     let source = try itemSource(args, for: origin)
-    guard let id = args["id"]?.string, WorkItems.validId(id) else {
+    guard let asked = args["id"]?.string, WorkItems.validId(asked), let id = source.itemId(asked) else {
       throw APIError("name an item by its id, as its source lists it")
     }
     return (source, id)
   }
 
   /// The session that works on each of the source's items, by the item's id, among the sessions that `origin` may
-  /// read. A host would otherwise learn the ids of sessions on this Mac. It runs on the state queue.
+  /// read. A host would otherwise learn the ids of sessions on this Mac. A session can hold another spelling of an id
+  /// from before an update, so each id is as the source lists it now. It runs on the state queue.
   private func itemSessions(_ source: String, for origin: RequestOrigin) -> [String: String] {
     let readable = { (id: String) in self.entries[id].map { origin.reaches($0.session.siteKey) } ?? false }
-    let linked = allItemSources[source]?.sessions { summaries(for: origin).filter { readable($0.id) } } ?? [:]
+    let from = allItemSources[source]
+    let linked = from?.sessions { summaries(for: origin).filter { readable($0.id) } } ?? [:]
     return entries.values.reduce(into: linked) { found, e in
       guard let item = e.session.item, item.source == source, readable(e.session.id) else { return }
-      found[item.id] = e.session.id
+      found[from?.itemId(item.id) ?? item.id] = e.session.id
     }
   }
 
@@ -169,6 +174,23 @@ extension Service {
     do { return try call() } catch { throw APIError(WorkItems.cleanedError("\(error)")) }
   }
 
+  // MARK: Actions
+
+  /// Runs the action once. One that needs a state of the item holds the item's slot, so it never overlaps a start, and
+  /// it runs only when a fresh read says that the state allows it.
+  private func perform(
+    _ action: SourceDescriptor.Action, on id: String, of source: any WorkItemSource
+  ) throws -> JSON {
+    let run = { try self.cleaningError { try source.perform(action: action.id, id: id) } }
+    guard action.needsDetail == true else { return try run() }
+    return try holdingItem(id, of: source) {
+      if let refusal = try itemDetail(id, of: source).actionRefusals?[action.id] {
+        throw APIError("\(refusal), so sbd didn't run \(action.title)")
+      }
+      return try run()
+    }
+  }
+
   // MARK: Links
 
   /// The links of the source, or nil for Self-driving before sbd started it. A source without an engine gets one, also
@@ -181,12 +203,21 @@ extension Service {
         service: self,
         ItemLinks.Setup(
           source: source, current: { [unowned self] in extensions.sources[source] },
+          whileOff: { [unowned self] in extensions.source(source) },
           holdsSlot: { [itemSlots] in itemSlots.holds(Self.itemSlot(source, $0)) },
           session: { [unowned self] in sessionWorking(onItem: $0, of: source) },
           gates: "items", needsToken: false, waitsAfterFailedPR: true,
           words: ItemLinks.LinkWords(log: source, item: "item", tracker: source)))
       engines[source] = engine
       return engine
+    }
+  }
+
+  /// Waits until sbd's try to end the guarded links of the removed `sessions` is over, for every source except
+  /// Self-driving. It runs off the state queue.
+  func waitForGuardedReleases(of sessions: [String]) throws {
+    for source in try queue.sync(execute: { try store.linkSources() }) {
+      try links(of: source)?.waitForReleases(of: sessions)
     }
   }
 
@@ -231,21 +262,39 @@ extension Service {
 
   // MARK: Start
 
-  /// The slot that a start of the item holds.
+  /// The slot that a start of the item holds, and an action that needs a state of the item.
   private static func itemSlot(_ source: String, _ id: String) -> String { "\(source)\n\(id)" }
+
+  private func holdingItem<T>(_ id: String, of source: any WorkItemSource, _ body: () throws -> T) throws -> T {
+    try itemSlots.hold(
+      Self.itemSlot(source.id, id), busy: "a start or an action of this item is already in flight", body)
+  }
 
   /// The holder that a request's `takeover` names.
   private static func seenHolder(_ takeover: JSON) throws -> WorkItemHolder {
     guard let name = takeover["name"]?.string, !name.isEmpty else {
       throw APIError("takeover names the holder that you saw, as an object with a name")
     }
-    return WorkItemHolder(name: name, since: takeover["since"]?.string)
+    let claim = takeover["claimId"]
+    guard claim == nil || claim?.string.map(WorkItems.validId) == true else {
+      throw APIError("takeover.claimId isn't the id of a claim")
+    }
+    return WorkItemHolder(name: name, since: takeover["since"]?.string, claimId: claim?.string)
   }
 
   /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
   /// one, because its branch still exists. It runs on the state queue.
   func sessionWorking(onItem id: String, of source: String) -> String? {
-    itemSessions(source, for: .mac)[id]
+    let from = allItemSources[source]
+    let listed = from?.itemId(id) ?? id
+    var found: String?
+    for e in entries.values {
+      guard let item = e.session.item, item.source == source else { continue }
+      // Sessions from before an update can hold two spellings of one id, and each one's link asks with its own.
+      if item.id == id { return e.session.id }
+      if (from?.itemId(item.id) ?? item.id) == listed { found = e.session.id }
+    }
+    return found ?? from?.sessions { summaries() }[listed]
   }
 
   /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session
@@ -260,7 +309,7 @@ extension Service {
       throw APIError("\(source.id) can't take an item over from its holder")
     }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
-    return try itemSlots.hold(Self.itemSlot(source.id, id), busy: "a start of this item is already in flight") {
+    return try holdingItem(id, of: source) {
       try startItem(id, of: source, on: target, takeover: takeover, args)
     }
   }
@@ -286,17 +335,17 @@ extension Service {
         "\(sourceId) gives its MCP server only to sessions on this Mac, so sbd can't start its item on \(host)")
     }
     let detail = try itemDetail(id, of: source)
-    if let held = try refusedHolder(of: detail, takeover: takeover) { return held }
+    if let held = try heldAnswer(of: detail, takeover: takeover) { return held }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let preset = named ?? plan.preset ?? usual
-    let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
+    let prompt = WorkItems.prompt(detail, preset: preset, note: plan.note, extra: plan.promptValues)
     try refuseLongPrompt(
       prompt, from: named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)",
       noun: "item", on: target)
     // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
-    let link = try source.newLink(for: detail.item, plan)
+    let link = try source.newLink(for: detail.item, plan, takeover: detail.holder)
     // An update can have removed the manifest's link while the record of the last one waits.
-    try links(of: sourceId)?.requireNoRecord(of: id)
+    try links(of: sourceId)?.requireNoRecord { source.itemId($0) == id }
     let request = NewSession(
       path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
       manualMode: true, item: detail.item.ref)
@@ -304,14 +353,24 @@ extension Service {
   }
 
   /// The answer of a start that may not take the item from its holder, or nil when the start may go on. The user agreed
-  /// to take the item from `takeover`, the holder that they saw, and from no one else.
-  private func refusedHolder(of detail: WorkItemDetail, takeover: WorkItemHolder?) throws -> ItemStart? {
+  /// to take the item from `takeover`, the holder that they saw, and from no one else. It throws for a takeover when no
+  /// one holds the item, and when sbd can't tell which claim holds it or whether the holder is the user. It also throws
+  /// for an item that no one holds when the item's state allows no start. A takeover doesn't need the state, because a
+  /// tracker gives a held item another one.
+  private func heldAnswer(of detail: WorkItemDetail, takeover: WorkItemHolder?) throws -> ItemStart? {
     guard let holder = detail.holder else {
       guard takeover == nil else { throw APIError("no one holds the item any more. Start it again") }
+      if let refusal = detail.startRefusal { throw APIError("\(refusal), so sbd didn't start a session") }
       return nil
     }
-    guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
-      return ItemStart(heldBy: holder)
+    guard let takeover, !holder.isYou, holder.isSame(as: takeover) else { return ItemStart(heldBy: holder) }
+    if holder.claimIsUnusable == true {
+      throw APIError("sbd can't use the id of the claim that holds this item, so it took nothing over")
+    }
+    if let setting = holder.youNeeds {
+      throw APIError(
+        "sbd can't tell whether you hold this item, so it took nothing over. It compares your id in the setting \(setting) with the holder's id, and one of the two is missing"
+      )
     }
     return nil
   }
@@ -376,7 +435,7 @@ extension Service {
       let read = Result { try itemDetail(id, of: source) }
       try requireSameSource(afterWaitFor: host)
       let again = try read.get()
-      if let held = try refusedHolder(of: again, takeover: takeover) { return held }
+      if let held = try heldAnswer(of: again, takeover: takeover) { return held }
       // `place` checked a checkout of the repository that the item had. Any other field can differ in every read, such
       // as a text with a time in it, so a change there refuses nothing.
       guard let now = again.item.repo, let checked = plan.repo, Dependencies.sameRepo(now, checked) else {
@@ -437,7 +496,8 @@ extension Service {
     case .started(let session, let link):
       // A manifest whose link only sends the PR takes nothing.
       return try started(session, keeps: link.took == true ? "the \(sourceId) claim" : nil)
-    case .heldBy(let holder): return ItemStart(heldBy: holder)
+    // This holder comes from the answer of a link's call, which `itemDetail` didn't clean.
+    case .heldBy(let holder): return ItemStart(heldBy: WorkItems.cleaned(holder))
     case .refused(let error): throw error
     }
   }

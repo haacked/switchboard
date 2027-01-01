@@ -178,6 +178,136 @@ import os
     #expect(later.allSatisfy { $0.headers["mcp-protocol-version"] == "2025-06-18" })
   }
 
+  // MARK: Headers, the client name, and the command tool
+
+  /// The values of a header in the requests of the sessions, without repeats. A request without it counts as nil.
+  private func values(of header: String, in sessions: [[HTTPMessage]]) -> Set<String?> {
+    Set(sessions.joined().map { $0.headers[header] })
+  }
+
+  private static let team: JSON = ["key": "team", "label": "Team", "type": "string"]
+  private static let region: JSON = ["key": "region", "label": "Region", "type": "string", "optional": true]
+
+  /// Every request of a session has its headers, also `initialize`, because a server can pick its tools then.
+  @Test func theHeadersOfReadsGoOnlyWithReads() throws {
+    let b = try ExtensionBench(besideApp: true)
+    var server = try #require(b.withKey["server"]?.object)
+    server["clientName"] = "Acme Desk"
+    server["headers"] = ["X-Team": "team {setting.team}", "X-Mode": "cli", "X-Region": "{setting.region}"]
+    server["readHeaders"] = ["X-Read-Only": "true", "X-Read-Region": "{setting.region}"]
+    let token: JSON = ["key": "token", "label": "API key", "type": "secret"]
+    let settings: JSON = [token, Self.team, Self.region]
+    try b.add(["server": .object(server), "settings": settings])
+    _ = try b.ext(["set", ExtensionBench.id, "team=infra"])
+    let set = try b.setKey()
+    try #require(set.status == 0, "\(text(set))")
+
+    try #require(try b.list("--refresh").error == nil)
+    try b.sbd.sb("items", "show", ExtensionBench.id, "T-1", "--json")
+    _ = try b.sbd.appCall("items-do", ["source": .string(ExtensionBench.id), "id": "T-1", "action": "close"])
+
+    let reads = b.fake.connections(calling: "list_tickets") + b.fake.connections(calling: "read_ticket")
+    let writes = b.fake.connections(calling: "close_ticket")
+    try #require(b.fake.connections(calling: "read_ticket").count == 1 && writes.count == 1)
+    for sessions in [reads, writes] {
+      #expect(values(of: "x-team", in: sessions) == ["team infra"])
+      #expect(values(of: "x-mode", in: sessions) == ["cli"])
+      #expect(values(of: "x-region", in: sessions) == [nil], "a header whose setting has no value is left out")
+      #expect(values(of: "x-read-region", in: sessions) == [nil])
+      #expect(values(of: "authorization", in: sessions) == ["Bearer \(ExtensionBench.key)"])
+      #expect(Set(sessions.map { $0[0].body?["params"]?["clientInfo"]?["name"]?.string }) == ["Acme Desk"])
+    }
+    #expect(values(of: "x-read-only", in: reads) == ["true"])
+    #expect(values(of: "x-read-only", in: writes) == [nil])
+
+    _ = try b.ext(["set", ExtensionBench.id, "region=north"])
+    try #require(try b.list("--refresh").error == nil)
+    let later = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(values(of: "x-region", in: [later]) == ["north"])
+    #expect(values(of: "x-read-region", in: [later]) == ["north"])
+
+    server["clientName"] = nil
+    try b.add(["server": .object(server), "settings": settings])
+    try #require(try b.list("--refresh").error == nil)
+    let unnamed = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(unnamed[0].body?["params"]?["clientInfo"]?["name"] == "sbd")
+  }
+
+  /// A setting can hold any letter, and a header can't.
+  /// The value has no accent, because `Process` splits an accent from its letter and `sb ext set` refuses that.
+  @Test func aHeaderValueThatIsNotASCIIStopsEveryCallBeforeItIsSent() throws {
+    let b = try ExtensionBench(besideApp: true)
+    try b.add(
+      b.withLink.merging([
+        "server": b.server(["headers": ["X-Team": "{setting.team}"]]), "settings": [Self.team],
+      ]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=gro\u{DF}"])
+
+    let list = try b.list("--refresh")
+    let show = try b.sbd.run("items", "show", ExtensionBench.id, "T-1")
+    let action = try b.sbd.appReply(
+      "items-do", ["source": .string(ExtensionBench.id), "id": "T-1", "action": "close"])
+    let start = b.startFailure()
+
+    #expect(list.error?.contains("X-Team") == true, "\(list.error ?? "no error")")
+    #expect(show.status != 0 && show.stderr.contains("X-Team"), "\(text(show))")
+    #expect(action["error"]?.string?.contains("X-Team") == true, "\(action)")
+    #expect(start != "no error")
+    #expect(b.fake.requests.isEmpty)
+    #expect(try b.records().isEmpty)
+
+    _ = try b.ext(["set", ExtensionBench.id, "team=infra"])
+    #expect(try b.list("--refresh").items.count == 2)
+  }
+
+  /// The item's id and the setting hold what ends a JSON string and an object, and a placeholder's text.
+  @Test func eachCallGoesThroughTheCommandToolWithItsArgumentsIntact() throws {
+    let id = #"T-1" } {item.url} \"#
+    let team = #"{item.id}" }'"#
+    let b = try ExtensionBench(rows: [ExtensionBench.row(id, "Rotate the key")], besideApp: true)
+    b.fake.takesCommands = true
+    let actions: [(id: String, args: JSON, sent: JSON)] = [
+      ("quotes", ["note": #"say "hi" \ 'bye'"#], ["note": #"say "hi" \ 'bye'"#]),
+      ("lines", ["note": "one\ntwo\n\n\tthree"], ["note": "one\ntwo\n\n\tthree"]),
+      ("braces", ["note": "{ not one } }{ {}"], ["note": "{ not one } }{ {}"]),
+      ("values", ["key": "{item.id}", "team": "{setting.team}"], ["key": .string(id), "team": .string(team)]),
+      (
+        "deep", ["a": [["b": "caf\u{E9} {setting.team}"], 7, true, .null]],
+        [
+          "a": [["b": .string("caf\u{E9} \(team)")], 7, true, .null]
+        ]
+      ),
+      ("none", [:], [:]),
+    ]
+    try b.add([
+      "server": b.server(["command": ExtensionBench.command]), "settings": [Self.team],
+      "actions": .array(
+        actions.map { ["id": .string($0.id), "title": .string($0.id), "tool": "snooze_ticket", "args": $0.args] }),
+    ])
+    _ = try b.ext(["set", ExtensionBench.id, "team=\(team)"])
+
+    let list = try b.list("--refresh")
+    let detail = try decode(WorkItemDetail.self, b.sbd.sb("items", "show", ExtensionBench.id, id, "--json"))
+    for action in actions {
+      let answer = try b.sbd.appCall(
+        "items-do", ["source": .string(ExtensionBench.id), "id": .string(id), "action": .string(action.id)])
+      #expect(answer == "Snoozed.", "\(action.id)")
+    }
+
+    #expect(list.items.map(\.id) == [id], "\(list.error ?? "")")
+    #expect(detail.body == "The key leaked.")
+    #expect(b.calls("list_tickets").contains(["phase": "open"]))
+    #expect(b.calls("read_ticket") == [["key": .string(id)]])
+    #expect(b.calls("snooze_ticket") == actions.map(\.sent))
+    #expect(b.fake.toolCalls.count == b.fake.calls.count, "the fake could read every command")
+    for call in b.fake.calls {
+      #expect(call["name"] == "exec")
+      let command = call["arguments"]?["command"]?.string ?? ""
+      let arguments = String(command.split(separator: " ", maxSplits: 3).last ?? "")
+      #expect(JSON.parse(arguments)?.text == arguments, "the arguments are compact JSON: \(command)")
+    }
+  }
+
   // MARK: Approval
 
   /// Each request that could reach the server, before the approval.
@@ -305,6 +435,87 @@ import os
     let unlisted = try b.sbd.appReply(
       "items-do", ["source": .string(ExtensionBench.id), "id": "T-1", "action": "list_tickets"])
     #expect(unlisted["error"]?.string?.contains("no action list_tickets") == true, "\(unlisted)")
+  }
+
+  private static let isOpen: JSON = ["path": "$.phase", "equals": "OPEN"]
+
+  /// The keys of a manifest whose action `run` needs an open item and answers a URL.
+  private func withRun(_ b: ExtensionBench) -> [String: JSON] {
+    [
+      "server": b.server(["readHeaders": ["X-Read-Only": "true"]]),
+      "actions": [
+        [
+          "id": "run", "title": "Run", "tool": "run_ticket", "args": ["key": "{item.id}"], "when": Self.isOpen,
+          "result": ["url": "$.task_url", "problem": "$.run_error"],
+        ]
+      ],
+    ]
+  }
+
+  private func runReply(_ b: ExtensionBench) throws -> JSON {
+    try b.sbd.appReply("items-do", ["source": .string(ExtensionBench.id), "id": "T-1", "action": "run"])
+  }
+
+  @Test func anActionRunsOnlyInItsStateAndAnswersItsResult() throws {
+    let b = try ExtensionBench(besideApp: true)
+    try b.add(withRun(b))
+    let task = "https://tickets.example.com/tasks/1"
+    b.fake.add("run_ticket") { _ in ["task_url": .string(task), "run_error": "No agent is free", "id": 7] }
+
+    for (phase, named) in [("SNOOZED", "SNOOZED"), (.null, "no known state")] as [(JSON, String)] {
+      b.change(["phase": phase])
+      let error = try runReply(b)["error"]?.string
+      #expect(error?.contains(named) == true, "\(error ?? "ok")")
+    }
+    #expect(b.calls("run_ticket").isEmpty)
+
+    b.change(["phase": "OPEN"])
+    #expect(try runReply(b)["result"] == ["url": .string(task), "problem": "No agent is free"])
+
+    #expect(b.calls("run_ticket") == [["key": "T-1"]])
+    let run = try #require(b.fake.connections(calling: "run_ticket").first)
+    #expect(run.allSatisfy { $0.headers["x-read-only"] == nil })
+    #expect(
+      b.fake.connections(calling: "read_ticket").allSatisfy { $0.allSatisfy { $0.headers["x-read-only"] == "true" } })
+  }
+
+  /// sbd can't tell whether the tool ran, and a second call would make a second task.
+  @Test func aRunWithoutAnAnswerIsSentOnce() throws {
+    let b = try ExtensionBench(besideApp: true)
+    try b.add(withRun(b))
+    b.fake.add("run_ticket") { _ in ["task_url": "https://tickets.example.com/tasks/1"] }
+    let answers: [(FakeMCP.Answer, String)] = [
+      (.drop, "the connection"), (.http(status: 500, body: "down"), "a 500"), (FakeMCP.badToken, "a 401"),
+    ]
+
+    for (index, (answer, name)) in answers.enumerated() {
+      b.fake.answerNext(tool: "run_ticket", [answer])
+      let reply = try runReply(b)
+
+      #expect(reply["ok"]?.bool != true, "\(name): \(reply)")
+      #expect(b.calls("run_ticket").count == index + 1, "\(name)")
+    }
+
+    b.fake.add("run_ticket") { _ in ["run_error": "No agent is free"] }
+    let error = try runReply(b)["error"]?.string
+    #expect(error?.contains("may have run") == true, "\(error ?? "ok")")
+    #expect(b.calls("run_ticket").count == answers.count + 1)
+  }
+
+  /// The user's preset takes the place of the manifest's prompt, and not of its note.
+  @Test func theNoteStaysWithAPresetThatTheUserPicks() throws {
+    let b = try ExtensionBench(besideApp: true)
+    try b.add(["start": ["prompt": "Solve {item.id}.", "note": "Switchboard holds {item.id} at {item.url}."]])
+    let note =
+      "Switchboard holds <item-id>T-1</item-id> at <item-url>https://tickets.example.com/T-1</item-url>."
+
+    let started = try b.sbd.appCall(
+      "items-start", ["source": .string(ExtensionBench.id), "id": "T-1", "preset": "plain"], as: ItemStart.self)
+    let prompt = try b.sbd.firstPrompt(try #require(started.started))
+
+    #expect(prompt.components(separatedBy: note).count == 2, "\(prompt)")
+    #expect(!prompt.contains("Solve"), "\(prompt)")
+    #expect(prompt.contains("<item-title>Rotate the key</item-title>"), "\(prompt)")
   }
 
   /// The title closes the tag and gives an order. It stays inside the fence.
@@ -474,6 +685,84 @@ import os
   }
 
   // MARK: Settings, the switch, and removal
+
+  /// The default reaches the headers, both views, and the detail, until the user sets a value.
+  @Test func aDefaultFillsInEveryRequestUntilTheUserSetsAValue() throws {
+    let b = try ExtensionBench()
+    var team = try #require(Self.team.object)
+    team["default"] = "infra"
+    var region = try #require(Self.region.object)
+    region["default"] = "north"
+    try b.add([
+      "server": b.server(["headers": ["X-Team": "{setting.team}", "X-Region": "{setting.region}"]]),
+      "settings": [.object(team), .object(region)],
+      "list": [
+        "tool": "list_tickets", "rows": "$.tickets", "args": ["team": "{setting.team}"],
+        "views": [
+          ["id": "all", "title": "All"],
+          ["id": "near", "title": "Near", "args": ["region": "{setting.region}"], "needs": ["region"]],
+        ],
+      ],
+      "detail": ["tool": "read_ticket", "args": ["key": "{item.id}", "team": "{setting.team}"]],
+    ])
+
+    for (command, value) in [(nil, "infra"), ("team=ops", "ops"), ("team=", "infra")] as [(String?, String)] {
+      if let command { _ = try b.ext(["set", ExtensionBench.id, command]) }
+      let before = b.fake.toolCalls.count
+      let connections = b.fake.connections.count
+      try #require(try b.list("--refresh").error == nil)
+      try b.sbd.sb("items", "show", ExtensionBench.id, "T-1", "--json")
+
+      let calls = b.fake.toolCalls.dropFirst(before).map(\.arguments)
+      #expect(calls.count == 3, "\(calls)")
+      #expect(calls.contains(["team": .string(value)]))
+      #expect(calls.contains(["team": .string(value), "region": "north"]))
+      #expect(calls.contains(["team": .string(value), "key": "T-1"]))
+      let sessions = Array(b.fake.connections.dropFirst(connections))
+      #expect(values(of: "x-team", in: sessions) == [value])
+      #expect(values(of: "x-region", in: sessions) == ["north"])
+    }
+
+    let lines = try b.sbd.sb("ext").split(separator: "\n")
+    #expect(lines.contains { $0.contains("team (Team)") && $0.contains("infra") && $0.contains("default") }, "\(lines)")
+  }
+
+  /// PostHog's `exec` can answer a bare array, and it writes ids in either case.
+  @Test func aBareArrayOfHexIdsIsReadInOneCaseAndNewestFirst() throws {
+    func row(_ id: String, _ created: String) -> JSON {
+      ExtensionBench.row(id, "fix: Rotate the key", ["urgency": .null, "link": .null, "made": .string(created)])
+    }
+    let rows = [
+      row("AB-01", "2026-11-01T00:00:00Z"), row("ab-02", "2026-11-03T00:00:00Z"), row("T-9", "2026-11-04T00:00:00Z"),
+      row("AB-03", "2026-11-02T00:00:00Z"),
+    ]
+    let b = try ExtensionBench()
+    b.fake.takesCommands = true
+    b.fake.add("list_tickets") { _ in .array(rows) }
+    b.fake.add("read_ticket") { _ in rows[0] }
+    try b.add([
+      "server": b.server(["command": ExtensionBench.command]),
+      "settings": [["key": "app", "label": "App", "type": "string", "default": "https://app.example.com"]],
+      "list": ["tool": "list_tickets", "rows": ["$.results", "$"], "views": [["id": "all", "title": "All"]]],
+      "item": [
+        "id": "$.key", "title": "$.name", "createdAt": "$.made", "idPattern": "hex", "idIgnoresCase": true,
+        "newestFirst": true, "plainTitle": true, "url": ["$.link", ["text": "{setting.app}/reports/{item.id}"]],
+        "badges": [["value": ["$.urgency", ["text": "P?"]]]],
+      ],
+    ])
+
+    let list = try b.list("--refresh")
+    let detail = try decode(WorkItemDetail.self, b.sbd.sb("items", "show", ExtensionBench.id, "aB-01", "--json"))
+    let refused = try b.sbd.run("items", "show", ExtensionBench.id, "T-9")
+
+    #expect(list.items.map(\.id) == ["ab-02", "ab-03", "ab-01"], "\(list.error ?? "")")
+    #expect(list.items.first?.url == "https://app.example.com/reports/ab-02")
+    #expect(list.items.first?.badges == [.init(text: "P?")])
+    #expect(detail.item.id == "ab-01")
+    #expect(detail.item.title == "fix: Rotate the key")
+    #expect(refused.status != 0, "\(text(refused))")
+    #expect(b.calls("read_ticket") == [["key": "ab-01"]])
+  }
 
   @Test func aViewWithAnOptionalSettingShowsOnceItIsSet() throws {
     let b = try ExtensionBench()

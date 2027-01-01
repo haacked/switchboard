@@ -1194,7 +1194,8 @@ public final class Service {
       "selfdriving-start", "selfdriving-release", "selfdriving-wait":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
-    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
+    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release",
+      "items-wait":
       return .success(try itemsRequest(request.op, request.args, origin: origin, caller: caller))
     case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
       "extension-settings":
@@ -3685,14 +3686,37 @@ public final class Service {
   /// scope's machine refuses each command once one got no answer. `release` gets the scope's site. Then
   /// `forgetRemoved` forgets the session. For the job, `forgetRemoved` also stores a removal notice for a branch or
   /// remote branch that stayed. `stopRefusal` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
-  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. It runs off
-  /// the state queue.
+  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. For a session
+  /// with an item that sbd forgot, it then waits for sbd's try to end the session's guarded claim, also when a later
+  /// step threw. It runs off the state queue.
   func removeAtSite(
     _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, caller: Set<Int>?,
     stopRefusal: ((Entry) -> NotIdleError?)? = nil, by runner: RemovalRunner,
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
+    // The removal answers after the tracker answers the release of the session's claim, whichever way the session went.
+    // A step after the one that forgets the session can throw, so this also runs then. A session that stays has its
+    // claim, and nothing waits.
+    defer {
+      if entry.session.item != nil, queue.sync(execute: { entries[id] == nil }) {
+        logFailure("can't wait for the end of \(entry.session.mention)'s claim") {
+          try waitForGuardedReleases(of: [id])
+        }
+      }
+    }
+    return try removeAtSite(
+      entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, resolving: resolving, caller: caller,
+      stopRefusal: stopRefusal, by: runner, release: release)
+  }
+
+  /// The phases of `removeAtSite` for the session of `entry`, without the wait for the end of its claim.
+  private func removeAtSite(
+    _ entry: RemovalSubject, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>,
+    caller: Set<Int>?,
+    stopRefusal: ((Entry) -> NotIdleError?)?, by runner: RemovalRunner,
+    release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
+  ) throws -> ReleasedFiles {
     let keptBox: String?
     switch try removeBox(entry, resolving: resolving, for: runner, worktree: worktree) {
     case .removed(let released): return released

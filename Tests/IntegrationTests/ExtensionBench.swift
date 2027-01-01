@@ -26,17 +26,19 @@ final class ExtensionBench {
   /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
   /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
   /// the tokens of `oauth`. With `marketplaces`, config.json names them and sbd's gh is Fixtures/gh-api-stub, so a test
-  /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`.
+  /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`. `tmux` is the path
+  /// of the tmux that sbd runs.
   convenience init(
     rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
     github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60,
-    marketplaces: [MarketplaceRef]? = nil
+    marketplaces: [MarketplaceRef]? = nil, tmux: String? = nil
   ) throws {
     try self.init(
       rows: rows, github: github, signIn: signIn, signInSeconds: signInSeconds, marketplaces: marketplaces
     ) {
       try Instance(
-        accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset, config: $0,
+        accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
+        config: $0.merging(tmux.map { ["tmux": .string($0)] } ?? [:]) { $1 },
         besideApp: besideApp)
     }
   }
@@ -184,7 +186,7 @@ final class ExtensionBench {
   func manifest(_ changes: [String: JSON] = [:]) -> JSON {
     let base: [String: JSON] = [
       "schema": 1, "id": .string(Self.id), "name": "Tickets", "version": "1.0.0",
-      "server": ["transport": "http", "url": .string(fake.url.absoluteString), "auth": "none"],
+      "server": server([:]),
       "list": [
         "tool": "list_tickets", "rows": "$.tickets", "total": "$.count",
         "views": [
@@ -208,6 +210,15 @@ final class ExtensionBench {
     ]
     return .object(base.merging(changes) { $1 })
   }
+
+  /// The `server` of a manifest without a sign-in, with `extra` over its keys.
+  func server(_ extra: [String: JSON]) -> JSON {
+    let plain: [String: JSON] = ["transport": "http", "url": .string(fake.url.absoluteString), "auth": "none"]
+    return .object(plain.merging(extra) { $1 })
+  }
+
+  /// The `server.command` that `FakeMCP.takesCommands` reads.
+  static let command: JSON = ["tool": "exec", "argument": "command", "prefix": "call --json"]
 
   /// The keys of a manifest whose server takes an API key.
   var withKey: [String: JSON] {
@@ -361,7 +372,7 @@ final class ExtensionBench {
 
   /// The arguments of each call of the tool, oldest first.
   func calls(_ tool: String) -> [JSON] {
-    fake.calls.filter { $0["name"]?.string == tool }.compactMap { $0["arguments"] }
+    fake.toolCalls.filter { $0.name == tool }.map(\.arguments)
   }
 
   var folder: String { "\(sbd.home.extensions)/\(Self.id)" }
@@ -373,7 +384,7 @@ final class ExtensionBench {
 
   /// Makes every later call of the tool a tool error, which changes nothing in the tracker.
   func refuse(_ tool: String, _ why: String) {
-    fake.add(tool, result: ["isError": true, "content": [["type": "text", "text": .string(why)]]])
+    fake.add(tool, result: FakeMCP.toolError(why))
   }
 
   func startArgs(_ id: String = "T-1", _ extra: [String: JSON] = [:]) -> [String: JSON] {
@@ -447,7 +458,7 @@ final class ExtensionBench {
   func waitForBlock() throws { try waitForFailure(waiting: 300) }
 
   /// The tools that sbd called, oldest first, without the reads of the list. Those can come at any time.
-  var linkCalls: [String] { fake.calls.compactMap { $0["name"]?.string }.filter { $0 != "list_tickets" } }
+  var linkCalls: [String] { fake.toolCalls.map(\.name).filter { $0 != "list_tickets" } }
 
   /// The tools that sbd called, oldest first, without the reads of the list and of an item.
   var writes: [String] { linkCalls.filter { $0 != "read_ticket" } }

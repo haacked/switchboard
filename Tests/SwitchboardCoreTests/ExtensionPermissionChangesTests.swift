@@ -8,6 +8,15 @@ private let writes = "tools that write"
 private let linkValues = "where the calls for a session get their values"
 private let linkChecks = "what sbd checks before it takes an item or gives it back"
 private let firstMessage = "first message of a session"
+private let clientName = "client name"
+private let headers = "headers of every request"
+private let readHeaders = "headers of every read"
+private let command = "command tool"
+private let defaults = "values of settings that you leave empty"
+private let hosts = "hosts"
+private let startCondition = "what an item needs before it starts"
+private let itemTexts = "what an item's link and repository are"
+private let note = "note in the first message of every session"
 
 private func action(_ title: String, _ tool: String, confirmed: Bool = false) -> ExtensionPermissions.Call {
   .init(use: .action(title: title, confirmed: confirmed), tool: tool, args: ["key": "{item.id}"])
@@ -66,6 +75,10 @@ private func expectOnlyRows(
     let keys = change.path.compactMap { if case .key(let key) = $0 { key } else { nil } }
     switch (keys.first, keys.dropFirst().first) {
     case ("server", "url"): return ["server"]
+    case ("server", "clientName"): return [clientName]
+    case ("server", "headers"): return [headers]
+    case ("server", "readHeaders"): return [readHeaders]
+    case ("server", "command"): return [command]
     case ("server", _): return ["sign-in"]
     case ("list", "rows"): return [linkValues]
     case ("list", _): return [reads]
@@ -74,9 +87,14 @@ private func expectOnlyRows(
     case ("actions", _): return [writes]
     case ("start", "prompt"): return [firstMessage]
     case ("start", "branch"): return [linkValues]
+    case ("start", "when"): return [startCondition]
+    case ("start", "note"): return [note]
     case ("item", "status"): return [linkChecks]
+    case ("item", _) where change.base["link"] == nil: return [itemTexts]
     case ("item", _): return [linkValues]
     case ("sessionMcp", _): return ["sessions"]
+    case ("settings", _): return [defaults]
+    case ("hostsMayRead", _): return [hosts]
     case ("link", "startToken"): return ["{link.token}"]
     case ("link", nil): return [writes, "{link.token}", linkValues, linkChecks]
     default: return nil

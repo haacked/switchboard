@@ -120,7 +120,7 @@ private func printSelfDrivingList(_ result: JSON, _ a: Args) {
     let age = r.createdMs.map { ago($0) } ?? "?"
     let repo = r.repoSlug.map { "  \($0)" } ?? ""
     print(
-      "\((r.priority ?? "--").padding(toLength: 3, withPad: " ", startingAt: 0)) \(age.padding(toLength: 4, withPad: " ", startingAt: 0))  \(SelfDriving.plainTitle(r.title))\(repo)  \(r.id)"
+      "\((r.priority ?? "--").padding(toLength: 3, withPad: " ", startingAt: 0)) \(age.padding(toLength: 4, withPad: " ", startingAt: 0))  \(ConventionalCommit.plainTitle(r.title))\(repo)  \(r.id)"
     )
   }
   if list.reports.isEmpty && list.error == nil {
@@ -199,7 +199,7 @@ private func holdingLine(_ holder: ReportHolder) -> String {
 
 private func printReport(_ d: InboxReportDetail) {
   let r = d.report
-  print(SelfDriving.plainTitle(r.title))
+  print(ConventionalCommit.plainTitle(r.title))
   let facts = [
     r.priority, r.repoSlug, r.createdMs.map { "\(ago($0)) ago" }, d.signalCount.map { "\($0) signals" },
     r.tags.isEmpty ? nil : r.tags.joined(separator: ", "),

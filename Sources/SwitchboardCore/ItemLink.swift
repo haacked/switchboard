@@ -67,6 +67,19 @@ public struct ItemLink: Codable, Equatable, Sendable {
   public var took: Bool?
   /// What an `ending` link tells the tracker.
   public var end: End?
+  /// true when the tracker refuses a call with the token of a claim that no longer holds the item, and nil otherwise.
+  /// sbd sets it at the start, so an update of the manifest doesn't change how sbd ends the claim.
+  public var guarded: Bool?
+  /// The id of the claim that the takeover of a guarded link replaces. That claim is never sbd's to end.
+  public var takenFrom: String?
+  /// The headers that the start sent with every call, filled in from `server.headers`. Every later call of the link
+  /// sends them, whatever the manifest says then. It is empty for a start without headers. It is nil in a record from
+  /// before sbd saved them, and the calls of such a link get the manifest's headers of now. It holds no secret: the
+  /// manifest's reader refuses a header that names a secret setting, and sbd adds the credential's header only when it
+  /// sends.
+  public var headers: [String: String]?
+  /// The headers that the start added to each read, filled in from `server.readHeaders`. It is nil when `headers` is.
+  public var readHeaders: [String: String]?
 
   public init(source: String, itemId: String, server: String, state: State, createdMs: Int64?) {
     self.source = source
@@ -74,6 +87,13 @@ public struct ItemLink: Codable, Equatable, Sendable {
     self.server = server
     self.state = state
     self.createdMs = createdMs
+  }
+
+  public var isGuarded: Bool { guarded == true }
+
+  /// The headers of the start for a read or a write, or nil for a record that has none saved.
+  public func savedHeaders(isRead: Bool) -> [String: String]? {
+    headers.map { isRead ? $0.merging(readHeaders ?? [:]) { $1 } : $0 }
   }
 
   /// The PR of the session as far as sbd knows: the last one it had, else the last one in `sentPRs`.
@@ -87,7 +107,7 @@ public struct ItemLink: Codable, Equatable, Sendable {
   }
 
   /// Whether sbd still has to send the PR to the tracker. sbd sends only a github.com PR.
-  public func needsSending(_ pr: String) -> Bool { SelfDriving.isAttachablePR(pr) && !sentPRs.contains(pr) }
+  public func needsSending(_ pr: String) -> Bool { GitHubRef.isPullURL(pr) && !sentPRs.contains(pr) }
 }
 
 extension ItemLink {

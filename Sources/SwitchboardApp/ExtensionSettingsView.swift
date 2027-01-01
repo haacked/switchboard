@@ -253,8 +253,11 @@ private struct ExtensionSettingsFields: View {
       }
       Text(form.secretCaption(key)).secondaryCaption().fixedSize(horizontal: false, vertical: true)
     } else {
-      TextField(text: text, prompt: Text(setting.optional ? "Optional" : "Required")) { Text(verbatim: setting.label) }
+      TextField(text: text, prompt: Text(verbatim: form.prompt(key))) { Text(verbatim: setting.label) }
         .labelsHidden()
+      if let caption = form.defaultCaption(key) {
+        Text(verbatim: caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
+      }
     }
   }
 }
@@ -296,6 +299,19 @@ struct ExtensionSettingsForm {
   func canClear(_ key: String) -> Bool { setting(key).map(Self.canClear) ?? false }
 
   private static func canClear(_ setting: ExtensionInfo.Setting) -> Bool { setting.isSet || setting.isUnknown == true }
+
+  /// What the empty field of a setting that isn't secret shows.
+  func prompt(_ key: String) -> String {
+    guard let setting = setting(key) else { return "" }
+    if setting.isDefault == true, let value = setting.value { return value }
+    return setting.optional ? "Optional" : "Required"
+  }
+
+  /// What the pane says under the field of a setting whose value is the manifest's default, or nil for another one.
+  func defaultCaption(_ key: String) -> String? {
+    guard setting(key)?.isDefault == true, text(of: key).isEmpty else { return nil }
+    return "This is the default. sbd uses it while the field is empty."
+  }
 
   /// What the pane says under the secret's field.
   func secretCaption(_ key: String) -> String {
@@ -352,8 +368,9 @@ struct ExtensionSettingsForm {
 
   private func setting(_ key: String) -> ExtensionInfo.Setting? { settings.first { $0.key == key } }
 
-  /// What the field shows before an edit. sbd never sends a secret.
+  /// What the field shows before an edit. sbd never sends a secret. A default isn't the user's text, so it is the empty
+  /// field's prompt.
   private static func shown(_ setting: ExtensionInfo.Setting) -> String {
-    setting.secret ? "" : setting.value ?? ""
+    setting.secret || setting.isDefault == true ? "" : setting.value ?? ""
   }
 }
