@@ -39,9 +39,9 @@ extension PRBriefSection {
     goal = row("Goal", brief?.goal ?? s.goal)
     if let brief {
       details = [
-        row("Touches", brief.touches),
         row("Could break", brief.breaks.map { Row.Item(text: $0.what, source: $0.source) }),
         row("Undo", brief.undo),
+        row("Touches", brief.touches),
         row("Not checked", brief.unchecked.map { Row.Item(text: $0) }),
       ].compactMap { $0 }
       notes = brief.notes
@@ -63,20 +63,20 @@ struct PRBriefSectionView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let goal = brief.goal { row(goal) }
+      if let goal = brief.goal { row(goal, font: TypeScale.goal.font) }
       ForEach(brief.notes, id: \.self, content: note)
-      ForEach(brief.details, id: \.heading, content: row)
+      ForEach(brief.details, id: \.heading) { row($0) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private func row(_ row: PRBriefSection.Row) -> some View {
+  private func row(_ row: PRBriefSection.Row, font: Font = TypeScale.body.font) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(row.heading).secondaryCaption().accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 6) {
         ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
           VStack(alignment: .leading, spacing: 2) {
-            text(item.text)
+            text(item.text).font(font)
             if let source = item.source {
               text(PRBriefSection.shown(source: source)).secondaryCaption()
                 .accessibilityLabel(PRBriefSection.spoken(source: source))
@@ -100,6 +100,6 @@ struct PRBriefSectionView: View {
     .padding(.horizontal, 8)
     .padding(.vertical, 6)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: Radius.small).fill(.quaternary))
+    .background(RoundedRectangle(cornerRadius: Radius.small).fill(Surface.chip))
   }
 }

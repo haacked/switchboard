@@ -6,6 +6,8 @@ import SwitchboardCore
 struct TriageDetail: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
+  @AppStorage(SidePanel.inboxKey) private var showsPanelBeside = false
+  @State private var panelPlacement = SidePanel.Placement.over
 
   enum Pane { case terminal, summary }
 
@@ -32,11 +34,23 @@ struct TriageDetail: View {
     VStack(spacing: 0) {
       SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
       if pane == .terminal {
-        SessionView(session: session, showsHeader: false)
+        SessionView(session: session, inboxShowsPanel: $showsPanelBeside)
       } else {
         Divider()
-        VStack(spacing: 0) { card }
-          .appSurface(Surface.detail)
+        SidePanelSplit(
+          session: session, showsBeside: showsPanelBeside, placement: $panelPlacement,
+          contentMinWidth: { _ in ListDetailSplit<EmptyView, EmptyView>.detailMinWidth },
+          focusContent: { model.requestListFocus() }
+        ) { _, _ in
+          VStack(spacing: 0) { card }
+            .appSurface(Surface.detail)
+        }
+        .toolbar {
+          ToolbarItem {
+            SidePanelToggle(
+              model: model, session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside)
+          }
+        }
       }
     }
     .task(id: Self.replyKey(session)) { model.loadReply(session) }

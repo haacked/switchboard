@@ -226,6 +226,10 @@ final class BoardModel: ObservableObject {
   @Published var listFocusRequests = 0
   /// The session whose Claude terminal takes keyboard focus when it shows. The terminal clears it.
   @Published var terminalFocus: String?
+  /// The session whose side panel is open over its content. A panel beside the content has a stored setting instead.
+  @Published var openSidePanel: String?
+  /// The view in the open panel that returns the keyboard focus when the panel closes.
+  weak var sidePanelKeys: SidePanelKeys?
   /// The session whose session view shows, in the detail column or beside the Inbox. The toolbar leaves out Import
   /// Sessions while one shows, so that the session's own items fit at 1024 pt.
   @Published var shownSession: String?
@@ -553,6 +557,8 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
+  /// What the user typed in each session's "Add a note" field and has not added, by session id.
+  private var noteDrafts: [String: NoteDraft] = [:]
   /// What the user typed and sbd hasn't accepted, in the fields that nothing shows now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
@@ -2406,6 +2412,14 @@ final class BoardModel: ObservableObject {
   /// can span 20 MB of transcript, and a hover can read them every `BlockSourcesFeed.fetchInterval`.
   nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
     kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
+
+  /// The side panel, the note popover, and the notes sheet of a session show the same draft.
+  func noteDraft(for session: String) -> NoteDraft {
+    if let draft = noteDrafts[session] { return draft }
+    let draft = NoteDraft()
+    noteDrafts[session] = draft
+    return draft
   }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {

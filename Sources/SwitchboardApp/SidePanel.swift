@@ -21,29 +21,33 @@ extension Wait.Then {
 }
 
 /// What the session view's side panel shows: the brief of the session's PR, the session's open waits, its schedules,
-/// its notes, its artifacts, and its links.
+/// its notes, its artifacts, and its links. A section without anything to list does not show.
 struct SidePanel: SideColumn {
   static let width: CGFloat = 240
-  static let noWaits = "No open waits."
-  static let noNotes = "No notes."
-  static let noArtifacts = "No artifacts."
-  static let noLinks = "No links."
+  /// Each section, with its header's title.
+  enum Section: String, CaseIterable {
+    case brief = "Brief"
+    case waits = "Waits"
+    case schedules = "Schedules"
+    case notes = "Notes"
+    case artifacts = "Artifacts"
+    case links = "Links"
+  }
 
+  static let empty = "No brief, waits, schedules, notes, artifacts, or links."
+
+  /// The sections that list something, in the order that the panel shows them.
+  let sections: [Section]
   let brief: PRBriefSection
   let waitsCount: Int
-  /// The panel leaves out the Schedules section of a session without a schedule.
-  /// Schedules come from `sb schedule` and the MCP tools, so an empty section would offer nothing to do.
-  let showsSchedules: Bool
   let schedulesCount: Int
-  let hasNotes: Bool
   let notesCount: Int
   /// sbd resolves no wait and runs no schedule while the session is marked Done.
   /// Nil unless such a session has an open wait or a schedule.
   let doneCaption: String?
   /// The title counts only the artifacts that no delete removed.
   let artifactsCount: Int
-  /// True when the session lists any artifact, a removed one included.
-  let hasArtifacts: Bool
+  /// Every artifact that the session lists, a removed one included.
   let artifacts: [SessionArtifact]
   let links: [LinkRows.Row]
 
@@ -51,22 +55,24 @@ struct SidePanel: SideColumn {
     let schedules = s.allSchedules
     brief = PRBriefSection(s)
     waitsCount = s.waits.count
-    showsSchedules = !schedules.isEmpty
     schedulesCount = schedules.count
-    hasNotes = !s.notes.isEmpty
     notesCount = s.notes.count
     doneCaption =
       s.markedDone && !(s.waits.isEmpty && schedules.isEmpty)
       ? "Waits and schedules don't run on their own while the session is marked Done." : nil
     artifacts = (s.artifacts ?? []).newestFirst
-    hasArtifacts = !artifacts.isEmpty
     artifactsCount = artifacts.count(where: { $0.removed == nil })
     links = LinkRows(session: s, now: now).rows
+    let shown: [(Section, Bool)] = [
+      (.brief, !brief.isEmpty), (.waits, !s.waits.isEmpty), (.schedules, !schedules.isEmpty),
+      (.notes, !s.notes.isEmpty), (.artifacts, !artifacts.isEmpty), (.links, !links.isEmpty),
+    ]
+    sections = shown.filter(\.1).map(\.0)
   }
 }
 
-/// A column of fixed width that a session's view shows beside its terminals only while it fits. A column that does
-/// not fit hides, so it never makes a terminal narrower than its minimum.
+/// A column of fixed width that a session's view shows beside its terminals only while it fits, so it never makes a
+/// terminal narrower than its minimum.
 protocol SideColumn {
   static var width: CGFloat { get }
 }
@@ -79,62 +85,80 @@ extension SideColumn {
 struct SidePanelView: View {
   @Environment(\.sessionNames) private var names
   let session: SessionSummary
+  /// Set while the panel is over the content.
+  var keys: SidePanelKeysView?
 
   var body: some View {
     let panel = SidePanel(session)
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
-        if !panel.brief.isEmpty {
-          ListSectionHeader(title: "Brief", count: 0, inset: false)
-          PRBriefSectionView(brief: panel.brief).textSelection(.enabled)
-          Divider()
+        if panel.sections.isEmpty {
+          Text(SidePanel.empty).secondaryText().fixedSize(horizontal: false, vertical: true)
         }
-        ListSectionHeader(title: "Waits", count: panel.waitsCount, inset: false)
-        if session.waits.isEmpty { Text(SidePanel.noWaits).foregroundStyle(.secondary) }
-        ForEach(session.waits, id: \.id) { wait in
-          VStack(alignment: .leading, spacing: 2) {
-            InlineText(wait.lineText(names: names)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Text(wait.caption(age: ago(wait.created))).font(.caption).foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        if panel.showsSchedules {
-          Divider()
-          ListSectionHeader(title: "Schedules", count: panel.schedulesCount, inset: false)
-          ScheduleList(session: session)
-        }
-        if let caption = panel.doneCaption {
-          Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        Divider()
-        ListSectionHeader(title: "Notes", count: panel.notesCount, inset: false)
-        if !panel.hasNotes { Text(SidePanel.noNotes).foregroundStyle(.secondary) }
-        NotesList(session: session)
-        Divider()
-        ListSectionHeader(title: "Artifacts", count: panel.artifactsCount, inset: false)
-        if !panel.hasArtifacts { Text(SidePanel.noArtifacts).foregroundStyle(.secondary) }
-        ForEach(panel.artifacts, id: \.url) { artifact in
-          PanelRow(
-            title: artifact.title,
-            open: artifact.removed == nil
-              ? URL(string: artifact.url).map {
-                PanelRow.Open(url: $0, help: artifact.url, label: "Open artifact \(artifact.title)")
-              } : nil,
-            caption: artifact.caption())
-        }
-        Divider()
-        ListSectionHeader(title: "Links", count: panel.links.count, inset: false)
-        if panel.links.isEmpty { Text(SidePanel.noLinks).foregroundStyle(.secondary) }
-        ForEach(panel.links) { row in
-          LinkRowView(row: row, anchor: "panel-link-\(row.link.id)")
+        ForEach(panel.sections, id: \.self) { section in
+          if section != panel.sections.first { Divider().surfaceLine() }
+          view(section, of: panel)
         }
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
+      .background(keys)
+      // The goal is the panel's largest text.
+      .environment(\.markdownLargestHeading, 3)
     }
-    .frame(width: SidePanel.width)
     .frame(maxHeight: .infinity, alignment: .top)
+    .appSurface(Surface.detail)
     .accessibilityIdentifier("session-side-panel")
     .clickAnchor("session-side-panel")
+  }
+
+  @ViewBuilder private func view(_ section: SidePanel.Section, of panel: SidePanel) -> some View {
+    switch section {
+    case .brief:
+      header(section.rawValue)
+      PRBriefSectionView(brief: panel.brief).textSelection(.enabled)
+    case .waits:
+      header(section.rawValue, panel.waitsCount)
+      ForEach(session.waits, id: \.id) { wait in
+        VStack(alignment: .leading, spacing: 2) {
+          InlineText(wait.lineText(names: names)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          Text(wait.caption(age: ago(wait.created))).secondaryCaption().fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      if !panel.sections.contains(.schedules) { doneCaption(panel) }
+    case .schedules:
+      header(section.rawValue, panel.schedulesCount)
+      ScheduleList(session: session)
+      doneCaption(panel)
+    case .notes:
+      header(section.rawValue, panel.notesCount)
+      NotesList(session: session)
+    case .artifacts:
+      header(section.rawValue, panel.artifactsCount)
+      ForEach(panel.artifacts, id: \.url) { artifact in
+        PanelRow(
+          title: artifact.title,
+          open: artifact.removed == nil
+            ? URL(string: artifact.url).map {
+              PanelRow.Open(url: $0, help: artifact.url, label: "Open artifact \(artifact.title)")
+            } : nil,
+          caption: artifact.caption())
+      }
+    case .links:
+      header(section.rawValue, panel.links.count)
+      ForEach(panel.links) { row in
+        LinkRowView(row: row, anchor: "panel-link-\(row.link.id)")
+      }
+    }
+  }
+
+  private func header(_ title: String, _ count: Int = 0) -> some View {
+    ListSectionHeader(title: title, count: count, inset: false)
+  }
+
+  @ViewBuilder private func doneCaption(_ panel: SidePanel) -> some View {
+    if let caption = panel.doneCaption {
+      Text(caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
+    }
   }
 }

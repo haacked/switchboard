@@ -23,7 +23,6 @@ enum SessionAction: Hashable {
   case run(SessionRunControl)
   case pause
   case done(marked: Bool)
-  case sidePanel
   case cleanUp
   case delete
 }
@@ -35,7 +34,6 @@ enum SessionActions {
     var actions: [SessionAction] = [.run(.of(s))]
     if s.canPause { actions.append(.pause) }
     if s.canMarkDone { actions.append(.done(marked: s.markedDone)) }
-    actions.append(.sidePanel)
     if CleanupOffer.canCleanUp(s) { actions.append(.cleanUp) }
     if !s.kind.isPermanent { actions.append(.delete) }
     return actions

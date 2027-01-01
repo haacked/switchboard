@@ -14,8 +14,6 @@ final class SessionViewState: ObservableObject {
   @Published var terminalRetry = 0
   var claudeTries = AttachTries()
   var shellTries = AttachTries()
-  /// False while the view is too narrow to hold the side panel beside the terminals.
-  @Published var sidePanelFits = true
   /// False while a group chat's view is too narrow to hold its conversations column beside the terminals.
   @Published var conversationsColumnFits = true
 }
@@ -96,11 +94,13 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// False in the Inbox, whose detail draws the header above this view.
-  var showsHeader = true
+  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view. The Inbox's detail
+  /// draws the header above this view.
+  var inboxShowsPanel: Binding<Bool>?
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
-  @AppStorage("sessionSidePanel") private var showsSidePanel = true
+  @AppStorage(SidePanel.sessionKey) private var sessionShowsPanel = true
+  @State private var panelPlacement = SidePanel.Placement.over
 
   var body: some View {
     VStack(spacing: 0) {
@@ -120,14 +120,21 @@ struct SessionView: View {
         Divider()
       }
       CardList(cards: session.cards)
-      GeometryReader { geometry in
-        let terminals = SessionView.terminalsMinWidth(session)
-        let group = conversationsGroup
-        let columnFits = group != nil && GroupConversationsColumn.fits(width: geometry.size.width, beside: terminals)
-        let column = columnFits ? GroupConversationsColumn.width : 0
-        let fits = SidePanel.fits(width: geometry.size.width - column, beside: terminals)
-        let showsPanel = showsSidePanel && fits
-        let limited = showsPanel || columnFits
+      let terminals = SessionView.terminalsMinWidth(session)
+      let group = conversationsGroup
+      let columnWidth = { (width: CGFloat) in
+        group != nil && GroupConversationsColumn.fits(width: width, beside: terminals)
+          ? GroupConversationsColumn.width : 0
+      }
+      SidePanelSplit(
+        session: session, showsBeside: showsPanelBeside.wrappedValue, placement: $panelPlacement,
+        contentMinWidth: { terminals + columnWidth($0) },
+        focusContent: { if connection.terminals != nil { model.terminalFocus = session.id } },
+        layoutMinWidth: terminals
+      ) { width, besidePanel in
+        let column = columnWidth(width)
+        let columnFits = column > 0
+        let limited = besidePanel || columnFits
         HStack(spacing: 0) {
           if columnFits, let group {
             GroupConversationsColumnView(group: group)
@@ -136,27 +143,19 @@ struct SessionView: View {
           // On macOS 26, a split view that holds only the Claude pane grows past the width it is offered once the
           // terminal attaches, which pushes the panel past the window's edge. The width limit stops it. Without
           // the panel or the column, the frame sets no limit, so the terminals keep their own sizes.
-          terminalArea.frame(
-            minWidth: limited ? 0 : nil,
-            maxWidth: limited ? geometry.size.width - column - (showsPanel ? SidePanel.width : 0) : nil
-          )
-          // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
-          .overlay(alignment: .top) {
-            KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
-          }
-          if showsPanel {
-            Divider()
-            SidePanelView(session: session)
-          }
+          terminalArea.frame(minWidth: limited ? 0 : nil, maxWidth: limited ? width - column : nil)
+            // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
+            .overlay(alignment: .top) {
+              KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
+            }
         }
-        .onChange(of: fits, initial: true) { if ui.sidePanelFits != fits { ui.sidePanelFits = fits } }
         .onChange(of: columnFits, initial: true) {
           if ui.conversationsColumnFits != columnFits { ui.conversationsColumnFits = columnFits }
         }
       }
-      // A GeometryReader accepts any width. Without this, the layout above gives the terminals less than
-      // their minimum widths, and the shell pane is laid out past the trailing edge.
-      .frame(minWidth: SessionView.terminalsMinWidth(session))
+      // `layoutMinWidth` keeps the terminals at their minimum widths. This makes the session's own column hold them.
+      // The Inbox's detail can be narrower.
+      .frame(minWidth: showsHeader ? terminals : 0)
     }
     // Every view that observes the model draws again on each assignment, even of the same value.
     .onChange(of: session.id, initial: true) {
@@ -202,12 +201,18 @@ struct SessionView: View {
     }
     .toolbar {
       SessionToolbarItems(
-        model: model, session: session, sidePanelFits: ui.sidePanelFits, showsSidePanel: $showsSidePanel,
+        model: model, session: session,
+        sidePanel: SidePanelToggle(
+          model: model, session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
         requestRemoval: requestRemoval)
     }
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)
   }
+
+  private var showsHeader: Bool { inboxShowsPanel == nil }
+
+  private var showsPanelBeside: Binding<Bool> { inboxShowsPanel ?? $sessionShowsPanel }
 
   /// The Claude terminal and the shell, or the text that stands in for them.
   @ViewBuilder private var terminalArea: some View {
