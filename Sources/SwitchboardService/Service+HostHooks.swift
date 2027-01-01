@@ -111,7 +111,7 @@ extension Service {
   /// Takes a hook from the socket of `host`. While the link is connected and the reconcile has not finished on
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
   /// and skipped. When the event came from the spool and its card is still open, `holdForSpooledCard` holds the hook's
-  /// request for that card.
+  /// request for that card. It also does so for a card that the restart of sbd removed, if its prompt is still open.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
   /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits in the
   /// session's buffer instead, and the recorder applies it in the order of its id. Any other hook waits
@@ -230,7 +230,8 @@ extension Service {
 
   /// Keeps the session's cards for their hooks again after a restart of sbd, by the ids that the store holds. `logged`
   /// holds the cards from before the restart removed any. A hook that arrived before the restart lost its connection and
-  /// never comes back, so its card stays kept until it closes. An event from a build that stored no id keeps no card.
+  /// never comes back, so its card stays kept until it closes, or until the session is removed when the restart removed
+  /// the card. An event from a build that stored no id keeps no card.
   func keepSpooledCardsAfterRestart(of session: Session, logged: [Card]) throws {
     guard session.siteKey != nil else { return }
     for card in logged where !card.outlivesTurn {

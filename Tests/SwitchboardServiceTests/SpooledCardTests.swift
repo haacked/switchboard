@@ -377,6 +377,26 @@ private struct LiveHook {
   }
 
   @Test(.timeLimit(.minutes(1)))
+  func aRemovedCardOpensAgainAheadOfANewerCard() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      let removed = try #require(cards(service).first)
+      let kept = service.queue.sync { service.record("s1", "PermissionRequest", .object(touch)) }
+      try restart(service)
+      try #require(cards(service).map(\.id) == [kept.id])
+
+      let request = LiveHook(service, hook)
+      let card = try heldCard(service)
+      #expect(card.id == removed.id)
+      #expect(cards(service).map(\.id) == [removed.id, kept.id])
+
+      #expect(try allow(service, card) == "hook")
+      #expect(try request.response().result != [:])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   func aRemovedCardStaysRemovedWhenOnlyItsLineArrivesAgain() throws {
     let hook = Hook(call: fetch)
     try withSpool(hook) { service, recordSpool in
