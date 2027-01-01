@@ -1269,7 +1269,7 @@ public final class Service {
   /// Takes the steps that `request` needs before it acts, then runs `body`
   /// on the state queue.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let hostRead = try readHost(for: request)
+    let hostRead = try readHost(for: request, origin: origin)
     if hostRead == nil, Service.settles.contains(request.op),
       let id = try? queue.sync(execute: { try messaged(request) })
     {
@@ -1309,8 +1309,10 @@ public final class Service {
   }
 
   /// For a request from a host: throws unless each session that the request names is still on that host. A
-  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op, so each op
-  /// calls this in the state queue block that runs it. It runs on the state queue.
+  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op. After a
+  /// session's removal, `lookup` of its id can find another session by name or id prefix. So each state queue block
+  /// that looks up a session of the request, to act on it or to contact its host, calls this first. It runs on the
+  /// state queue.
   func requireOnHost(_ request: Request, origin: RequestOrigin) throws {
     guard case .remote(let key) = origin else { return }
     for id in HostScope.sessionIds(of: request) where entries[id]?.session.siteKey != key {
@@ -1334,10 +1336,12 @@ public final class Service {
   /// reads `.unknown`. Nor does an `open` on a hogli site whose link is not connected, which queues its start until the
   /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
   /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
-  /// that already began runs on. It runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  /// that already began runs on. A request that `requireOnHost` refuses throws before it contacts a host. It runs off
+  /// the state queue.
+  private func readHost(for request: Request, origin: RequestOrigin) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (id: String, key: SiteKey)? = queue.sync {
+    let found: (id: String, key: SiteKey)? = try queue.sync {
+      try requireOnHost(request, origin: origin)
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
       return (id, key)
     }
@@ -2300,7 +2304,11 @@ public final class Service {
     } else {
       let site = try remoteSite(key)
       if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-      try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+      try queue.sync {
+        // `create` checks the parent again, but a refusal there leaves the new worktree on the host.
+        try requireParentOnHost(args.parent, origin: origin)
+        try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host)
+      }
       use = beginSiteUse(site)
       try awaitSiteToStart(site)
       args.path = try site.expand(args.path)
@@ -2383,6 +2391,14 @@ public final class Service {
     shortId(SessionID.prefix, taken: Set(entries.keys).union(removedNames.keys), using: &generator)
   }
 
+  /// For a new session that a host asked for: throws unless the parent that it names is still on that host, for the
+  /// reasons that `requireOnHost` gives. `parent` is an exact id, as `HostScope.authorize` returns it. It runs on the
+  /// state queue.
+  private func requireParentOnHost(_ parent: String?, origin: RequestOrigin) throws {
+    guard case .remote(let key) = origin, let parent, entries[parent]?.session.siteKey != key else { return }
+    throw APIError("the parent \(parent) is not on \(key.host)")
+  }
+
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
   /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
   /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
@@ -2396,10 +2412,8 @@ public final class Service {
       branch: folder.branch, claudeSessionId: UUID().uuidString.lowercased(), model: args.model,
       created: nowMs())
     session.repo = folder.repo
+    try requireParentOnHost(args.parent, origin: origin)
     session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-    if case .remote(let key) = origin, let parent = session.parent, entries[parent]?.session.siteKey != key {
-      throw APIError("the parent \(parent) is not on \(key.host)")
-    }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)

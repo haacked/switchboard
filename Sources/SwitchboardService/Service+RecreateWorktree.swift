@@ -9,6 +9,7 @@ extension Service {
   func resume(_ request: Request, origin: RequestOrigin) throws -> JSON {
     var request = request
     let begun = try queue.sync {
+      try requireOnHost(request, origin: origin)
       // A rename while the request waits for the checkout or for an MCP server can give its ref to another session.
       if case .session(let id)? = (try? resumeArguments(request.args))?.target {
         request.args = .object((request.args.object ?? [:]).merging(["session": .string(id)]) { $1 })
