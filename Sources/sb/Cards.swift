@@ -89,6 +89,28 @@ func cards(_ a: Args) {
   }
 }
 
+/// Waits up to `--timeout` seconds, 60 by default, for the decision on the card that `text` numbers. Returns nil after it
+/// printed the status as JSON. `source` says which number `--pending` needs and which command printed it.
+func awaitPending<T: Encodable>(
+  _ a: Args, card text: String, source: String, longest: TimeInterval = .infinity,
+  _ wait: (Int64, TimeInterval) throws -> T
+) -> T? {
+  guard let id = Int64(text) else { die("--pending needs the \(source) printed") }
+  let timeout = a.values["--timeout"].map { Double($0) ?? -1 } ?? 60
+  guard (0...longest).contains(timeout) else {
+    die("--timeout needs a number of seconds\(longest.isFinite ? " from 0 to \(Int(longest))" : "")")
+  }
+  let status: T
+  do {
+    status = try wait(id, timeout)
+  } catch {
+    die("\(error)")
+  }
+  guard a.json else { return status }
+  printJSON((try? JSON(encoding: status)) ?? .null)
+  return nil
+}
+
 /// Runs `allow`, `deny`, and `answer`, which answer a session's card.
 func answer(_ command: String, _ a: Args) {
   // A session that read injected instructions could otherwise approve its

@@ -77,11 +77,7 @@ extension Service {
     let due = entries.values.flatMap { e in
       e.facts.cards.filter { $0.starting != true && $0.localStart.map { now >= $0.expires } == true }
     }
-    for card in due {
-      record(
-        card.session, "local_start_decided",
-        ["card": .number(Double(card.id)), "decision": .string(LocalStartDecision.expired.rawValue)])
-    }
+    for card in due { record(card.session, "local_start_decided", decided(card, .expired)) }
   }
 
   // MARK: The user's answer
@@ -116,12 +112,10 @@ extension Service {
     let made: String
     do {
       try requireSamePlan(claimed)
-      made = try startOnce(
-        claimed.start, origin: .mac, promptBy: claimed.promptBy, mustBeNew: true, approved: true
-      ).id
+      made = try startOnce(claimed.start, origin: .mac, promptBy: claimed.promptBy, approved: true).id
     } catch {
       queue.sync {
-        let left = sessionOfLocalStart(claimed)
+        let left = approvedSession(claimed.mac.requestId)?.id
         closeLocalStart(claimed.card, left == nil ? .failed : .approved, session: left, error: "\(error)")
       }
       throw error
@@ -192,13 +186,6 @@ extension Service {
     }
   }
 
-  /// The session that the card's start made. A host picks the ids of its own sessions, so only a session on this Mac
-  /// counts. It runs on the state queue.
-  private func sessionOfLocalStart(_ claimed: ClaimedLocalStart) -> String? {
-    entries.values.first { $0.session.siteKey == nil && $0.session.startRequest?.id == claimed.mac.requestId }?
-      .session.id
-  }
-
   /// Records what became of a claimed card. The start can't be undone, so the card closes in memory also when the store
   /// refuses the event, and the stored claim lets the next start of sbd record it. It runs on the state queue.
   private func closeLocalStart(
@@ -241,7 +228,7 @@ extension Service {
     guard let claimed = ClaimedLocalStart(card) else {
       return queue.sync { closeLocalStart(card, .failed, error: "the card doesn't say what to start") }
     }
-    guard let made = queue.sync(execute: { sessionOfLocalStart(claimed) }) else {
+    guard let made = queue.sync(execute: { approvedSession(claimed.mac.requestId)?.id }) else {
       let error =
         "sbd stopped before it made the session, and it starts nothing now. The branch \(claimed.request.branch) in \(claimed.mac.checkout) or the worktree \(claimed.mac.worktree) can be left over"
       return queue.sync { closeLocalStart(card, .failed, error: error) }
@@ -313,9 +300,7 @@ extension Service {
     }
     let since = nowMs() - Self.localStartCooldownMs
     let refused = try readingLocalStarts {
-      try store.events(sessions: atHost.map(\.session.id), kinds: ["local_start_decided"]).contains {
-        $0.t > since && ["denied", "expired"].contains($0.data["decision"]?.string)
-      }
+      try store.refusedLocalStart(sessions: atHost.map(\.session.id), since: since)
     }
     if refused {
       throw APIError(
@@ -347,7 +332,7 @@ extension Service {
   /// folders, so the host never gets one.
   private func resolveLocalStart(_ request: LocalStartRequest) throws -> ResolvedLocalStart {
     let checkout = try checkout(of: request.repository)
-    let base = try request.base.map { (ref: $0, shown: $0) } ?? originDefaultBranch(checkout, at: diskOnlyMac)
+    let base = try request.base.map { (ref: $0, shown: $0) } ?? originDefaultBranch(checkout)
     let commit = try commit(of: base.ref, in: checkout)
     let worktree = try worktreeOfNewBranch(request.branch, in: checkout)
     guard try remoteHolding(request.branch, of: checkout, at: mac) == nil else {
@@ -371,17 +356,18 @@ extension Service {
   /// has the branch's name or clashes with it. It asks no remote.
   private func worktreeOfNewBranch(_ branch: String, in checkout: String) throws -> String {
     let site = diskOnlyMac
-    guard try !branchOrFolderTaken(checkout, branch, at: site), try !clashesWithARef(branch, in: checkout, at: site)
+    let dir = try worktreeLocation(checkout, branch, at: site).dir
+    guard try !branchExists(checkout, branch, at: site), !site.machine.exists(dir),
+      try !clashesWithARef(branch, in: checkout)
     else { throw APIError("branch \(branch) or its worktree exists in \(checkout)") }
-    return try worktreeLocation(checkout, branch, at: site).dir
+    return dir
   }
 
   /// The branch that `origin/HEAD` names as last fetched. The checkout's own HEAD can hold work that the user has not
   /// pushed. `ref` is the full name, because a local branch or a tag can also be called `origin/main`.
-  private func originDefaultBranch(_ checkout: String, at site: any SessionSite) throws -> (ref: String, shown: String)
-  {
+  private func originDefaultBranch(_ checkout: String) throws -> (ref: String, shown: String) {
     let remotes = "refs/remotes/"
-    let ref = try gitOutput(checkout, ["symbolic-ref", "refs/remotes/origin/HEAD"], at: site)
+    let ref = try gitOutput(checkout, ["symbolic-ref", "refs/remotes/origin/HEAD"], at: diskOnlyMac)
     let shown = String(ref.dropFirst(remotes.count))
     guard ref.hasPrefix("\(remotes)origin/"), LocalStartRequest.isRefName(shown) else {
       throw APIError("origin/HEAD names \(ref)")
@@ -392,10 +378,10 @@ extension Service {
   /// Whether the repo has a branch, a remote-tracking branch, or a tag of that name when case is ignored, or a branch
   /// whose name is a folder of the other's. The Mac's file system ignores case, so a new `Main` could hide `main`, and a
   /// new branch `origin/main` would hide the remote's.
-  private func clashesWithARef(_ branch: String, in checkout: String, at site: any SessionSite) throws -> Bool {
+  private func clashesWithARef(_ branch: String, in checkout: String) throws -> Bool {
     let name = branch.lowercased()
     let refs = try gitOutput(
-      checkout, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"], at: site)
+      checkout, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"], at: diskOnlyMac)
     return refs.lowercased().split(separator: "\n").contains { ref in
       // `refs/heads/robin/fix` is `robin/fix`.
       guard let taken = ref.split(separator: "/", maxSplits: 2).last.map(String.init) else { return false }
@@ -411,7 +397,7 @@ extension Service {
     _ request: LocalStartRequest, _ found: ResolvedLocalStart, from caller: String, at key: SiteKey
   ) throws -> LocalStartStatus {
     let callerName = try shownName(of: caller)
-    var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
+    var probe = try probeSession(parent: nil, group: nil)
     let mode = request.mode ?? (defaultAutoMode ? .auto : .manual)
     probe.manualMode = mode == .manual
     let proposal = LocalStartProposal(

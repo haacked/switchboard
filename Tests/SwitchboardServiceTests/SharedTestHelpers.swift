@@ -349,6 +349,12 @@ func addOfflineOrigin(_ repository: String) -> String {
     + " && git remote set-url --push origin https://github.com/\(repository).git"
 }
 
+/// Makes the folder of a Claude account with a login.
+func makeClaudeAccount(_ folder: String) throws {
+  try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(folder)/.claude.json"))
+}
+
 /// A started session on the host mini, unless `host` names another.
 func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
   var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)

@@ -154,8 +154,8 @@ final class ActionOrder: @unchecked Sendable {
 
 extension ActionOrder.Reach {
   /// The requests whose handler in sbd acts only on the session in `args`, except in the cases that `staysInSession`
-  /// excludes. `init` also reads `repos`, `new`, and the allow of a `localStart` card, and it excludes an `rm` that isn't slow. Any other request waits for
-  /// every slow one.
+  /// excludes. `init` also reads `repos`, `new`, and the allow of a `localStart` card, and it excludes an `rm` that isn't
+  /// slow. Any other request waits for every slow one.
   private static let onOneSession: Set<String> = [
     "send", "stop", "resume", "open", "pause", "pause-reminder", "pause-keep-waiting", "ack", "highlight", "shell",
     "brief", ChatActivity.readEvent, "note", "resolve-note", "link-open", "decision-answer", "choose", "answer",

@@ -86,8 +86,7 @@ private struct Checkout {
 /// The config of this Mac, whose sessions run no claude or tmux and use a Claude account below `root`.
 private func macConfig(_ root: String) throws -> [String: JSON] {
   let account = "\(root)/account"
-  try FileManager.default.createDirectory(atPath: account, withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(account)/.claude.json"))
+  try makeClaudeAccount(account)
   let own: [String: JSON] = [
     "claude": "/usr/bin/true", "tmux": "/usr/bin/true", "worktreeRoot": .string("\(root)/trees"),
     "claudeConfigDirs": [.string(account)], "sessionNames": ["enabled": false],
@@ -125,7 +124,7 @@ private func savedIds(_ service: Service) throws -> [String] {
   try service.queue.sync { try service.store.sessions().map(\.id) }
 }
 
-/// The functions that start a session and take `mustBeNew`.
+/// The functions that start a session and can require a new branch. `startOnce` requires one of an approved start.
 private enum Entrance: String, CaseIterable, CustomTestStringConvertible {
   case startOnce, startOnceWithARequestId, newSession, startSession
 
@@ -137,7 +136,7 @@ private enum Entrance: String, CaseIterable, CustomTestStringConvertible {
       try onLargeStack {
         switch self {
         case .startOnce, .startOnceWithARequestId:
-          try service.startOnce(request, origin: .mac, promptBy: .you, mustBeNew: mustBeNew)
+          try service.startOnce(request, origin: .mac, promptBy: .you, approved: mustBeNew)
         case .newSession: try service.newSession(request, mustBeNew: mustBeNew)
         case .startSession: try service.startSession(request, origin: .mac, mustBeNew: mustBeNew)
         }
@@ -259,18 +258,18 @@ private enum Entrance: String, CaseIterable, CustomTestStringConvertible {
     }
   }
 
-  /// The session's own branch exists when the request comes again, and the repeat makes no folder. `mustBeNew` is no
+  /// The session's own branch exists when the request comes again, and the repeat makes no folder. `approved` is no
   /// part of the request, so a repeat that differs only in it is the same request.
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func aRepeatOfAStartThatHadToBeNewGetsTheSameSession(repeatMustBeNew: Bool) throws {
+  func aRepeatOfAStartThatHadToBeNewGetsTheSameSession(repeatIsApproved: Bool) throws {
     try withCheckout { service, checkout in
       let args = NewSession(path: checkout.repo, branch: branch, requestId: "r1")
       let first = try onLargeStack {
-        try service.startOnce(args, origin: .mac, promptBy: .you, mustBeNew: true)
+        try service.startOnce(args, origin: .mac, promptBy: .you, approved: true)
       }
 
       let again = try onLargeStack {
-        try service.startOnce(args, origin: .mac, promptBy: .you, mustBeNew: repeatMustBeNew)
+        try service.startOnce(args, origin: .mac, promptBy: .you, approved: repeatIsApproved)
       }
 
       #expect(again.id == first.id)

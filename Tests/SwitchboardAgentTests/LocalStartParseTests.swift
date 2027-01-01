@@ -429,7 +429,9 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
 
   private func start(_ proposal: LocalStartProposal) throws -> NewSession { try #require(proposal.newSession()) }
 
-  private func rows(_ proposal: LocalStartProposal) -> [String] { proposal.rows.map(\.value) }
+  private func rows(_ proposal: LocalStartProposal) -> [String] {
+    proposal.settings.map(\.value) + [proposal.request.prompt]
+  }
 
   @Test(arguments: [
     ("auto", [true, false, false]), ("plan", [false, true, false]), ("manual", [false, false, true]),
@@ -501,21 +503,13 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     #expect(try rows(proposal()).contains { $0.contains(text) })
   }
 
-  @Test func theWholePromptIsInOneRow() throws {
-    let prompt = String(repeating: "A line of the prompt.\n", count: 700) + "THE END"
-    let data = localStartData(request: localStartRequestData(prompt: prompt))
-    let proposal = try JSONCoding.convert(data, to: LocalStartProposal.self)
-
-    #expect(rows(proposal).contains { $0.contains(prompt) })
-  }
-
   // MARK: What `sb cards` prints
 
   @Test func theListingPrintsEveryRow() throws {
     let proposal = try proposal()
     let listing = proposal.listing
 
-    for row in proposal.rows where row.value != proposal.request.prompt {
+    for row in proposal.settings {
       #expect(listing.contains("\(row.label): \(row.value)"))
     }
     #expect(listing.contains("| Fix the login page."))
@@ -547,7 +541,7 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     mac["claudeArgs"] = []
     let proposal = try JSONCoding.convert(localStartData(mac: mac), to: LocalStartProposal.self)
 
-    #expect(!proposal.rows.contains { $0.label == "Claude arguments" })
+    #expect(!proposal.settings.contains { $0.label == "Claude arguments" })
   }
 
   /// `a b` as one argument and as two are different launches.

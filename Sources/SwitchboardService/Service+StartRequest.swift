@@ -6,16 +6,16 @@ import SwitchboardCore
 extension Service {
   /// Runs a `new` request. It waits for an earlier try that still runs, which can take as long as `git worktree add`.
   /// It then returns the session that the earlier try made, and first starts a claude that never started there. When no
-  /// try made a session, it makes one, and `mustBeNew` is as in `startSession`. The session of an earlier try is
-  /// returned also with `mustBeNew`. It runs off the state queue.
+  /// try made a session, it makes one. It runs off the state queue.
   ///
-  /// `approved` marks the start that a `localStart` card's allow makes. A host picks the ids of its own requests, so
-  /// neither a session on a host nor a running `new` counts as a try of that start.
+  /// `approved` marks the start that a `localStart` card's allow makes. Its branch and its worktree must be new, as
+  /// `mustBeNew` of `startSession` says, but the session of an earlier try is still returned. A host picks the ids of its
+  /// own requests, so neither a session on a host nor a running `new` counts as a try of that start.
   func startOnce(
-    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor, mustBeNew: Bool = false, approved: Bool = false
+    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor, approved: Bool = false
   ) throws -> SessionSummary {
     guard let requestId = args.requestId else {
-      return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew)
+      return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: approved)
     }
     guard !requestId.isEmpty, requestId.utf8.count <= 100 else { throw APIError("a requestId has 1 to 100 bytes") }
     let request = try StartRequest(id: requestId, of: args)
@@ -36,7 +36,7 @@ extension Service {
     }
     do {
       guard let id = made?.id else {
-        return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew) {
+        return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: approved) {
           $0.startRequest = Box(request)
         }
       }
@@ -74,14 +74,19 @@ extension Service {
   /// make a session with one id, and this Mac reaches both. The one with the request's settings is then the session.
   /// A host's request names that host, so two sessions that an origin reaches never have the same id and settings.
   /// When none has the settings, this returns a session with other settings, which the caller refuses. With `approved`,
-  /// it finds only a session on this Mac. It runs on the state queue.
+  /// it returns `approvedSession`. It runs on the state queue.
   private func session(startedBy request: StartRequest, for origin: RequestOrigin, approved: Bool) -> Session? {
+    if approved { return approvedSession(request.id) }
     let made = entries.values.map(\.session)
-      .filter {
-        $0.startRequest?.id == request.id && origin.reaches($0.siteKey) && (!approved || $0.siteKey == nil)
-      }
+      .filter { $0.startRequest?.id == request.id && origin.reaches($0.siteKey) }
       .sorted { $0.id < $1.id }
     return made.first { $0.startRequest?.digest == request.digest } ?? made.first
+  }
+
+  /// The session that the approved start with the id made. A host picks the ids of its own sessions, so only a session
+  /// on this Mac counts. It runs on the state queue.
+  func approvedSession(_ requestId: String) -> Session? {
+    entries.values.first { $0.session.siteKey == nil && $0.session.startRequest?.id == requestId }?.session
   }
 
   /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started

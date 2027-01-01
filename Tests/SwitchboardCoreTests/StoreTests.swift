@@ -21,6 +21,24 @@ import Testing
     #expect(try other.events(session: "s1").map(\.kind) == ["sent", "decisions_submitted"])
   }
 
+  @Test(arguments: [
+    ("denied", "s1", 11, true), ("expired", "s2", 11, true), ("denied", "s1", 10, false),
+    ("approved", "s1", 11, false), ("failed", "s1", 11, false), ("denied", "s3", 11, false),
+  ])
+  func aRefusedLocalStartCountsForItsSessionAfterTheTime(
+    _ decision: String, _ session: String, _ t: Int64, _ counts: Bool
+  ) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let store = try Store(path: "\(dir)/sb.db")
+    try store.append(Event(session: "s1", t: 12, kind: "send_decided", data: ["decision": "denied"]))
+    try store.append(
+      Event(session: session, t: t, kind: "local_start_decided", data: ["decision": .string(decision)]))
+
+    #expect(try store.refusedLocalStart(sessions: ["s1", "s2"], since: 10) == counts)
+    #expect(try !store.refusedLocalStart(sessions: [], since: 10))
+  }
+
   /// A body that throws leaves none of its writes, and the throw reaches the caller.
   @Test func transactionRollsBackABodyThatThrows() throws {
     let dir = try tempFolder()

@@ -248,10 +248,7 @@ public struct LocalStartProposal: Codable, Equatable, Sendable {
     self.mac = mac
   }
 
-  /// Everything that the card shows, with the prompt last.
-  public var rows: [Row] { settings + [Row(label: "Prompt", value: request.prompt)] }
-
-  /// The rows above the prompt.
+  /// Everything that the card shows above the prompt.
   public var settings: [Row] {
     let base = mac.map { "\($0.baseRef) (\($0.baseCommit))" } ?? request.base
     let account = mac.map { "\(Account.name(ofFolder: $0.account)) (\($0.account))" }

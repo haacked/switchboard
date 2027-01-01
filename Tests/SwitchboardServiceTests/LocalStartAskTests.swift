@@ -653,12 +653,16 @@ private func expectRefused(
   @Test(.timeLimit(.minutes(1)), arguments: Change.allCases)
   private func aChangeDuringTheGitChecksOpensNoCard(_ change: Change) throws {
     try withBench { b in
-      let once = Once()
-      b.git.onGit { if once.first() { b.service.queue.sync { change.make(b.service) } } }
+      let changed = LockedFlag()
+      b.git.onGit {
+        guard !changed.value else { return }
+        changed.set(true)
+        b.service.queue.sync { change.make(b.service) }
+      }
 
       let answer = try b.ask()
 
-      #expect(!once.first(), "the ask ran no git")
+      #expect(changed.value, "the ask ran no git")
       expectRefused(answer)
       #expect(!"\(answer)".contains(b.mark), "\(answer)")
       #expect(try b.events("local_start_proposed").filter { $0.session == "m1" }.isEmpty)

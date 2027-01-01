@@ -3,7 +3,8 @@ import SwiftUI
 import SwitchboardCore
 
 /// A permission prompt, a question, a group message, a folder trust prompt, a new MCP servers
-/// prompt, an MCP server request, a script proposal, or a host's request to start a session on this Mac, answered without opening the session.
+/// prompt, an MCP server request, a script proposal, or a host's request to start a session on this Mac, answered
+/// without opening the session.
 struct CardView: View {
   /// What the user picked or typed on the card and has not sent. BoardModel keeps one per card, so it outlives the view.
   final class Draft: ObservableObject {
@@ -250,9 +251,6 @@ struct CardView: View {
   private var localStart: some View {
     if let proposal = card.localStart?.value {
       let starting = card.starting == true
-      let prompt = proposal.request.prompt
-      let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false).count
-      let characters = prompt.unicodeScalars.count
       VStack(alignment: .leading, spacing: 8) {
         Text(verbatim: "\(card.session) on \(proposal.host) asks to start a session on this Mac").font(.headline)
           .fixedSize(horizontal: false, vertical: true)
@@ -267,12 +265,7 @@ struct CardView: View {
             }
           }
         }
-        Text(
-          verbatim:
-            "Prompt: \(lines) \(lines == 1 ? "line" : "lines"), \(characters) \(characters == 1 ? "character" : "characters")"
-        )
-        .secondaryCaption()
-        Self.textBox(Self.leftToRight(prompt.printableLines), maxHeight: .infinity)
+        LocalStartPrompt(prompt: proposal.request.prompt)
         HStack {
           Group {
             // A copy without what sbd resolved on this Mac doesn't show what would start.
@@ -539,5 +532,23 @@ struct ExpiryLabel: View {
       Text(Date(timeIntervalSince1970: Double(ms) / 1000), style: .relative)
     }
     .secondaryCaption()
+  }
+}
+
+/// The prompt of a `localStart` card. It is a view of its own, so a change of the board doesn't scan the prompt again.
+private struct LocalStartPrompt: View {
+  let prompt: String
+
+  var body: some View {
+    let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false).count
+    let characters = prompt.unicodeScalars.count
+    VStack(alignment: .leading, spacing: 8) {
+      Text(
+        verbatim:
+          "Prompt: \(lines) \(lines == 1 ? "line" : "lines"), \(characters) \(characters == 1 ? "character" : "characters")"
+      )
+      .secondaryCaption()
+      CardView.textBox(CardView.leftToRight(prompt.printableLines), maxHeight: .infinity)
+    }
   }
 }

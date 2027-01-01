@@ -1,3 +1,5 @@
+import Foundation
+
 /// Characters that a card can't show, such as a right-to-left override or a zero-width space.
 public enum HiddenText {
   /// A control character isn't one of these, because `sb cards` and the app escape it.
@@ -10,6 +12,7 @@ public enum HiddenText {
 
   /// The most combining marks in a row. More of them can draw over the lines around them.
   static let maxMarks = 4
+  private static let markCategories: Set<Unicode.GeneralCategory> = [.nonspacingMark, .spacingMark, .enclosingMark]
   /// The most blank characters in a row on a line, and the most blank lines in a row. More of them can push the text
   /// after them out of the user's view.
   static let maxBlanks = 100
@@ -36,31 +39,27 @@ public enum HiddenText {
   /// It also refuses runs of marks, blank characters, and blank lines that could cover or push away other text.
   static func problem(in text: String, multiline: Bool) -> String? {
     var (line, marks, blankRun, blankLines, lineIsBlank) = (1, 0, 0, 0, true)
+    func place() -> String { multiline ? " on line \(line)" : "" }
     for scalar in text.unicodeScalars {
-      let place = multiline ? " on line \(line)" : ""
       let category = scalar.properties.generalCategory
-      let breaks = scalar == "\n" || scalar == "\t"
-      if category == .control
-        ? !(multiline && breaks)
-        : categories.contains(category)
-          || scalar.properties.isDefaultIgnorableCodePoint
+      let allowedBreak = multiline && (scalar == "\n" || scalar == "\t")
+      if category == .control && !allowedBreak || categories.contains(category)
+        || scalar.properties.isDefaultIgnorableCodePoint
       {
-        let hex = String(scalar.value, radix: 16, uppercase: true)
-        return
-          "holds U+\(String(repeating: "0", count: max(0, 4 - hex.count)))\(hex)\(place), which the card can't show"
+        return "holds \(String(format: "U+%04X", scalar.value))\(place()), which the card can't show"
       }
       if scalar == "\n" {
         blankLines = lineIsBlank ? blankLines + 1 : 0
-        if blankLines > maxBlankLines { return "has more than \(maxBlankLines) blank lines in a row\(place)" }
+        if blankLines > maxBlankLines { return "has more than \(maxBlankLines) blank lines in a row\(place())" }
         (line, marks, blankRun, lineIsBlank) = (line + 1, 0, 0, true)
         continue
       }
-      let isMark = [.nonspacingMark, .spacingMark, .enclosingMark].contains(category)
+      let isMark = markCategories.contains(category)
       marks = isMark ? marks + 1 : 0
-      if marks > maxMarks { return "has more than \(maxMarks) combining marks in a row\(place)" }
+      if marks > maxMarks { return "has more than \(maxMarks) combining marks in a row\(place())" }
       let width = blanks(scalar)
       blankRun = width > 0 ? blankRun + width : 0
-      if blankRun > maxBlanks { return "has more than \(maxBlanks) blank characters in a row\(place)" }
+      if blankRun > maxBlanks { return "has more than \(maxBlanks) blank characters in a row\(place())" }
       if width == 0 { lineIsBlank = false }
     }
     if lineIsBlank, blankLines + 1 > maxBlankLines {

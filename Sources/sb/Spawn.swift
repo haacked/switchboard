@@ -65,18 +65,11 @@ private let longestLocalStartWait: TimeInterval = 540
 
 /// Waits up to `--timeout` seconds, 60 by default, for the user's decision on the request `text`, and prints it.
 private func awaitLocalStart(_ a: Args, card text: String) {
-  guard let id = Int64(text) else { die("--pending needs the number that sb spawn --host local printed") }
-  let timeout = a.values["--timeout"].map { Double($0) ?? -1 } ?? 60
-  guard (0...longestLocalStartWait).contains(timeout) else {
-    die("--timeout needs a number of seconds from 0 to \(Int(longestLocalStartWait))")
-  }
-  let status: LocalStartStatus
-  do {
-    status = try client.awaitLocalStart(id, timeout: timeout)
-  } catch {
-    die("\(error)")
-  }
-  if a.json { return printJSON((try? JSON(encoding: status)) ?? .null) }
+  guard
+    let status = awaitPending(
+      a, card: text, source: "number that sb spawn --host local", longest: longestLocalStartWait,
+      { try client.awaitLocalStart($0, timeout: $1) })
+  else { return }
   switch status.decision {
   case .pending: print("The request still waits for the user's decision, or its session is being made.")
   case .approved: print("The user allowed the request, and the session is on the Mac. You can't read it or message it.")

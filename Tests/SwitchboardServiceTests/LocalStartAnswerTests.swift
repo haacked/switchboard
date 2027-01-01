@@ -69,12 +69,12 @@ extension LocalStartBench {
     }
   }
 
-  /// Opens a card on m2 whose event lacks what sbd resolved on this Mac.
-  fileprivate func openedWithoutPlan() throws -> Int {
+  /// Opens a card on m2 with a changed copy of m1's request.
+  fileprivate func openedCopy(_ change: (inout LocalStartProposal) -> Void) throws -> Int {
     _ = try opened()
-    var bare = try proposal()
-    bare.mac = nil
-    let data = try JSON(encoding: bare)
+    var copy = try proposal()
+    change(&copy)
+    let data = try JSON(encoding: copy)
     return service.queue.sync { Int(service.record("m2", "local_start_proposed", data).id) }
   }
 
@@ -116,8 +116,7 @@ extension LocalStartBench {
     nonisolated(unsafe) let service = service
     _ = try? onLargeStack {
       try service.startOnce(
-        args, origin: .mac, promptBy: Service.PromptAuthor(by: .claude, from: "m1"), mustBeNew: true,
-        approved: true)
+        args, origin: .mac, promptBy: Service.PromptAuthor(by: .claude, from: "m1"), approved: true)
     }
   }
 
@@ -284,7 +283,7 @@ extension LocalStartBench {
   @Test(.timeLimit(.minutes(1)))
   func aCardWithoutAPlanCanOnlyBeDenied() throws {
     try withAnswerBench { b in
-      let card = try b.openedWithoutPlan()
+      let card = try b.openedCopy { $0.mac = nil }
 
       #expect(try !b.answer(card, session: "m2").ok)
 
@@ -351,8 +350,7 @@ extension LocalStartBench {
       try #require(try b.launches(made.id).isEmpty)
 
       let other = "\(b.root)/other-account"
-      try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
-      try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(other)/.claude.json"))
+      try makeClaudeAccount(other)
       b.git.showNoPane()
       service.queue.sync {
         service.chosenAccount = ClaudeAccount(folder: other)
@@ -584,19 +582,10 @@ extension LocalStartBench {
 
   // MARK: Expiry
 
-  /// Puts a copy of m1's request on m2, whose time ran out. No tick closed it yet.
-  private func openOverdue(_ b: LocalStartBench) throws -> Int {
-    _ = try b.opened()
-    var overdue = try b.proposal()
-    overdue.expires = nowMs() - 1
-    let data = try JSON(encoding: overdue)
-    return b.service.queue.sync { Int(b.service.record("m2", "local_start_proposed", data).id) }
-  }
-
   @Test(.timeLimit(.minutes(1)), arguments: Way.allCases)
   fileprivate func anAllowAfterTheExpiryStartsNothing(way: Way) throws {
     try withAnswerBench { b in
-      let card = try openOverdue(b)
+      let card = try b.openedCopy { $0.expires = nowMs() - 1 }
       let before = try b.untouched()
 
       let answer = try b.answer(card, by: way, session: "m2")
@@ -613,7 +602,7 @@ extension LocalStartBench {
   @Test(.timeLimit(.minutes(1)))
   func aDenyAfterTheExpiryClosesTheCard() throws {
     try withAnswerBench { b in
-      let card = try openOverdue(b)
+      let card = try b.openedCopy { $0.expires = nowMs() - 1 }
 
       #expect(try b.answer(card, "deny", session: "m2").ok)
 
@@ -645,7 +634,7 @@ extension LocalStartBench {
   @Test(.timeLimit(.minutes(1)))
   func aStoreThatRefusesTheExpiryStartsNothing() throws {
     try withAnswerBench { b in
-      let card = try openOverdue(b)
+      let card = try b.openedCopy { $0.expires = nowMs() - 1 }
       let before = try b.untouched()
       try refuseEvents("local_start_decided", b.home)
 
@@ -747,8 +736,7 @@ extension LocalStartBench {
       switch self {
       case .activeAccount:
         let other = "\(b.root)/other-account"
-        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(other)/.claude.json"))
+        try makeClaudeAccount(other)
         b.service.queue.sync { b.service.chosenAccount = ClaudeAccount(folder: other) }
         try #require(b.service.queue.sync { b.service.activeAccount.folder } != b.account)
       case .autoModeTurnedOff: b.service.queue.sync { b.service.defaultAutoMode = false }
@@ -1002,18 +990,23 @@ extension FileManager {
     }
   }
 
+  /// Sends the requests at the same time, and returns their answers in the same order.
+  private func answersAtOnce(_ requests: [Request], _ b: LocalStartBench) throws -> [Response] {
+    let service = b.service
+    let workers = requests.map { request in
+      Worker { service.handleOnLargeStack(request, caller: testProcessAsApp) }
+    }
+    return try workers.map { try $0.get(within: 40) }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func manyAllowsAtOnceMakeOneSession() throws {
     try withAnswerBench { b in
       let card = try b.opened()
       let shown = try b.proposal()
       let requests = try (0..<8).map { try b.request(card, "allow", by: $0.isMultiple(of: 2) ? .answer : .choose) }
-      let service = b.service
 
-      let workers = requests.map { request in
-        Worker { service.handleOnLargeStack(request, caller: testProcessAsApp) }
-      }
-      let answers = try workers.map { try $0.get(within: 40) }
+      let answers = try answersAtOnce(requests, b)
 
       #expect(answers.count { $0.ok } == 1, "\(answers.map { $0.error ?? "ok" })")
       #expect(try b.events("local_start_claimed").count == 1)
@@ -1027,12 +1020,8 @@ extension FileManager {
     try withAnswerBench { b in
       let cards = try [("m1", b.opened()), ("m2", b.opened(from: "m2"))]
       let requests = try cards.map { try b.request($1, "allow", by: .answer, session: $0) }
-      let service = b.service
 
-      let workers = requests.map { request in
-        Worker { service.handleOnLargeStack(request, caller: testProcessAsApp) }
-      }
-      let answers = try workers.map { try $0.get(within: 40) }
+      let answers = try answersAtOnce(requests, b)
 
       #expect(answers.count { $0.ok } == 1, "\(answers.map { $0.error ?? "ok" })")
       for ((_, card), answer) in zip(cards, answers) {
@@ -1049,12 +1038,8 @@ extension FileManager {
     try withAnswerBench { b in
       let card = try b.opened()
       let requests = try ["allow", "deny"].map { try b.request(card, $0, by: .answer) }
-      let service = b.service
 
-      let workers = requests.map { request in
-        Worker { service.handleOnLargeStack(request, caller: testProcessAsApp) }
-      }
-      let answers = try workers.map { try $0.get(within: 40) }
+      let answers = try answersAtOnce(requests, b)
 
       #expect(answers.count { $0.ok } == 1, "\(answers.map { $0.error ?? "ok" })")
       let allowed = answers[0].ok
@@ -1256,7 +1241,7 @@ extension FileManager {
   @Test(.timeLimit(.minutes(1)))
   func aClaimWithoutAPlanFails() throws {
     try withAnswerBench { b in
-      let card = try b.openedWithoutPlan()
+      let card = try b.openedCopy { $0.mac = nil }
       b.claim(card, on: "m2")
 
       let b = try b.relaunched()

@@ -8,8 +8,7 @@ import Testing
 
 /// This Mac's files with a hook on git and a tmux that runs nothing. It counts each git command. Every other program of
 /// the bench is /usr/bin/true.
-final class LocalStartMachine: Machine, @unchecked Sendable {
-  private let machine = LocalMachine()
+final class LocalStartMachine: ForwardingMachine, @unchecked Sendable {
   private let lock = NSLock()
   private var count = 0
   private var hook: (words: [String], body: () throws -> Void)?
@@ -34,7 +33,7 @@ final class LocalStartMachine: Machine, @unchecked Sendable {
   var gitRuns: Int { lock.withLock { count } }
 
   /// Runs `body` before each git command that has all of `words` in its arguments, off the state queue.
-  func onGit(_ words: String..., body: (() throws -> Void)?) { lock.withLock { hook = body.map { (words, $0) } } }
+  func onGit(_ words: String..., body: @escaping () throws -> Void) { lock.withLock { hook = (words, body) } }
 
   /// The panes that sbd asked tmux to start, those that `failStarts` failed included.
   var paneStarts: [PaneStart] { lock.withLock { started } }
@@ -80,25 +79,13 @@ final class LocalStartMachine: Machine, @unchecked Sendable {
       if let hook, hook.words.allSatisfy(args.contains) { try hook.body() }
     }
     if let answer = tmux(args, input) { return answer }
-    return try machine.run(executable, args, env: env, input: input, timeout: timeout)
+    return try LocalMachine().run(executable, args, env: env, input: input, timeout: timeout)
   }
-
-  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
-    machine.read(path, from: offset, count: count)
-  }
-  func size(_ path: String) -> UInt64? { machine.size(path) }
-  func exists(_ path: String) -> Bool { machine.exists(path) }
-  func isFolder(_ path: String) -> Bool { machine.isFolder(path) }
-  func modified(_ path: String) -> Date? { machine.modified(path) }
-  func list(_ folder: String) -> [String] { machine.list(folder) }
-  func createFolder(_ path: String) throws { try machine.createFolder(path) }
-  func signal(_ pid: Int, _ signal: Int32) { machine.signal(pid, signal) }
 }
 
 func localStartCaller(_ id: String, _ host: String?) -> Session {
-  var s = Session(id: id, name: "name of \(id)", cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
+  var s = remoteSession(id, host: host)
+  s.name = "name of \(id)"
   return s
 }
 
@@ -251,8 +238,7 @@ func withLocalStartBench(_ extra: [String: JSON] = [:], _ body: (LocalStartBench
   let root = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: root) }
   try makeLocalStartCheckout("\(root)/widgets")
-  try FileManager.default.createDirectory(atPath: "\(root)/account", withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(root)/account/.claude.json"))
+  try makeClaudeAccount("\(root)/account")
   let hosts: [String: JSON] = [
     "mini": ["kind": "ssh", "destination": .string(LinkBench.destination)],
     "other": ["kind": "ssh", "destination": "haacked@other.local"],
@@ -299,17 +285,4 @@ func fileContents(_ folder: String) throws -> [String: Data] {
     files[path] = try Data(contentsOf: URL(fileURLWithPath: "\(folder)/\(path)"))
   }
   return files
-}
-
-/// True for its first caller only.
-final class Once: @unchecked Sendable {
-  private let lock = NSLock()
-  private var used = false
-
-  func first() -> Bool {
-    lock.withLock {
-      defer { used = true }
-      return !used
-    }
-  }
 }

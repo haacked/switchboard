@@ -7,18 +7,6 @@ private func card(_ data: [String: JSON] = localStartData()) throws -> Card {
   try #require(facts([localStartProposed(data)]).cards.first)
 }
 
-/// The text that the app draws for a Markdown summary, and whether any of it is a link or an image.
-private func drawn(_ markdown: String) -> (text: String, links: Bool) {
-  let runs = MarkdownBlock.parse(markdown).flatMap { block -> [MarkdownText.Run] in
-    guard case .paragraph(let text) = block else {
-      Issue.record("the summary draws a block that is no paragraph: \(block)")
-      return []
-    }
-    return text.runs
-  }
-  return (runs.map(\.text).joined(), runs.contains { $0.link != nil || $0.image != nil })
-}
-
 /// A `localStart` card asks the user to start a session on this Mac for a session on a host. It opens with
 /// `local_start_proposed` and closes only with `local_start_decided`.
 @Suite struct LocalStartCardTests {
@@ -189,12 +177,12 @@ private func drawn(_ markdown: String) -> (text: String, links: Bool) {
   func markdownInTheCallersNameStaysText(_ name: String) throws {
     let summary = Triage.cardItem(try card(localStartData(callerName: name))).summary
 
-    let (text, links) = drawn(summary)
+    let text = try paragraph(summary)
     func words(_ text: String) -> String {
       text.replacingOccurrences(of: "\u{2060}", with: "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
-    #expect(!links, "\(summary)")
-    #expect(words(text).contains(words(name)), "\(text)")
+    #expect(!text.runs.contains { $0.link != nil || $0.image != nil }, "\(summary)")
+    #expect(words(text.plain).contains(words(name)), "\(text.plain)")
   }
 
   // MARK: Encoding
