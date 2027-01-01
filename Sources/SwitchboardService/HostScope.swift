@@ -8,7 +8,8 @@ import SwitchboardCore
 ///
 /// `authorize` runs on the state queue before the op. The op checks again in the state queue block that runs it,
 /// through `Service.requireOnHost`, that each session the request names is still on h. `create` checks a new
-/// session's parent itself. A host's request never counts as the user's, so no op here answers for the user.
+/// session's parent itself, as does `startSession` before it makes the worktree. A host's request never counts as the
+/// user's, so no op here answers for the user.
 enum HostScope {
   struct Rule {
     /// Every key that the op reads.
