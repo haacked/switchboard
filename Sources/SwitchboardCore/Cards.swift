@@ -671,6 +671,12 @@ extension SessionFacts {
     }
   }
 
+  /// Puts back a card that `closeHook` removed, in the order of the cards' events. `cardGone` stays, because it can
+  /// explain the prompt of another card that `closeHook` removed.
+  public mutating func reopen(_ card: Card) {
+    cards.insert(card, at: cards.firstIndex { $0.id > card.id } ?? cards.endIndex)
+  }
+
   /// Whether the event is a prompt that the user wrote, not a subagent's
   /// result, a message from another session, or a message that sbd sent on
   /// its own. A wait's outcome and the answer to a deferred card are sbd's
