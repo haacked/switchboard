@@ -262,6 +262,73 @@ private func hasOpener(_ text: String) -> Bool { text.unicodeScalars.contains("<
     #expect(split.outside.hasSuffix("\n\n" + expected), "\(split.outside)")
   }
 
+  // MARK: The manifest's note
+
+  /// The first message with a note, which every preset gets.
+  private func noted(
+    _ detail: WorkItemDetail, note: String, _ template: String = "Fix it", extra: [String: String] = [:]
+  ) -> String {
+    WorkItems.prompt(detail, preset: IssuePreset(name: "p", prompt: template), note: note, extra: extra)
+  }
+
+  @Test(arguments: templates)
+  func theNoteFollowsTheOpeningAndComesBeforeEveryPreset(_ template: String) throws {
+    let plain = try SplitPrompt(itemPrompt(itemDetail(), template))
+
+    let split = try SplitPrompt(noted(itemDetail(), note: "Never close it.", template))
+
+    let opening = try #require(plain.outside.components(separatedBy: "\n\n").first)
+    #expect(split.note == plain.note)
+    #expect(
+      split.outside
+        == plain.outside.replacingOccurrences(of: opening + "\n\n", with: opening + "\n\nNever close it.\n\n"))
+  }
+
+  @Test func theNoteFencesTheIdAndTheURLAndFillsInTheSettings() throws {
+    let split = try SplitPrompt(
+      noted(
+        itemDetail(), note: "Ask {setting.team} about {item.id} at {item.url} in {item.repo}.",
+        extra: ["setting.team": "infra"]))
+
+    #expect(
+      split.outside.contains("\n\nAsk infra about [item-id] at [item-url] in acme/ledger.\n\n"), "\(split.outside)")
+  }
+
+  @Test(arguments: Part.allCases, hostileTexts)
+  func hostileTextInTheNoteStaysInsideItsFence(_ part: Part, _ text: String) throws {
+    let note = "{item.id}|{item.url}|{item.repo}|end"
+    let plain = try SplitPrompt(noted(itemDetail(), note: note))
+
+    let hostile = try SplitPrompt(noted(part.detail(text), note: note))
+
+    #expect(hostile.outside == plain.outside)
+    #expect(hostile.fences.map(\.tag) == plain.fences.map(\.tag))
+    for fence in hostile.fences { #expect(!hasOpener(fence.text), "\(fence)") }
+  }
+
+  /// One pass fills in the note, so an id can't get the value of a setting.
+  @Test func aPlaceholderInTheIdStaysAsWrittenInTheNote() throws {
+    let split = try SplitPrompt(
+      noted(itemDetail(id: "{setting.team}"), note: "About {item.id}.", extra: ["setting.team": "infra"]))
+
+    #expect(split.fences.filter { $0.tag == "item-id" }.map(\.text) == ["{setting.team}", "{setting.team}"])
+  }
+
+  @Test func aNoteAboutAnItemWithoutAURLOrARepoHasNoPlaceholderLeft() throws {
+    let prompt = noted(itemDetail(url: nil, repo: nil), note: "Read {item.url} in {item.repo} now.")
+
+    #expect(prompt.contains("Read "), "\(prompt)")
+    #expect(!prompt.contains("{item."), "\(prompt)")
+  }
+
+  /// The session has no other place to read such an item, and the note can't name its title or its body.
+  @Test func anItemWithoutAURLKeepsItsTitleAndBodyBesideANote() throws {
+    let split = try SplitPrompt(noted(itemDetail(url: nil), note: "Never close it."))
+
+    #expect(split.text("item-title") == "Rotate the key")
+    #expect(split.text("item-body") == "The key leaked.")
+  }
+
   // MARK: The body's length
 
   /// The cut comes before the fence, so the closing tag and the preset's text after the body stay.

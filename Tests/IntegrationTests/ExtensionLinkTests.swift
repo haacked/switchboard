@@ -1169,6 +1169,23 @@ import os
     #expect(b.calls("take_ticket").count == 1, "an item without a claim starts too")
   }
 
+  /// Ana's item is TAKEN, so it never meets `start.when`.
+  @Test func aStartNeedsTheStateAndATakeoverDoesNot() throws {
+    let held = ExtensionBench.row(
+      "T-1", "Rotate the key", ["phase": "TAKEN", "owner": "Ana", "takenAt": .string(Self.since)])
+    let b = try ExtensionBench(rows: [held, ExtensionBench.row("T-2", "Audit the logs", ["phase": "SNOOZED"])])
+    try b.add(b.withLink.merging(["start": ["when": ["path": "$.phase", "equals": "OPEN"]]]) { $1 })
+
+    #expect(try b.start().heldBy?.name == "Ana")
+    let refused = b.startFailure("T-2")
+    #expect(refused.contains("SNOOZED"), "\(refused)")
+    try expectNoStartCall(b)
+
+    _ = try b.started("T-1", ["takeover": Self.ana])
+
+    #expect(b.writes == ["take_over_ticket"])
+  }
+
   /// Only the second call names the claim, so a check at each call would come after the first one.
   @Test func aTakeoverThatNeedsAClaimSendsNothingToAHolderWithoutOne() throws {
     let b = try benchWithAClaim(takeover: [

@@ -579,7 +579,7 @@ private struct WorkItemFields: View {
 }
 
 /// The source's actions as buttons, or in one menu when the buttons don't fit. An action with a `confirm` text asks
-/// first.
+/// first. An action that answered a URL shows Open in its place, and the problem that the tracker named with it.
 private struct WorkItemActions: View {
   @EnvironmentObject var model: BoardModel
   @State private var confirming: SourceDescriptor.Action?
@@ -588,20 +588,24 @@ private struct WorkItemActions: View {
 
   var body: some View {
     let state = model.itemState(item)
+    let shown = source.actions.filter { state.actionResults[$0.id] != nil || model.offersItemAction($0, on: item) }
+    let problems = Self.problems(source.actions, state.actionResults)
     VStack(alignment: .leading, spacing: Spacing.xSmall) {
       HStack(spacing: Spacing.small) {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: Spacing.small) { buttons }
-          Menu("Actions") { buttons }.fixedSize()
+        if !shown.isEmpty {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) { buttons(shown, state) }
+            Menu("Actions") { buttons(shown, state) }.fixedSize()
+          }
         }
-        .disabled(state.runningAction != nil)
         if state.runningAction != nil { ProgressView().controlSize(.small) }
       }
-      if let error = state.actionError {
-        Text(verbatim: error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+      ForEach([problems, state.actionError].compactMap { $0 }, id: \.self) {
+        Text(verbatim: $0).foregroundStyle(.red).font(.caption).textSelection(.enabled)
       }
     }
     .announcesRefusal(state.actionError)
+    .announcesRefusal(problems)
     .confirmationDialog(
       confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
       titleVisibility: .visible, presenting: confirming
@@ -612,10 +616,25 @@ private struct WorkItemActions: View {
     }
   }
 
-  private var buttons: some View {
-    ForEach(source.actions, id: \.id) { action in
-      Button(action.title) {
-        if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
+  /// The problems that the tracker named with the results, a line for each action, or nil without one.
+  private static func problems(
+    _ actions: [SourceDescriptor.Action], _ results: [String: WorkItemActionResult]
+  ) -> String? {
+    let lines = actions.compactMap { action in results[action.id]?.problem.map { "\(action.title): \($0)" } }
+    return lines.isEmpty ? nil : lines.joined(separator: "\n")
+  }
+
+  private func buttons(_ actions: [SourceDescriptor.Action], _ state: WorkItemState) -> some View {
+    ForEach(actions, id: \.id) { action in
+      if let url = state.actionResults[action.id].flatMap({ URL(httpsOnly: $0.url) }) {
+        Button("Open") { NSWorkspace.shared.open(url) }
+          .help("Open what \(action.title) started")
+          .accessibilityLabel("Open what \(action.title) started")
+      } else {
+        Button(action.title) {
+          if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
+        }
+        .disabled(state.runningAction != nil || (action.needsDetail == true && state.starting))
       }
     }
   }
@@ -644,7 +663,7 @@ private struct WorkItemStart: View {
           } more: { _ in
             StartDevboxItems(devboxes: devboxes) { model.startItem(item, on: $0) }
           }
-          .disabled(state.starting)
+          .disabled(model.isItemBusy(item))
           .clickAnchor("item-start")
           ProjectPicker(
             selection: Binding(get: { model.itemGroup(item) }, set: { model.pickItemGroup($0, for: item) })

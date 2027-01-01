@@ -900,7 +900,7 @@ private func expectRefused(
 
 /// A place in the manifest that holds a template.
 enum TemplatePlace: String, CaseIterable, Sendable {
-  case listArgs, viewArgs, detailArgs, actionArgs, branch, prompt
+  case listArgs, viewArgs, detailArgs, actionArgs, branch, prompt, note
   case linkStart, linkTakeover, linkPullRequest, linkEndWithPullRequest, linkEndMerged, linkEndWithoutPullRequest
 
   static let afterTheStart: [TemplatePlace] = [
@@ -915,6 +915,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     case .actionArgs: ["actions", 0, "args", "extra"]
     case .branch: ["start", "branch"]
     case .prompt: ["start", "prompt"]
+    case .note: ["start", "note"]
     case .linkStart: ["link", "start", 0, "args", "extra"]
     case .linkTakeover: ["link", "takeover", 0, "args", "extra"]
     case .linkPullRequest: ["link", "pullRequest", 0, "args", "extra"]
@@ -926,7 +927,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   private var base: JSON {
     switch self {
-    case .listArgs, .viewArgs, .detailArgs, .actionArgs, .branch, .prompt: fullManifest
+    case .listArgs, .viewArgs, .detailArgs, .actionArgs, .branch, .prompt, .note: fullManifest
     case .linkStart, .linkTakeover, .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged,
       .linkEndWithoutPullRequest:
       linkedManifest
@@ -946,6 +947,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     case .detailArgs, .actionArgs: item.union(["setting.team"])
     case .branch: item
     case .prompt: item.union(["setting.team", "title", "url", "body"])
+    case .note: ["item.id", "item.url", "item.repo", "setting.team"]
     case .linkStart, .linkTakeover: linkStart
     case .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged:
       linkStart.union(["session.id", "pr.url", "link.token"])
@@ -956,7 +958,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
 @Suite struct ExtensionManifestPlaceholderTests {
   static let known = TemplatePlace.allCases.reduce(into: Set()) { $0.formUnion($1.allowed) }.sorted()
-  static let argumentPlaces = TemplatePlace.allCases.filter { ![.branch, .prompt].contains($0) }
+  static let argumentPlaces = TemplatePlace.allCases.filter { ![.branch, .prompt, .note].contains($0) }
 
   @Test(arguments: TemplatePlace.allCases, known)
   func aPlaceholderIsAcceptedOnlyWhereItsValueExists(_ place: TemplatePlace, _ name: String) throws {
@@ -1331,72 +1333,97 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(hash == stored.value.hash)
   }
 
-  static let permissionChanges: [ManifestChange] = [
-    .init("the server", ["server", "url"], "https://other.example.com/mcp"),
-    .init("the path on the server", ["server", "url"], "https://tickets.example.com/admin"),
-    .init("the port", ["server", "url"], "https://tickets.example.com:8443/mcp"),
-    .init("the key's header", ["server", "apiKey", "header"], "Authorization"),
-    .init("the list tool", ["list", "tool"], "find_tickets"),
-    .init("a list argument", ["list", "args", "sort"], "size"),
-    .init("a new list argument", ["list", "args", "extra"], true),
-    .init("no list arguments", ["list", "args"], nil),
-    .init("the paging offset's argument", ["list", "paging", "offset"], "start"),
-    .init("a view's argument", ["list", "views", 0, "args", "state"], "closed"),
-    .init("a value deep in a view's arguments", ["list", "views", 1, "args", "regions", 0], "north"),
-    .init(
-      "a view with other arguments", ["list", "views", 2], ["id": "all", "title": "All", "args": ["state": "any"]]),
-    .init("the detail tool", ["detail", "tool"], "read_ticket"),
-    .init("a detail argument", ["detail", "args", "key"], "{item.slug}"),
-    .init("an action's tool", ["actions", 0, "tool"], "delete_ticket"),
-    .init("an action's argument", ["actions", 1, "args", "by"], 2),
-    .init("an argument's type", ["actions", 1, "args", "by"], "1"),
-    .init("an action that no longer asks first", ["actions", 0, "confirm"], nil),
-    .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
-    .init("one action less", ["actions", 1], nil),
-    .init("the start prompt", ["start", "prompt"], "Close {title}."),
-    .init("none to a browser sign-in", ["server", "auth"], "oauth", in: smallManifest),
-    .init("a new client id", ["server", "oauth"], ["clientId": "acme-app"], in: bareOAuthManifest),
-    .init("another client id", ["server", "oauth", "clientId"], "acme-app", in: oauthManifest),
-    .init("no client id and no port", ["server", "oauth"], nil, in: oauthManifest),
-    .init(
-      "a new port", ["server", "oauth", "callbackPort"], 8765,
-      in: oauthManifest.replacing(["server", "oauth", "callbackPort"], with: nil)),
-    .init("another port", ["server", "oauth", "callbackPort"], 8766, in: oauthManifest),
-    .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
-    .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
-    .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
-    .init("a new client name", ["server", "clientName"], "Acme Desk"),
-    .init("another client name", ["server", "clientName"], "Acme Phone", in: transportManifest),
-    .init("no client name", ["server", "clientName"], nil, in: transportManifest),
-    .init("new headers", ["server", "headers"], ["X-Mode": "cli"]),
-    .init("a header's value", ["server", "headers", "X-Project"], "{setting.region}", in: transportManifest),
-    .init("one more header", ["server", "headers", "X-Extra"], "1", in: transportManifest),
-    .init("one header less", ["server", "headers", "X-Mode"], nil, in: transportManifest),
-    .init("no headers", ["server", "headers"], nil, in: transportManifest),
-    .init("new headers of reads", ["server", "readHeaders"], ["X-Read-Only": "true"]),
-    .init("the value of a read's header", ["server", "readHeaders", "X-Read-Only"], "false", in: transportManifest),
-    .init("one more header of reads", ["server", "readHeaders", "X-Extra"], "1", in: transportManifest),
-    .init("no headers of reads", ["server", "readHeaders"], nil, in: transportManifest),
-    .init(
-      "a new command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"]),
-    .init("the command's tool", ["server", "command", "tool"], "shell", in: transportManifest),
-    .init("the command's argument", ["server", "command", "argument"], "line", in: transportManifest),
-    .init("the command's prefix", ["server", "command", "prefix"], "call --force", in: transportManifest),
-    .init("no command", ["server", "command"], nil, in: transportManifest),
-    .init("a link", ["link"], linkJSON),
-    .init("no link", ["link"], nil, in: linkedManifest),
-    .init(
-      "a new start token", ["link", "startToken"], "$.claim.id",
-      in: linkedManifest.replacing(["link", "startToken"], with: nil)),
-    .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
-    .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
-    .init("hidden from hosts", ["hostsMayRead"], false),
-    .init("shown to hosts again", ["hostsMayRead"], nil, in: hiddenFromHosts),
-    .init("a new default", ["settings", 0, "default"], "infra"),
-    .init("another default", ["settings", 0, "default"], "ops", in: withDefault),
-    .init("no default", ["settings", 0, "default"], nil, in: withDefault),
-    .init("a default that nothing uses", ["settings", 1, "default"], "north", in: unusedRegion),
-  ]
+  static let permissionChanges: [ManifestChange] =
+    [
+      .init("the server", ["server", "url"], "https://other.example.com/mcp"),
+      .init("the path on the server", ["server", "url"], "https://tickets.example.com/admin"),
+      .init("the port", ["server", "url"], "https://tickets.example.com:8443/mcp"),
+      .init("the key's header", ["server", "apiKey", "header"], "Authorization"),
+      .init("the list tool", ["list", "tool"], "find_tickets"),
+      .init("a list argument", ["list", "args", "sort"], "size"),
+      .init("a new list argument", ["list", "args", "extra"], true),
+      .init("no list arguments", ["list", "args"], nil),
+      .init("the paging offset's argument", ["list", "paging", "offset"], "start"),
+      .init("a view's argument", ["list", "views", 0, "args", "state"], "closed"),
+      .init("a value deep in a view's arguments", ["list", "views", 1, "args", "regions", 0], "north"),
+      .init(
+        "a view with other arguments", ["list", "views", 2], ["id": "all", "title": "All", "args": ["state": "any"]]),
+      .init("the detail tool", ["detail", "tool"], "read_ticket"),
+      .init("a detail argument", ["detail", "args", "key"], "{item.slug}"),
+      .init("an action's tool", ["actions", 0, "tool"], "delete_ticket"),
+      .init("an action's argument", ["actions", 1, "args", "by"], 2),
+      .init("an argument's type", ["actions", 1, "args", "by"], "1"),
+      .init("an action that no longer asks first", ["actions", 0, "confirm"], nil),
+      .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
+      .init("one action less", ["actions", 1], nil),
+      .init("the start prompt", ["start", "prompt"], "Close {title}."),
+      .init("none to a browser sign-in", ["server", "auth"], "oauth", in: smallManifest),
+      .init("a new client id", ["server", "oauth"], ["clientId": "acme-app"], in: bareOAuthManifest),
+      .init("another client id", ["server", "oauth", "clientId"], "acme-app", in: oauthManifest),
+      .init("no client id and no port", ["server", "oauth"], nil, in: oauthManifest),
+      .init(
+        "a new port", ["server", "oauth", "callbackPort"], 8765,
+        in: oauthManifest.replacing(["server", "oauth", "callbackPort"], with: nil)),
+      .init("another port", ["server", "oauth", "callbackPort"], 8766, in: oauthManifest),
+      .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
+      .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
+      .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
+      .init("a new client name", ["server", "clientName"], "Acme Desk"),
+      .init("another client name", ["server", "clientName"], "Acme Phone", in: transportManifest),
+      .init("no client name", ["server", "clientName"], nil, in: transportManifest),
+      .init("new headers", ["server", "headers"], ["X-Mode": "cli"]),
+      .init("a header's value", ["server", "headers", "X-Project"], "{setting.region}", in: transportManifest),
+      .init("one more header", ["server", "headers", "X-Extra"], "1", in: transportManifest),
+      .init("one header less", ["server", "headers", "X-Mode"], nil, in: transportManifest),
+      .init("no headers", ["server", "headers"], nil, in: transportManifest),
+      .init("new headers of reads", ["server", "readHeaders"], ["X-Read-Only": "true"]),
+      .init("the value of a read's header", ["server", "readHeaders", "X-Read-Only"], "false", in: transportManifest),
+      .init("one more header of reads", ["server", "readHeaders", "X-Extra"], "1", in: transportManifest),
+      .init("no headers of reads", ["server", "readHeaders"], nil, in: transportManifest),
+      .init(
+        "a new command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"]),
+      .init("the command's tool", ["server", "command", "tool"], "shell", in: transportManifest),
+      .init("the command's argument", ["server", "command", "argument"], "line", in: transportManifest),
+      .init("the command's prefix", ["server", "command", "prefix"], "call --force", in: transportManifest),
+      .init("no command", ["server", "command"], nil, in: transportManifest),
+      .init("a link", ["link"], linkJSON),
+      .init("no link", ["link"], nil, in: linkedManifest),
+      .init(
+        "a new start token", ["link", "startToken"], "$.claim.id",
+        in: linkedManifest.replacing(["link", "startToken"], with: nil)),
+      .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
+      .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
+      .init("hidden from hosts", ["hostsMayRead"], false),
+      .init("shown to hosts again", ["hostsMayRead"], nil, in: hiddenFromHosts),
+      .init("a new default", ["settings", 0, "default"], "infra"),
+      .init("another default", ["settings", 0, "default"], "ops", in: withDefault),
+      .init("no default", ["settings", 0, "default"], nil, in: withDefault),
+      .init("a default that nothing uses", ["settings", 1, "default"], "north", in: unusedRegion),
+    ] + conditionChanges
+
+  /// The keys that say when a start or an action may run, what an action answers, and what every session reads first.
+  static let conditionChanges: [ManifestChange] = {
+    let all = ConditionSamples.full
+    let when: JSON = ["path": "$.state", "equals": "open"]
+    return [
+      .init("a new condition of a start", ["start", "when"], when),
+      .init("the path of a start's condition", ["start", "when", "path"], "$.phase", in: all),
+      .init("the state that a start needs", ["start", "when", "equals"], "doing", in: all),
+      .init("a start without a condition", ["start", "when"], nil, in: all),
+      .init("a new note", ["start", "note"], "Read {item.url} first."),
+      .init("another note", ["start", "note"], "Never open {item.url}.", in: all),
+      .init("no note", ["start", "note"], nil, in: all),
+      .init("a new condition of an action", ["actions", 0, "when"], when),
+      .init("the path of an action's condition", ["actions", 0, "when", "path"], "$.phase", in: all),
+      .init("the state that an action needs", ["actions", 0, "when", "equals"], "doing", in: all),
+      .init("an action without a condition", ["actions", 0, "when"], nil, in: all),
+      .init("a new result", ["actions", 0, "result"], ["url": "$.task_url"]),
+      .init("the path of a result's URL", ["actions", 0, "result", "url"], "$.link", in: all),
+      .init("the path of a result's problem", ["actions", 0, "result", "problem"], "$.why", in: all),
+      .init("a result without a problem", ["actions", 0, "result", "problem"], nil, in: all),
+      .init("an action without a result", ["actions", 0, "result"], nil, in: all),
+    ]
+  }()
 
   private static let unusedRegion = fullManifest.replacing(["list", "views", 1], with: nil)
   private static let hiddenFromHosts = fullManifest.replacing(["hostsMayRead"], with: false)
@@ -1524,6 +1551,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     Named("without a link", fullManifest), Named("with a link", linkedManifest),
     Named("with headers, a client name, and a command", transportManifest),
     Named("with a default", withDefault), Named("hidden from hosts", hiddenFromHosts),
+    Named("with conditions, a result, and a note", ConditionSamples.full),
   ])
   func permissionsKeepTheirHashThroughJSON(_ manifest: Named<JSON>) throws {
     let permissions = try decode(manifest.value).permissions

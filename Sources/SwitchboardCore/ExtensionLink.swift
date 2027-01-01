@@ -89,7 +89,7 @@ extension ExtensionManifest {
     var values = ["list.rows": list.rows.text, "item.id": item.id.text]
     if item.idIgnoresCase { values["item.idIgnoresCase"] = "true" }
     if item.plainTitle { values["item.plainTitle"] = "true" }
-    if used.contains("session.branch"), let branch {
+    if used.contains("session.branch"), let branch = start.branch {
       values["start.branch"] = branch
       used.formUnion(ManifestTemplate.placeholders(in: branch))
     }

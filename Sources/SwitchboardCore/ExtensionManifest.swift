@@ -143,18 +143,20 @@ public struct ExtensionManifest: Equatable, Sendable {
     let section: Section?
   }
 
+  /// The text that a place in the detail tool's answer has to hold.
+  struct Condition: Equatable, Sendable {
+    let path: JSONPath
+    let equals: String
+
+    func holds(in answer: JSON) -> Bool { path.text(in: answer) == equals }
+  }
+
   public struct Detail: Equatable, Sendable {
     struct Field: Equatable, Sendable {
       let label: String
       let value: TextValue
     }
     struct Holder: Equatable, Sendable {
-      struct Condition: Equatable, Sendable {
-        let path: JSONPath
-        let equals: String
-
-        func holds(in answer: JSON) -> Bool { path.text(in: answer) == equals }
-      }
       /// The holder's id in the answer, and the setting that holds the user's own.
       struct You: Equatable, Sendable {
         let value: TextValue
@@ -180,11 +182,33 @@ public struct ExtensionManifest: Equatable, Sendable {
   }
 
   public struct Action: Equatable, Sendable {
+    /// The places in the action's answer of what it started, and of why that doesn't work.
+    struct Result: Equatable, Sendable {
+      let url: JSONPath
+      let problem: JSONPath?
+    }
+
     public let id: String
     public let title: String
     public let confirm: String?
     public let tool: String
     public let args: JSON
+    /// What the item needs before the action runs.
+    let when: Condition?
+    let result: Result?
+
+    public var hasCondition: Bool { when != nil }
+    public var hasResult: Bool { result != nil }
+  }
+
+  /// What the manifest says about a session that starts from an item.
+  struct Start: Equatable, Sendable {
+    var branch: String?
+    var prompt: String?
+    /// What the item needs before a session starts on it. A takeover doesn't need it.
+    var when: Condition?
+    /// What every first message says, whatever preset it has.
+    var note: String?
   }
 
   public let id: String
@@ -199,8 +223,7 @@ public struct ExtensionManifest: Equatable, Sendable {
   public let list: List
   let item: Item
   public let detail: Detail?
-  let branch: String?
-  let prompt: String?
+  let start: Start
   public let actions: [Action]
   /// Whether a session that starts from an item gets the server too.
   public let sessionMcp: Bool
@@ -249,30 +272,25 @@ public struct ExtensionManifest: Equatable, Sendable {
     list = try ManifestReader.read(try r.require("list"), at: "list") { try Self.list(&$0, known) }
     item = try ManifestReader.read(try r.require("item"), at: "item") { try Self.item(&$0, known) }
     detail = try r.object("detail") { try Self.detail(&$0, known, settings) }
-    let start = try r.object("start") { r in
-      (
-        branch: try r.optionalText("branch").map {
-          try ManifestTemplate.check($0, known: Known.item, at: "start.branch")
-          return $0
-        },
-        prompt: try r.take("prompt").map { value in
-          guard let text = value.string, !text.isEmpty else { throw APIError("start.prompt isn't text") }
-          try ManifestTemplate.check(
-            text, known: known.forItem.union(["title", "url", "body"]), at: "start.prompt")
-          return text
-        }
-      )
-    }
-    branch = start?.branch
-    prompt = start?.prompt
+    start = try r.object("start") { try Self.start(&$0, known) } ?? Start()
     actions = try r.list("actions", max: 20).map { entry in
       try ManifestReader.read(entry.value, at: entry.place) { r in
         Action(
           id: try Self.id(&r), title: try r.text("title", max: 60), confirm: try r.optionalText("confirm", max: 500),
-          tool: try r.text("tool"), args: try Self.args(&r, known.forItem))
+          tool: try r.text("tool"), args: try Self.args(&r, known.forItem), when: try r.object("when", Self.condition),
+          result: try r.object("result") {
+            Action.Result(url: try $0.path("url"), problem: try $0.optionalPath("problem"))
+          })
       }
     }
     try Self.requireDistinct(actions.map(\.id), at: "actions", "id")
+    if detail == nil {
+      let conditions =
+        [("start.when", start.when)] + actions.enumerated().map { ("actions[\($0.offset)].when", $0.element.when) }
+      if let place = conditions.first(where: { $0.1 != nil })?.0 {
+        throw APIError("\(place) needs detail, because sbd reads the item's state with that tool")
+      }
+    }
     let holder = detail?.holder
     link = try r.object("link") {
       try Link(&$0, item: known.forItem, hasHolder: holder != nil, hasClaim: holder?.claim != nil)
@@ -605,7 +623,29 @@ public struct ExtensionManifest: Equatable, Sendable {
       ours: ours ?? [])
   }
 
-  private static func condition(_ r: inout ManifestReader) throws -> Detail.Holder.Condition {
+  private static func start(_ r: inout ManifestReader, _ known: Known) throws -> Start {
+    let note = try template(&r, "note", known: known.required.union(["item.id", "item.url", "item.repo"]))
+    if note?.allSatisfy(\.isWhitespace) == true { throw APIError("start.note holds only spaces") }
+    return Start(
+      branch: try r.optionalText("branch").map {
+        try ManifestTemplate.check($0, known: Known.item, at: "start.branch")
+        return $0
+      },
+      prompt: try template(&r, "prompt", known: known.forItem.union(["title", "url", "body"])),
+      when: try r.object("when", condition), note: note)
+  }
+
+  /// The key's text for a first message, which can have many lines.
+  private static func template(_ r: inout ManifestReader, _ key: String, known: Set<String>) throws -> String? {
+    guard let value = r.take(key) else { return nil }
+    guard let text = value.string, !text.isEmpty else {
+      throw APIError("\(r.name(key)) isn't text")
+    }
+    try ManifestTemplate.check(text, known: known, at: r.name(key))
+    return text
+  }
+
+  private static func condition(_ r: inout ManifestReader) throws -> Condition {
     .init(path: try r.path("path"), equals: try r.text("equals"))
   }
 }
@@ -718,7 +758,32 @@ extension ExtensionManifest {
       } ?? []
     detail.body = self.detail?.body.flatMap(read)
     detail.holder = holder(in: answer, values)
+    detail.startRefusal = start.when.flatMap { refusal($0, in: answer) }
+    let refused = actions.reduce(into: [String: String]()) { refused, action in
+      refused[action.id] = action.when.flatMap { refusal($0, in: answer) }
+    }
+    detail.actionRefusals = refused.isEmpty ? nil : refused
     return detail
+  }
+
+  /// Names the state that the answer has instead of the one that the condition needs, or nil when the condition holds.
+  private func refusal(_ condition: Condition, in answer: JSON) -> String? {
+    guard !condition.holds(in: answer) else { return nil }
+    let state = condition.path.text(in: answer).flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    return "\(name) says the item is \(state ?? "in no known state")"
+  }
+
+  /// What the action's answer says that it started, or nil for an action whose manifest names no result. It throws when
+  /// the answer has no plain https URL there, because the tool answered and can have run.
+  public func actionResult(of action: String, in answer: JSON) throws -> WorkItemActionResult? {
+    guard let action = actions.first(where: { $0.id == action }), let result = action.result else { return nil }
+    let problem = result.problem?.text(in: answer).map(WorkItems.cleanedError).flatMap { $0.isEmpty ? nil : $0 }
+    guard let url = result.url.text(in: answer), WorkItems.plainHTTPS(url) else {
+      throw APIError(
+        "\(name)'s answer has no https URL where result.url says, so \(action.title) may have run. Check the item in \(name)"
+          + (problem.map { ". \(name) says: \($0)" } ?? ""))
+    }
+    return WorkItemActionResult(url: url, problem: problem)
   }
 
   /// The detail that the item's row alone gives.
@@ -846,7 +911,7 @@ extension ExtensionManifest {
     let values = Self.values(id: item.id, item: named(item), settings: [:]).merging(["item.url": "", "item.repo": ""]) {
       a, _ in a
     }
-    guard let branch, let text = try? ManifestTemplate.expand(branch, values) else { return nil }
+    guard let branch = start.branch, let text = try? ManifestTemplate.expand(branch, values) else { return nil }
     let slug = Followup.slug(text, max: 80)
     guard let first = slug.first else { return nil }
     return prefix + (first.isNumber ? "\(id)-\(slug)" : slug)
@@ -859,8 +924,13 @@ extension ExtensionManifest {
     return self.item.plainTitle && WorkItems.titleSlug(named).isEmpty ? branch : WorkItems.sessionName(for: named)
   }
 
+  public var startHasCondition: Bool { start.when != nil }
+
+  /// What every first message says, or nil when the manifest has no note.
+  public var note: String? { start.note }
+
   /// The manifest's own prompt as a preset, or nil when it has none.
-  public var preset: IssuePreset? { prompt.map { IssuePreset(name: id, prompt: $0) } }
+  public var preset: IssuePreset? { start.prompt.map { IssuePreset(name: id, prompt: $0) } }
 
   // MARK: Permissions
 
@@ -883,13 +953,17 @@ extension ExtensionManifest {
     return ExtensionPermissions(
       server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,
       writes: actions.map {
-        .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
+        .init(
+          use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args,
+          when: $0.when.map(ExtensionPermissions.Condition.init),
+          result: $0.result.map { .init(url: $0.url.text, problem: $0.problem?.text) })
       } + links,
-      prompt: prompt, startToken: link?.startToken?.text, linkSources: linkSources, signIn: server.oauth,
+      prompt: start.prompt, startToken: link?.startToken?.text, linkSources: linkSources, signIn: server.oauth,
       sessionServer: sessionMcp ? true : nil, clientName: requests.clientName,
       headers: requests.headers.isEmpty ? nil : requests.headers,
       readHeaders: requests.readHeaders.isEmpty ? nil : requests.readHeaders, command: requests.command,
-      defaults: defaults.isEmpty ? nil : defaults, hostsMayRead: hostsMayRead ? nil : false)
+      defaults: defaults.isEmpty ? nil : defaults, hostsMayRead: hostsMayRead ? nil : false,
+      startWhen: start.when.map(ExtensionPermissions.Condition.init), startNote: start.note)
   }
 }
 
@@ -921,6 +995,27 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     /// The arguments as the manifest writes them. One tool can take a command as an argument, so its name alone
     /// doesn't say what it does.
     public var args: JSON
+    /// What the item needs before sbd makes the call. nil when the manifest doesn't say.
+    public var when: Condition?
+    /// What sbd reads in the answer of an action. nil when the manifest doesn't say.
+    public var result: Result?
+  }
+
+  /// A path in the detail tool's answer, and the text that has to be there.
+  public struct Condition: Codable, Equatable, Sendable {
+    public var path: String
+    public var equals: String
+
+    init(_ condition: ExtensionManifest.Condition) {
+      path = condition.path.text
+      equals = condition.equals
+    }
+  }
+
+  /// The paths in the answer of an action.
+  public struct Result: Codable, Equatable, Sendable {
+    public var url: String
+    public var problem: String?
   }
 
   /// Places in the manifest, such as `item.id`, each with the path, the text, or the JSON that the manifest has there.
@@ -959,6 +1054,10 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var defaults: [String: String]?
   /// false when a session on a remote host can't read the items, else nil.
   public var hostsMayRead: Bool?
+  /// What an item needs before a session starts on it. nil when the manifest doesn't say.
+  public var startWhen: Condition?
+  /// What the first message of every session says, whatever preset it has. nil without one.
+  public var startNote: String?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.

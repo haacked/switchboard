@@ -44,7 +44,8 @@ protocol WorkItemSource: ItemLinkSource {
   /// Where sbd's own start puts a session on the item. A source gives at most a template of that session's prompt.
   /// `Service+Items` expands it, because it has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
-  /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
+  /// Runs one of the descriptor's actions on the item, and returns the tracker's answer, or a `WorkItemActionResult` for
+  /// an action with `hasResult`. sbd has checked the item's state for an action with `needsDetail`.
   func perform(action: String, id: String) throws -> JSON
   /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
   /// the item, or the holder that `takeover` takes it from, lacks a value that a later step needs.
@@ -69,6 +70,8 @@ struct StartPlan: Equatable {
   /// go into the prompt without a fence, so only the user and the manifest write them, or they hold only letters,
   /// digits, and dashes.
   var promptValues: [String: String] = [:]
+  /// What the source says in every first message, whatever preset the start uses. It has the same placeholders.
+  var note: String?
 }
 
 enum LinkStep: Equatable {

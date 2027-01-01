@@ -14,6 +14,8 @@ private let readHeaders = "headers of every read"
 private let command = "command tool"
 private let defaults = "values of settings that you leave empty"
 private let hosts = "hosts"
+private let startCondition = "what an item needs before it starts"
+private let note = "note in the first message of every session"
 
 private func action(_ title: String, _ tool: String, confirmed: Bool = false) -> ExtensionPermissions.Call {
   .init(use: .action(title: title, confirmed: confirmed), tool: tool, args: ["key": "{item.id}"])
@@ -84,6 +86,8 @@ private func expectOnlyRows(
     case ("actions", _): return [writes]
     case ("start", "prompt"): return [firstMessage]
     case ("start", "branch"): return [linkValues]
+    case ("start", "when"): return [startCondition]
+    case ("start", "note"): return [note]
     case ("item", "status"): return [linkChecks]
     case ("item", _): return [linkValues]
     case ("sessionMcp", _): return ["sessions"]

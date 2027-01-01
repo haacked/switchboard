@@ -2436,6 +2436,354 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
   }
 }
 
+// MARK: - Conditions and results
+
+/// Start and the actions of a source whose items need a state for them.
+@MainActor
+@Suite struct WorkItemConditionTests {
+  nonisolated private static let run = SourceDescriptor.Action(
+    id: "run", title: "Run", needsDetail: true, hasResult: true)
+  nonisolated private static let snooze = SourceDescriptor.Action(id: "snooze", title: "Snooze")
+  nonisolated private static let refusal = "the item is snoozed"
+  nonisolated private static let task = "https://tickets.example.com/tasks/1"
+
+  nonisolated private static func detail(isRefused: Bool = false, holder: WorkItemHolder? = nil) -> WorkItemDetail {
+    WorkItemDetail(
+      item: item("A"), holder: holder, startRefusal: isRefused ? refusal : nil,
+      actionRefusals: isRefused ? ["run": refusal] : nil)
+  }
+
+  /// A model on a tab whose item A has `detail`, or none that loaded. sbd answers the next reads of the item with
+  /// `reads`, an error for nil, and repeats the last one. Without `reads`, each answer allows
+  /// everything. `gate` holds each of those reads.
+  private func model(
+    _ detail: WorkItemDetail?, reads: [WorkItemDetail?]? = nil,
+    action: Result<JSON, Refusal> = .success(["url": .string(task)]), gate: DispatchSemaphore? = nil,
+    startNeedsDetail: Bool? = true
+  ) throws -> (BoardModel, SentRequests) {
+    let model = itemsModel([item("A")])
+    var fixture = source(links: .init(takesOver: true))
+    fixture.startNeedsDetail = startNeedsDetail
+    fixture.actions = [Self.run, Self.snooze]
+    model.apply(itemSources: [fixture])
+    if let detail { model.work.items[item("A").key] = WorkItemState(detail: detail) }
+    let sent = SentRequests()
+    let refreshed = try JSON(encoding: list([item("A")]))
+    let answers = try (reads ?? [Self.detail()]).map { try $0.map { try JSON(encoding: $0) } }
+    let count = Counter()
+    model.send = { op, args in
+      sent.append(op, args)
+      switch op {
+      case "item":
+        gate?.wait()
+        guard let answer = answers[min(count.increment(), answers.count) - 1] else {
+          throw Refusal(description: "offline")
+        }
+        return answer
+      case "items-refresh": return refreshed
+      case "items-do": return try action.get()
+      default: return .null
+      }
+    }
+    return (model, sent)
+  }
+
+  private func state(_ model: BoardModel) -> WorkItemState { model.itemState(item("A")) }
+
+  private func offersRun(_ model: BoardModel) -> Bool { model.offersItemAction(Self.run, on: item("A")) }
+
+  /// Waits until sbd has answered the action and the read of the item after it.
+  private func act(
+    _ model: BoardModel, _ sent: SentRequests, _ action: SourceDescriptor.Action = WorkItemConditionTests.run
+  ) async {
+    model.runItemAction(action, on: item("A"))
+    await sent.wait(for: "item")
+    await settle {
+      state(model).runningAction == nil && state(model).reading == nil && !model.isRefreshingItems("fixture")
+    }
+  }
+
+  // MARK: Before the detail and after it
+
+  struct Row: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let detail: WorkItemDetail?
+    let isOffered: Bool
+  }
+
+  nonisolated static let rows: [Row] = [
+    .init(testDescription: "no detail yet", detail: nil, isOffered: false),
+    .init(testDescription: "a state that allows it", detail: detail(), isOffered: true),
+    .init(testDescription: "another state", detail: detail(isRefused: true), isOffered: false),
+  ]
+
+  @Test(arguments: rows)
+  func startAndRunShowOnlyForALoadedDetailThatAllowsThem(_ row: Row) async throws {
+    let (model, sent) = try model(row.detail)
+
+    #expect(model.showsItemStart(item("A")) == row.isOffered)
+    #expect(offersRun(model) == row.isOffered)
+
+    // A question can stay open while the item changes, so the request itself checks again.
+    model.runItemAction(Self.run, on: item("A"))
+    await settle { state(model).runningAction == nil }
+    #expect(sent.ops.contains("items-do") == row.isOffered)
+    let (other, _) = try self.model(row.detail)
+    other.startItem(item("A"))
+    #expect(state(other).starting == row.isOffered)
+  }
+
+  // MARK: A start beside a run
+
+  @Test func aStartAndARunOfOneItemExcludeEachOther() throws {
+    let (running, sentByRun) = try model(Self.detail())
+    running.runItemAction(Self.run, on: item("A"))
+    #expect(running.isItemBusy(item("A")))
+    running.startItem(item("A"))
+    #expect(!state(running).starting)
+    #expect(!sentByRun.ops.contains("items-start"))
+
+    let (starting, sentByStart) = try model(Self.detail())
+    starting.startItem(item("A"))
+    starting.runItemAction(Self.run, on: item("A"))
+    #expect(state(starting).runningAction == nil)
+    #expect(!sentByStart.ops.contains("items-do"))
+  }
+
+  /// sbd runs an action without a condition beside a start.
+  @Test func anActionWithoutAConditionLeavesStartUsable() throws {
+    let (model, _) = try model(Self.detail())
+
+    model.runItemAction(Self.snooze, on: item("A"))
+    #expect(state(model).runningAction == "snooze")
+    model.startItem(item("A"))
+
+    #expect(state(model).starting)
+  }
+
+  /// After a start, the app still has the detail from before it. After a release, the item is free and the session stays.
+  @Test func aSessionOnAFreeItemHidesTheRun() throws {
+    var worked = item("A")
+    worked.session = "s1"
+    let (model, sent) = try model(Self.detail())
+
+    #expect(!model.offersItemAction(Self.run, on: worked))
+    model.runItemAction(Self.run, on: worked)
+    #expect(!sent.ops.contains("items-do"))
+    #expect(model.offersItemAction(Self.snooze, on: worked))
+  }
+
+  /// Such an action, a Close for example, is for the items that someone works on.
+  @Test func aSessionLeavesAnActionThatNeedsAnotherStateThanAStart() throws {
+    var worked = item("A")
+    worked.session = "s1"
+    let (model, _) = try model(WorkItemDetail(item: item("A"), startRefusal: Self.refusal))
+
+    #expect(model.offersItemAction(Self.run, on: worked))
+  }
+
+  /// The tracker can take a while to show the run, and a session would then do the same work.
+  @Test(arguments: [true, false])
+  func aRunHidesStartUntilTheTrackerShowsIt(_ showsRun: Bool) async throws {
+    let after = WorkItemDetail(item: item("A"), actionRefusals: showsRun ? ["run": Self.refusal] : nil)
+    let (model, sent) = try model(Self.detail(), reads: [after])
+
+    await act(model, sent)
+
+    #expect(model.showsItemStart(item("A")) == showsRun)
+  }
+
+  @Test(arguments: rows)
+  func anActionWithoutAConditionAlwaysShows(_ row: Row) throws {
+    let (model, _) = try model(row.detail)
+
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+  }
+
+  @Test func withoutAConditionStartShowsBeforeTheDetail() throws {
+    let (model, _) = try model(nil, startNeedsDetail: nil)
+
+    #expect(model.showsItemStart(item("A")))
+  }
+
+  @Test func aFailedFirstReadOffersNeither() async throws {
+    let (model, _) = try model(nil, reads: [nil])
+
+    model.loadItem(item("A"))
+    await settle { state(model).detailError != nil }
+
+    #expect(!model.showsItemStart(item("A")))
+    #expect(!offersRun(model))
+  }
+
+  /// A held item never meets the condition.
+  @Test func aRefusedStateStillOffersATakeover() async throws {
+    let (model, sent) = try model(Self.detail(isRefused: true, holder: ana))
+    #expect(model.showsTakeOver(for: item("A")))
+    #expect(!model.showsItemStart(item("A")))
+
+    model.startItem(item("A"), takeover: ana)
+    await sent.wait(for: "items-start")
+
+    #expect(sent.ops.contains("items-start"))
+  }
+
+  // MARK: The result
+
+  /// A run moves the item out of its state, so the read after it refuses another run.
+  @Test(arguments: [nil, "No agent is free"] as [String?], [true, false])
+  func aRunShowsItsURLInPlaceOfTheAction(_ problem: String?, _ isRefused: Bool) async throws {
+    var reply: [String: JSON] = ["url": .string(Self.task)]
+    reply["problem"] = problem.map(JSON.string)
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: isRefused)], action: .success(.object(reply)))
+
+    await act(model, sent)
+
+    #expect(state(model).actionResults["run"] == WorkItemActionResult(url: Self.task, problem: problem))
+    #expect(!offersRun(model))
+    #expect(state(model).actionError == nil)
+    model.runItemAction(Self.run, on: item("A"))
+    #expect(sent.ops.count { $0 == "items-do" } == 1)
+  }
+
+  /// The tracker chose this answer, and the manifest names no URL in it.
+  @Test func anActionWithoutAResultShowsNoURL() async throws {
+    let (model, sent) = try model(Self.detail())
+
+    await act(model, sent, Self.snooze)
+
+    #expect(state(model).actionResults.isEmpty)
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+  }
+
+  /// The run may have made a task that the app can't open.
+  @Test(arguments: [.null, [:], ["url": 7]] as [JSON])
+  func anAnswerWithoutAURLIsAnError(_ reply: JSON) async throws {
+    let (model, sent) = try model(Self.detail(), action: .success(reply))
+
+    await act(model, sent)
+
+    #expect(state(model).actionError != nil)
+    #expect(state(model).actionResults.isEmpty)
+  }
+
+  // MARK: An item that the list drops
+
+  /// The list holds only items that no one works on, so a run drops its item.
+  @Test(arguments: [true, false])
+  func theItemOfARunStaysInThePaneWhileItHasTheFocus(_ fails: Bool) async throws {
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: true)],
+      action: fails ? .failure(Refusal(description: "timed out")) : .success(["url": .string(Self.task)]))
+    await act(model, sent)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+    #expect((state(model).actionResults["run"] != nil) == !fails)
+
+    model.work.queries["fixture"] = "B"
+    #expect(model.currentItem(of: "fixture")?.id == "B", "a search shows only what it matches")
+    model.work.queries["fixture"] = nil
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+
+    model.showItems("mine", of: "fixture")
+    model.apply(itemList: list([item("B")]), for: .init(source: "fixture", view: "mine"))
+    #expect(model.currentItem(of: "fixture")?.id == "B", "another view starts at its first item")
+  }
+
+  /// The list drops an item that left the state, and the pane still says why sbd refused the start.
+  @Test(arguments: [true, false])
+  func aRefusedStartStaysInThePaneOnlyWithACondition(_ needsDetail: Bool) async throws {
+    let (model, _) = try model(Self.detail(), startNeedsDetail: needsDetail ? true : nil)
+    model.startItem(item("A"))
+    await settle { !state(model).starting }
+    try #require(state(model).startError != nil)
+
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == (needsDetail ? "A" : "B"))
+  }
+
+  @Test func theFocusCanLeaveADroppedItem() async throws {
+    let (model, sent) = try model(Self.detail(), reads: [Self.detail(isRefused: true)])
+    await act(model, sent)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    model.moveItem(of: "fixture", by: 1)
+
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+  }
+
+  @Test func aSignOutForgetsTheKeptItem() async throws {
+    let (model, sent) = try model(Self.detail())
+    await act(model, sent)
+
+    model.apply(itemSources: [source(state: .needsSignIn)])
+
+    #expect(model.currentItem(of: "fixture") == nil)
+  }
+
+  @Test func anActionWithoutAConditionOrAResultKeepsNothing() async throws {
+    let (model, sent) = try model(Self.detail())
+    await act(model, sent, Self.snooze)
+
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+  }
+
+  // MARK: After a failure
+
+  /// An action without a condition stays as it is after a failure, so nothing reads the item.
+  @Test func aFailedActionWithoutAConditionIsOfferedAtOnce() async throws {
+    let (model, sent) = try model(Self.detail(), action: .failure(Refusal(description: "timed out")))
+
+    model.runItemAction(Self.snooze, on: item("A"))
+    await settle { state(model).actionError != nil && state(model).runningAction == nil }
+
+    #expect(model.offersItemAction(Self.snooze, on: item("A")))
+    #expect(offersRun(model))
+    #expect(!sent.ops.contains("item"))
+  }
+
+  @Test(arguments: [false, true])
+  func aFailedRunIsOfferedAgainOnlyAfterARead(_ isRefused: Bool) async throws {
+    let gate = DispatchSemaphore(value: 0)
+    let (model, sent) = try model(
+      Self.detail(), reads: [Self.detail(isRefused: isRefused)], action: .failure(Refusal(description: "timed out")),
+      gate: gate)
+
+    model.runItemAction(Self.run, on: item("A"))
+    await settle { state(model).actionError != nil && state(model).runningAction == nil }
+
+    #expect(state(model).actionError == "timed out")
+    #expect(!offersRun(model), "the read is on its way")
+    model.runItemAction(Self.run, on: item("A"))
+    #expect(sent.ops.count { $0 == "items-do" } == 1)
+
+    gate.signal()
+    await settle { state(model).reading == nil }
+    #expect(sent.ops.count { $0 == "item" } == 1)
+    #expect(offersRun(model) == !isRefused)
+    #expect(state(model).actionError == "timed out")
+  }
+
+  /// The old detail stays on screen and still allows the run, but it is from before the failure.
+  @Test func aFailedReadAfterAFailedRunOffersNoRun() async throws {
+    let (model, sent) = try model(
+      Self.detail(), reads: [nil, Self.detail()], action: .failure(Refusal(description: "timed out")))
+
+    await act(model, sent)
+    #expect(state(model).detail != nil && state(model).detailError != nil)
+    #expect(!offersRun(model))
+
+    model.loadItem(item("A"))
+    await settle { state(model).detailError == nil }
+    #expect(offersRun(model))
+  }
+}
+
 @MainActor
 @Suite struct WorkItemsWaitingTests {
   private func waiting(_ count: Int, state: SourceDescriptor.State = .ready) -> SourceDescriptor {

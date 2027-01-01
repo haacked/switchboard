@@ -181,10 +181,15 @@ final class ManifestSource: WorkItemSource {
     return SourceDescriptor(
       id: manifest.id, title: manifest.name, symbol: manifest.icon, kind: .extension,
       views: views.map { .init(id: $0.id, title: $0.title) },
-      actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
+      actions: manifest.actions.map {
+        .init(
+          id: $0.id, title: $0.title, confirm: $0.confirm, needsDetail: $0.hasCondition ? true : nil,
+          hasResult: $0.hasResult ? true : nil)
+      },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
       ownPrompt: manifest.preset != nil, links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) },
-      signIn: credential?.signIn, sessionMcp: manifest.sessionMcp)
+      signIn: credential?.signIn, sessionMcp: manifest.sessionMcp,
+      startNeedsDetail: manifest.startHasCondition ? true : nil)
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
@@ -374,14 +379,15 @@ final class ManifestSource: WorkItemSource {
     }
     let values = values(for: id)
     let args = try ExtensionManifest.arguments(action.args, values)
-    return try connected(isRead: false, values) { ask in
+    let answer = try connected(isRead: false, values) { ask in
       do {
         return try ask(action.tool, args)
       } catch MCPError.notJSON(_, let text) {
         // The tool ran, so its prose is an answer and not a failure.
-        return .string(text)
+        return JSON.string(text)
       }
     }
+    return try manifest.actionResult(of: action.id, in: answer).map { try JSON(encoding: $0) } ?? answer
   }
 
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
@@ -394,6 +400,7 @@ final class ManifestSource: WorkItemSource {
       repo: item.repo, branch: branch,
       name: manifest.sessionName(for: item, branch: String(branch.dropFirst(branchPrefix.count))),
       preset: manifest.preset,
-      promptValues: ExtensionManifest.values(settings: settings).merging(own) { $1 })
+      promptValues: ExtensionManifest.values(settings: settings).merging(own) { $1 },
+      note: manifest.note)
   }
 }

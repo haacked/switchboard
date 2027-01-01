@@ -14,6 +14,8 @@ extension ExtensionPermissions {
     case startToken(String)
     /// An entry of `LinkSources`.
     case source(place: String, value: String)
+    /// `takesOver` is true when the user can take an item over from its holder, which doesn't need the condition.
+    case startCondition(Condition, takesOver: Bool)
     case prompt(String)
     case defaultValue(setting: String, value: String)
     case hiddenFromHosts
@@ -43,12 +45,15 @@ extension ExtensionPermissions {
       case .call(let call, let takesOver):
         "\(call.tool) \(call.args.text), when \(call.use.text)"
           + (takesOver ? ", or you take one over from its holder" : "")
+          + (call.when.map { ", and only while \($0.text)" } ?? "") + (call.result.map { ". \($0.text)" } ?? "")
       case .sessionServer(let signsIn):
         "each session that you start from it on this Mac gets this server, with every tool that it has"
           + (signsIn ? ", and signs in itself" : "")
       case .startToken(let path):
         "the value at \(path) in the first answer when an item is started or taken over"
       case .source(let place, let value): "\(place): \(value)"
+      case .startCondition(let condition, let takesOver):
+        condition.text + (takesOver ? ", unless you take the item over from its holder" : "")
       case .prompt(let prompt): prompt
       case .defaultValue(let setting, let value): "\(setting): \(value)"
       case .hiddenFromHosts: "a session on a remote host can't read its items"
@@ -65,7 +70,7 @@ extension ExtensionPermissions {
     fileprivate var lines: [String] {
       switch rows.first {
       case nil: return [empty.map { "\(title): \($0)" } ?? "\(title):"]
-      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .hiddenFromHosts:
+      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .startCondition, .hiddenFromHosts:
         return rows.map { "\(title): \($0.text)" }
       case .prompt(let prompt): return ["\(title):"] + prompt.split(separator: "\n").map { "  \($0)" }
       case .header, .call, .source, .defaultValue: return ["\(title):"] + rows.map { "  \($0.text)" }
@@ -116,6 +121,16 @@ extension ExtensionPermissions {
         sections.append(
           Section(title: "what sbd checks before it takes an item or gives it back", rows: places(checks)))
       }
+    }
+    if let startWhen {
+      // Only a set with a holder and with calls for a start or a takeover has these checks.
+      let takesOver = linkSources?.checks != nil
+      sections.append(
+        Section(
+          title: "what an item needs before it starts", rows: [.startCondition(startWhen, takesOver: takesOver)]))
+    }
+    if let startNote {
+      sections.append(Section(title: "note in the first message of every session", rows: [.prompt(startNote)]))
     }
     if let prompt { sections.append(Section(title: "first message of a session", rows: [.prompt(prompt)])) }
     return sections
@@ -249,5 +264,15 @@ extension ExtensionOrigin {
       ("publisher", origin.publisher), ("marketplace", origin.marketplace.text), ("repository", origin.pin.repo),
       ("path", origin.pin.path), ("commit", origin.pin.commit),
     ]
+  }
+}
+
+extension ExtensionPermissions.Condition {
+  fileprivate var text: String { "the value at \(path) in the item is \(JSON.string(equals).text)" }
+}
+
+extension ExtensionPermissions.Result {
+  fileprivate var text: String {
+    "The app opens the URL at \(url) of the answer" + (problem.map { " and shows the problem at \($0)" } ?? "")
   }
 }

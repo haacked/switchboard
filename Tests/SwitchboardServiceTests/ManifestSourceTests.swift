@@ -171,6 +171,48 @@ import Testing
   }
 }
 
+// MARK: - Conditions, results, and the note
+
+@Suite struct ManifestSourceConditionTests {
+  private static let when: JSON = ["path": "$.phase", "equals": "OPEN"]
+  private static let run: JSON = [
+    "id": "run", "title": "Run", "tool": "run_ticket", "when": when, "result": ["url": "$.task_url"],
+  ]
+  private static let close: JSON = ["id": "close", "title": "Close", "tool": "close_ticket"]
+  private static let detail: JSON = ["tool": "read_ticket", "args": ["key": "{item.id}"]]
+
+  @Test func theDescriptorSaysWhatNeedsTheDetailAndWhatHasAResult() throws {
+    let source = try approvedSource([
+      "detail": Self.detail, "start": ["when": Self.when], "actions": [Self.run, Self.close],
+    ])
+
+    let descriptor = source.descriptor
+
+    #expect(descriptor.startNeedsDetail == true)
+    #expect(
+      descriptor.actions == [
+        .init(id: "run", title: "Run", needsDetail: true, hasResult: true), .init(id: "close", title: "Close"),
+      ])
+  }
+
+  /// An older app reads the same JSON as before.
+  @Test func withoutTheKeysTheDescriptorHasNoneOfTheFields() throws {
+    let json = try JSON(encoding: approvedSource(["detail": Self.detail, "actions": [Self.close]]).descriptor)
+
+    #expect(json["startNeedsDetail"] == nil)
+    #expect(json["actions"] == [["id": "close", "title": "Close"]])
+  }
+
+  @Test(arguments: [nil, "Hold {item.id}."] as [String?])
+  func theStartPlanHasTheNoteAsTheManifestWritesIt(_ note: String?) throws {
+    let source = try approvedSource(note.map { ["start": ["note": .string($0)]] } ?? [:])
+
+    let plan = source.startPlan(WorkItem(source: source.id, id: "T-1", title: "Rotate the key"), branchPrefix: "")
+
+    #expect(plan.note == note)
+  }
+}
+
 /// The source of the sample manifest with `changes`, approved and with these settings. Port 1 refuses every connection.
 private func approvedSource(_ changes: [String: JSON], _ settings: [String: String] = [:]) throws -> ManifestSource {
   let json = SampleExtension.json(

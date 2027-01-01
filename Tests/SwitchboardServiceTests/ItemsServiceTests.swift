@@ -56,6 +56,10 @@ private final class CountingSource: WorkItemSource {
   /// The error of every action, or nil when each one works.
   private let actionError: String?
   private let links: SourceDescriptor.Links?
+  private let startNeedsDetail: Bool?
+  private let ignoresCase: Bool
+  /// Runs in each action, after it is counted.
+  private let acting: @Sendable () throws -> Void
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
@@ -63,6 +67,7 @@ private final class CountingSource: WorkItemSource {
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
     total: Int? = nil, id: String = fixtureId, actionError: String? = nil, links: SourceDescriptor.Links? = nil,
+    startNeedsDetail: Bool? = nil, ignoresCase: Bool = false, acting: @escaping @Sendable () throws -> Void = {},
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -77,6 +82,9 @@ private final class CountingSource: WorkItemSource {
     self.id = id
     self.actionError = actionError
     self.links = links
+    self.startNeedsDetail = startNeedsDetail
+    self.ignoresCase = ignoresCase
+    self.acting = acting
     self.answer = answer
   }
 
@@ -85,8 +93,11 @@ private final class CountingSource: WorkItemSource {
   var descriptor: SourceDescriptor {
     SourceDescriptor(
       id: id, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
-      actions: actions, state: .ready, count: nil, runsCode: false, links: links)
+      actions: actions, state: .ready, count: nil, runsCode: false, links: links,
+      startNeedsDetail: startNeedsDetail)
   }
+
+  func itemId(_ id: String) -> String? { ignoresCase ? id.lowercased() : id }
 
   func list(view: String) -> WorkItemList {
     WorkItemList(
@@ -106,6 +117,7 @@ private final class CountingSource: WorkItemSource {
 
   func perform(action: String, id: String) throws -> JSON {
     log.withLock { $0.perform += 1 }
+    try acting()
     if let actionError { throw APIError(actionError) }
     return ["action": .string(action), "id": .string(id)]
   }
@@ -691,6 +703,261 @@ private let writes: [(op: String, args: [String: JSON])] = [
 
     #expect(wentOn(response) == goesOn, "\(response.error ?? response.result?.text ?? "")")
     if !goesOn { #expect(try startResult(response).heldBy == holder) }
+  }
+}
+
+// MARK: - Conditions
+
+/// Holds a call of a source until the test opens it.
+private final class CallGate: Sendable {
+  private let entered = DispatchSemaphore(value: 0)
+  private let opened = DispatchSemaphore(value: 0)
+
+  func pass() throws {
+    entered.signal()
+    guard opened.wait(timeout: .now() + 30) == .success else { throw APIError("the gate stayed closed") }
+  }
+
+  func waitForCall() throws { try #require(entered.wait(timeout: .now() + 20) == .success, "no call came") }
+
+  func open() { opened.signal() }
+}
+
+/// What the state of an item in its tracker allows. The sources here say it in the detail, as a manifest's `when` does.
+@Suite struct ItemsConditionServiceTests {
+  private static let run = SourceDescriptor.Action(id: "run", title: "Run", needsDetail: true)
+  private static let refusal = "the item is snoozed"
+  private static let ana = WorkItemHolder(name: "Ana", claimId: "C-1")
+  private static let you = WorkItemHolder(name: "Sam", isYou: true, claimId: "C-1")
+
+  private static func detail(
+    _ id: String = "SEC-12", holder: WorkItemHolder? = nil, isRefused: Bool = false
+  ) -> WorkItemDetail {
+    WorkItemDetail(
+      item: listed(id), holder: holder, startRefusal: isRefused ? refusal : nil,
+      actionRefusals: isRefused ? ["run": refusal] : nil)
+  }
+
+  private static func args(_ id: String = "SEC-12", _ extra: [String: JSON] = [:]) -> [String: JSON] {
+    ["source": .string(fixtureId), "id": .string(id)].merging(extra) { $1 }
+  }
+
+  private static func act(_ service: Service, _ action: String = "run", on id: String = "SEC-12") -> Response {
+    ask(service, "items-do", args(id, ["action": .string(action)]))
+  }
+
+  // MARK: The order of a start's checks
+
+  enum Outcome: Sendable {
+    /// sbd looks for the checkout after these checks, and this service has none.
+    case goesOn
+    case held
+    case refused(String)
+  }
+
+  struct StartRow: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let holder: WorkItemHolder?
+    /// The claim that the user agreed to take the item from.
+    let takeover: String?
+    let isRefused: Bool
+    let outcome: Outcome
+  }
+
+  static let startRows: [StartRow] = [
+    .init(testDescription: "a free item", holder: nil, takeover: nil, isRefused: false, outcome: .goesOn),
+    .init(
+      testDescription: "a free item in another state", holder: nil, takeover: nil, isRefused: true,
+      outcome: .refused(refusal)),
+    .init(testDescription: "Ana's item", holder: ana, takeover: nil, isRefused: true, outcome: .held),
+    .init(testDescription: "your item", holder: you, takeover: nil, isRefused: true, outcome: .held),
+    .init(testDescription: "a takeover", holder: ana, takeover: "C-1", isRefused: true, outcome: .goesOn),
+    .init(
+      testDescription: "a takeover of another claim", holder: ana, takeover: "C-2", isRefused: true, outcome: .held),
+    .init(testDescription: "a takeover of your claim", holder: you, takeover: "C-1", isRefused: true, outcome: .held),
+    .init(
+      testDescription: "a takeover of a free item", holder: nil, takeover: "C-1", isRefused: true,
+      outcome: .refused("no one holds the item")),
+  ]
+
+  @Test(arguments: startRows)
+  func theHolderCountsBeforeTheState(_ row: StartRow) throws {
+    let detail = Self.detail(holder: row.holder, isRefused: row.isRefused)
+    let source = CountingSource(
+      items: [listed("SEC-12")], links: .init(takesOver: true), startNeedsDetail: true
+    ) { _ in detail }
+    try withItems(source) { service, _ in
+      let takeover: [String: JSON] = row.takeover.map { ["takeover": ["name": "Ana", "claimId": .string($0)]] } ?? [:]
+
+      let response = ask(service, "items-start", Self.args("SEC-12", takeover))
+
+      switch row.outcome {
+      case .goesOn: #expect(response.error?.contains(Followup.missingCheckout) == true, "\(response)")
+      case .held:
+        let start = try startResult(response)
+        #expect(start.heldBy == row.holder)
+      case .refused(let why): #expect(response.error?.contains(why) == true, "\(response)")
+      }
+      #expect(sessionIds(service).isEmpty)
+    }
+  }
+
+  // MARK: Actions
+
+  @Test(arguments: [true, false])
+  func anActionReadsTheItemAndRunsOnlyInItsState(_ isRefused: Bool) throws {
+    let source = CountingSource(items: [listed("SEC-12")], actions: [Self.run]) { id in
+      Self.detail(id, isRefused: isRefused)
+    }
+    try withItems(source) { service, source in
+      let response = Self.act(service)
+
+      #expect(response.ok != isRefused)
+      if isRefused { #expect(response.error?.contains(Self.refusal) == true, "\(response.error ?? "ok")") }
+      #expect(source.calls == .init(detail: 1, perform: isRefused ? 0 : 1))
+    }
+  }
+
+  @Test func anActionWhoseReadFailsRunsNothing() throws {
+    let source = CountingSource(items: [listed("SEC-12")], actions: [Self.run]) { _ in
+      throw APIError("the tracker is down")
+    }
+    try withItems(source) { service, source in
+      #expect(Self.act(service).error?.contains("the tracker is down") == true)
+      #expect(source.calls.perform == 0)
+    }
+  }
+
+  @Test func anActionWithoutAConditionReadsNothing() throws {
+    try withItems { service, source in
+      #expect(Self.act(service, "snooze").ok)
+      #expect(source.calls == .init(detail: 0, perform: 1))
+    }
+  }
+
+  // MARK: The item's slot
+
+  enum ItemRequest: String, CaseIterable, Sendable {
+    case start, run
+
+    func send(_ service: Service, _ id: String) -> Response {
+      switch self {
+      case .start: ask(service, "items-start", ItemsConditionServiceTests.args(id))
+      case .run: ItemsConditionServiceTests.act(service, on: id)
+      }
+    }
+  }
+
+  /// Holds a first request in the source, and gives its answer once `body` ended.
+  private func whileHeld(
+    _ first: ItemRequest, on id: String, at gate: CallGate, _ service: Service, _ body: () throws -> Void
+  ) throws -> Response {
+    nonisolated(unsafe) let service = service
+    let answer = OSAllocatedUnfairLock<Response?>(initialState: nil)
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      let response = first.send(service, id)
+      answer.withLock { $0 = response }
+      done.signal()
+    }
+    do {
+      defer { gate.open() }
+      try gate.waitForCall()
+      try body()
+    }
+    try #require(done.wait(timeout: .now() + 20) == .success, "the first request never ended")
+    return try #require(answer.withLock { $0 })
+  }
+
+  /// A source that holds each start in its read, and each run in the action itself.
+  private func heldSource(_ first: ItemRequest, _ gate: CallGate, ignoresCase: Bool = false) -> CountingSource {
+    CountingSource(
+      items: [listed("ab-1")], actions: [Self.run] + snooze, ignoresCase: ignoresCase,
+      acting: { if first == .run { try gate.pass() } },
+      answer: { id in
+        if first == .start { try gate.pass() }
+        return Self.detail(id, holder: first == .start ? Self.ana : nil)
+      })
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: [(ItemRequest.run, ItemRequest.start), (.start, .run), (.run, .run)],
+    ["ab-1", "AB-1"])
+  func aRunAndAStartOfOneItemExcludeEachOther(_ requests: (ItemRequest, ItemRequest), _ spelling: String) throws {
+    let (first, second) = requests
+    let gate = CallGate()
+    try withItems(heldSource(first, gate, ignoresCase: true)) { service, source in
+      let answer = try whileHeld(first, on: "ab-1", at: gate, service) {
+        let before = source.calls
+        let refused = second.send(service, spelling)
+
+        #expect(refused.error?.contains("already in flight") == true, "\(refused.error ?? "ok")")
+        #expect(source.calls == before)
+      }
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func anIdInAnotherCaseIsAnotherItemWhenTheCaseCounts() throws {
+    let gate = CallGate()
+    try withItems(heldSource(.run, gate)) { service, source in
+      let answer = try whileHeld(.run, on: "ab-1", at: gate, service) {
+        let other = ItemRequest.start.send(service, "AB-1")
+
+        #expect(other.error?.contains("already in flight") != true, "\(other.error ?? "ok")")
+        #expect(source.calls.detail == 2)
+      }
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func anActionWithoutAConditionRunsDuringAStart() throws {
+    let gate = CallGate()
+    try withItems(heldSource(.start, gate)) { service, source in
+      _ = try whileHeld(.start, on: "ab-1", at: gate, service) {
+        #expect(Self.act(service, "snooze", on: "ab-1").ok)
+        #expect(source.calls.perform == 1)
+      }
+    }
+  }
+
+  @Test(arguments: [true, false]) func aRunThatEndedLeavesTheItemFree(_ fails: Bool) throws {
+    let source = CountingSource(
+      items: [listed("SEC-12")], actions: [Self.run], actionError: fails ? "the run failed" : nil
+    ) { Self.detail($0) }
+    try withItems(source) { service, source in
+      for _ in 0..<2 { #expect(Self.act(service).ok != fails) }
+
+      #expect(source.calls.perform == 2)
+      let start = ItemRequest.start.send(service, "SEC-12")
+      #expect(start.error?.contains(Followup.missingCheckout) == true, "\(start.error ?? "ok")")
+    }
+  }
+
+  // MARK: What the app gets
+
+  /// sbd cleans both answers field by field.
+  @Test func theAppLearnsWhatNeedsTheDetailAndWhatTheStateRefuses() throws {
+    let refused = "shut\n\u{1B}[31mnow"
+    let action = SourceDescriptor.Action(id: "run", title: "Run", needsDetail: true, hasResult: true)
+    let source = CountingSource(items: [listed("SEC-12")], actions: [action] + snooze, startNeedsDetail: true) { id in
+      WorkItemDetail(item: listed(id), startRefusal: refused, actionRefusals: ["run": refused])
+    }
+    try withItems(source) { service, _ in
+      let sources = try JSONCoding.convert(
+        try #require(ask(service, "items-sources", [:]).result), to: [SourceDescriptor].self)
+      let detail = try JSONCoding.convert(
+        try #require(ask(service, "item", Self.args()).result), to: WorkItemDetail.self)
+
+      #expect(sources.first?.startNeedsDetail == true)
+      #expect(sources.first?.actions == [action] + snooze)
+      for text in [detail.startRefusal, detail.actionRefusals?["run"]] {
+        let text = try #require(text)
+        #expect(text.contains("shut") && !text.contains("\n") && !text.contains("\u{1B}"), "\(text)")
+      }
+    }
   }
 }
 

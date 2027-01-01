@@ -394,6 +394,45 @@ private func held(_ id: String) -> JSON {
     #expect(try ls(b.sbd).isEmpty)
   }
 
+  /// The item meets `start.when` in the first read, and not in the one after the wait for the devbox.
+  @Test func anItemThatLeavesItsStateDuringTheCheckDoesNotStart() throws {
+    let b = try ExtensionBench(devbox: running, prepare: { try $0.installBoxGit() })
+    try b.add(b.withLink.merging(["start": ["when": ["path": "$.phase", "equals": "OPEN"]]]) { $1 })
+    try b.sbd.holdBoxGit("remote -v")
+    defer { try? b.sbd.releaseBoxGit() }
+    let start = BackgroundCall(
+      b.sbd, "items-start", onDevbox.merging(["source": .string(ExtensionBench.id), "id": "T-1"]) { $1 })
+    try b.sbd.waitFor("the check of the checkout's remote", timeout: 30) { b.sbd.boxGitHeld }
+
+    b.change(["phase": "SNOOZED"])
+    try b.sbd.releaseBoxGit()
+    let answer = try #require(start.wait(60))
+
+    #expect(answer.hasPrefix("failed") && answer.contains("SNOOZED"), "\(answer)")
+    #expect(b.writes.isEmpty)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+  }
+
+  /// The item meets `start.when` in the first read only. Ana still holds it, and a takeover doesn't need the state.
+  @Test func aTakeoverGoesOnWhenTheItemLeavesTheStateDuringTheCheck() throws {
+    let b = try ExtensionBench(devbox: running, rows: [held("T-1")], prepare: { try $0.installBoxGit() })
+    try b.add(b.withLink.merging(["start": ["when": ["path": "$.urgency", "equals": "low"]]]) { $1 })
+    try b.sbd.holdBoxGit("remote -v")
+    defer { try? b.sbd.releaseBoxGit() }
+    let args = onDevbox.merging(fromAna) { $1 }.merging(["source": .string(ExtensionBench.id), "id": "T-1"]) { $1 }
+    let start = BackgroundCall(b.sbd, "items-start", args)
+    try b.sbd.waitFor("the check of the checkout's remote", timeout: 30) { b.sbd.boxGitHeld }
+
+    b.change(["urgency": "high"])
+    try b.sbd.releaseBoxGit()
+    let answer = try #require(start.wait(60))
+
+    #expect(answer.hasPrefix("ok") && answer.contains("started"), "\(answer)")
+    #expect(b.writes == ["take_over_ticket"])
+    #expect(try ls(b.sbd).map(\.host) == [Instance.hogliHostName])
+  }
+
   // MARK: Failures after the tracker gave the item
 
   enum Lost: String, CaseIterable, Sendable {
