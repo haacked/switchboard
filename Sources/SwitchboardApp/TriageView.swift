@@ -7,6 +7,8 @@ struct TriageDetail: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   @AppStorage(SidePanel.inboxKey) private var showsPanelBeside = false
+  /// The step view, the step bar, and the ask field share one focus, because they are in different parts of the pane.
+  @FocusState private var decisionFocus: DecisionFocus?
   @State private var panelPlacement = SidePanel.Placement.over
 
   enum Pane { case terminal, summary }
@@ -72,7 +74,7 @@ struct TriageDetail: View {
               .secondaryCaption()
           }
           PauseBanner(session: session)
-          DecisionCard(session: session, item: item, step: step)
+          DecisionCard(session: session, item: item, step: step, decisionFocus: $decisionFocus)
         case .noItem:
           working
           reply

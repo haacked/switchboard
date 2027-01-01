@@ -353,8 +353,11 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     let s = listed("a")
     let model = appliedModel([s])
     _ = HostedView(
-      DecisionStepView(session: s, list: s.shownDecisions!, step: .constant(.decision(2)))
-        .environmentObject(model).frame(width: 700))
+      DecisionStepView(
+        session: s, list: s.shownDecisions!, step: .constant(.decision(2)),
+        focus: FocusState<DecisionFocus?>().projectedValue
+      )
+      .environmentObject(model).frame(width: 700))
     model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "Call it task"
     model.askDraft(session: "a", ref: "summary:1", decision: 2).text = "why not B?"
 

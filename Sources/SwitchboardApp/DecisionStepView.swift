@@ -15,7 +15,7 @@ struct DecisionStepView: View {
   let session: SessionSummary
   let list: DecisionList
   @Binding var step: DecisionStep?
-  @FocusState private var focus: DecisionFocus?
+  var focus: FocusState<DecisionFocus?>.Binding
   @State private var confirmingStale = false
   @State private var confirmingDiscard = false
   @State private var confirmingNewer = false
@@ -24,12 +24,10 @@ struct DecisionStepView: View {
   /// placement lives here and survives a change of step.
   @State private var placement = DecisionThread.Placement.under
 
-  private var steps: DecisionSteps { DecisionSteps(list) }
-  private var current: DecisionStep { steps.resolve(step) }
-  private var decision: PendingDecision? {
-    guard case .decision(let n) = current else { return nil }
-    return list.decisions.first { $0.number == n }
-  }
+  private var actions: DecisionActions { DecisionActions(model: model, session: session.id, list: list, step: $step) }
+  private var steps: DecisionSteps { actions.steps }
+  private var current: DecisionStep { actions.current }
+  private var decision: PendingDecision? { actions.decision }
   /// Why sbd refuses an answer, Submit, or Discard now, or nil.
   private var pendingAskReason: String? { list.pendingAskReason }
 
@@ -60,10 +58,10 @@ struct DecisionStepView: View {
       AccessibilityNotification.Announcement(text).post()
     }
     .background {
-      Color.clear.contentShape(Rectangle()).onTapGesture { focus = .steps }
+      Color.clear.contentShape(Rectangle()).onTapGesture { focus.wrappedValue = .steps }
     }
     .focusable()
-    .focused($focus, equals: .steps)
+    .focused(focus, equals: .steps)
     .focusEffectDisabled()
     .onKeyPress(phases: .down, action: handle)
   }
@@ -74,23 +72,16 @@ struct DecisionStepView: View {
     guard
       let action = DecisionSteps.keyAction(
         press.key, modifiers: press.modifiers, onReview: current == .review, options: decision?.options.count ?? 0,
-        focus: focus)
+        focus: focus.wrappedValue)
     else { return .ignored }
-    switch action {
-    case .pick, .skip, .submit:
-      // A key reaches these actions while a pending question turns their buttons off.
-      if pendingAskReason != nil { return .handled }
-    default:
-      break
-    }
     switch action {
     case .next: step = steps.next(from: current)
     case .previous: step = steps.previous(from: current)
     case .review: step = .review
-    case .pick(let n): if let decision { pick(decision, n) }
-    case .focusOther: focus = .other
-    case .focusAsk: focus = .ask
-    case .skip: if let decision { skip(decision) }
+    case .pick(let n): actions.pick(n)
+    case .focusOther: focus.wrappedValue = .other
+    case .focusAsk: focus.wrappedValue = .ask
+    case .skip: actions.skip()
     case .submit: submit()
     }
     return .handled
@@ -102,7 +93,7 @@ struct DecisionStepView: View {
     let thread = DecisionThread(
       session: session.id, list: list, decision: decision.number,
       draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number, about: decision),
-      focus: $focus)
+      focus: focus)
     return Group {
       switch placement {
       case .beside:
@@ -147,12 +138,12 @@ struct DecisionStepView: View {
         disabledReason: pendingAskReason,
         draft: model.otherAnswerDraft(
           session: session.id, ref: list.ref, decision: decision.number, about: decision),
-        focus: $focus)
+        focus: focus)
       HStack(alignment: .firstTextBaseline) {
         if let pendingAskReason { PendingAskNote(reason: pendingAskReason) }
         Spacer()
         let skipped = answer?.skip == true
-        Button(skipped ? "Skipped" : "Skip for now") { skip(decision) }
+        Button(skipped ? "Skipped" : "Skip for now") { actions.skip() }
           .disabled(skipped || pendingAskReason != nil)
           .help(pendingAskReason ?? "Answers \"\(DecisionList.skipText)\" (S)")
           .accessibilityLabel(
@@ -164,7 +155,7 @@ struct DecisionStepView: View {
   private func optionBox(_ decision: PendingDecision, _ i: Int, picked: Bool) -> some View {
     let option = decision.options[i]
     return Button {
-      pick(decision, i + 1)
+      actions.pick(i + 1)
     } label: {
       OptionCardLabel(
         mark: decision.multiSelect ? .checkbox(picked) : .radio(picked), title: option.label,
@@ -176,34 +167,6 @@ struct DecisionStepView: View {
     .accessibilityLabel(option.recommended ? "\(option.label), recommended" : option.label)
     .accessibilityHint(option.detail ?? "")
     .accessibilityAddTraits(picked ? .isSelected : [])
-  }
-
-  /// Picks the option, or on a multi-select decision ticks or unticks it.
-  /// Unticking the last ticked option sends nothing, because sbd keeps an
-  /// answer until another one replaces it.
-  private func pick(_ decision: PendingDecision, _ number: Int) {
-    var picks = [number]
-    if decision.multiSelect {
-      let labels = list.answer(decision.number)?.labels ?? []
-      var ticked = Set(decision.options.indices.filter { labels.contains(decision.options[$0].label) }.map { $0 + 1 })
-      if ticked.remove(number) == nil { ticked.insert(number) }
-      guard !ticked.isEmpty else { return }
-      picks = ticked.sorted()
-    }
-    let here = DecisionStep.decision(decision.number)
-    let target = steps.step(afterAnswering: decision.number, with: .options(picks))
-    step = here
-    model.answerDecision(session.id, ref: list.ref, number: decision.number, .options(picks)) {
-      guard target != here else { return }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-        // The user may have moved on in the meantime.
-        if step == here { step = target }
-      }
-    }
-  }
-
-  private func skip(_ decision: PendingDecision) {
-    model.answerDecision(session.id, ref: list.ref, number: decision.number, .skip)
   }
 
   // MARK: Review
@@ -281,8 +244,7 @@ struct DecisionStepView: View {
   }
 
   private func submit() {
-    guard list.message != nil else { return }
-    if list.stale { confirmingStale = true } else { model.submitDecisions(session.id) }
+    actions.submit { confirmingStale = true }
   }
 
   @ViewBuilder
