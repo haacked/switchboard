@@ -131,17 +131,21 @@ final class BoardModel: ObservableObject {
   /// Selecting a session that the filter hides changes the filter to show it. The filter change runs inside
   /// the navigation, so it records nothing of its own. Every change ends a multi-selection.
   @Published var selection: String? {
-    willSet { if !navigating { keepShownSelection() } }
     didSet {
-      if !multiSelection.isEmpty { multiSelection = [] }
-      navigate { if let selection, selection != oldValue { showHidden(selection) } }
+      navigate {
+        if !multiSelection.isEmpty { multiSelection = [] }
+        if let selection, selection != oldValue { showHidden(selection) }
+      }
     }
   }
   /// The sessions that Sessions or Chats selects with ⌘-click or ⇧-click, or the Board with a click or a rectangle:
   /// two or more ids, or none. While the Board shows, it can also hold one id. `selection` stays the one
   /// session that history records, and stays nil while the Board shows a selection. `selection(in:)` sets it.
   @Published var multiSelection: Set<String> = [] {
-    didSet { if multiSelection.isEmpty { boardSelectionAnchor = nil } }
+    didSet {
+      if multiSelection.isEmpty { boardSelectionAnchor = nil }
+      if !navigating { keepShownSelection() }
+    }
   }
   /// The card that a Board ⇧-click extends the selection from: the last card clicked or ⌘-clicked.
   var boardSelectionAnchor: String?
@@ -210,13 +214,12 @@ final class BoardModel: ObservableObject {
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)
   }
-  /// What each list showed when the window last moved on: the selected session, and the rows that the list
-  /// highlighted. `keepShownSelection()` writes it, and a click on the list's rail item shows it again, as far as the
-  /// list still draws the rows.
+  /// What each list showed last: the selected session, and the rows that the list highlighted.
+  /// `keepShownSelection()` writes it, and a click on the list's rail item shows it again, as far as the list still
+  /// draws the rows.
   var lastShown: [SessionList: (id: String?, rows: Set<String>)] = [:]
   /// The view that the window shows while no session is selected.
   @Published var mainView = MainView.inbox {
-    willSet { if !navigating { keepShownSelection() } }
     didSet { navigate() }
   }
   /// The Inbox item that the user last moved to.
@@ -725,9 +728,12 @@ final class BoardModel: ObservableObject {
     withNavVia(leftAnswered ? "auto" : nil) {
       navigate(leftAnswered ? .push : .replace) {
         // Clearing `selection` ends the multi-selection and can show the Board, so both are read first.
-        let multi = multiSelection.intersection(listed)
+        var multi = multiSelection.intersection(listed)
         let onBoard = visibleView == .board
         if let id = selection, id != pendingSelection, !listed.contains(id) { selection = nil }
+        // The refresh can list a new conversation, which moves the window from Sessions to Chats and
+        // leaves the highlighted rows behind.
+        if let selected { multi = multi.filter { summary($0).map(SessionList.init) == SessionList(selected) } }
         keepMultiSelection(multi, onBoard: onBoard)
       }
     }

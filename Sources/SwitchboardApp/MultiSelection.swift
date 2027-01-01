@@ -58,18 +58,24 @@ extension BoardModel {
       })
   }
 
-  /// Stores in `lastShown` what the list that shows now has selected: the multi-selection when it has two or more
-  /// rows, else the selected session. Each outermost change to `selection` or `mainView` calls it first, so a list
-  /// that the change hides has what it showed, and a list that shows with nothing selected has none. A selected
-  /// session that a refresh removed or a filter hides stores nothing, because `shownView` no longer names its list.
-  /// A session that sbd has not listed yet stores only a multi-selection, which is in the main view's list. So does
-  /// the Operator, which has no row in Chats.
+  /// Stores in `lastShown` what the list that shows now has selected: the highlighted rows when they are two or more,
+  /// else the selected session, else nothing. It runs after each change to `selection`, `mainView`, or
+  /// `multiSelection`, and after each refresh. So the record of the list that shows equals what it shows, and the
+  /// record of a hidden list does not change. While the Operator is selected without highlighted rows, the
+  /// record keeps what Chats showed before, without the rows that the filter hides, because the Operator has no row.
+  /// A selected session that sbd does not list changes no record, because nothing tells which list holds it.
   func keepShownSelection() {
     guard let list = SessionList(shownView) else { return }
     if showsMultiSelection {
-      if selected != nil || selection == pendingSelection { lastShown[list] = (selection, multiSelection) }
-    } else if selection == nil || selected.map({ $0.kind != .operator }) ?? false {
-      lastShown[list] = (selection, Set(selection.map { [$0] } ?? []))
+      lastShown[list] = (selection, multiSelection)
+    } else if selection == nil {
+      lastShown[list] = nil
+    } else if let selected {
+      if selected.kind == .operator {
+        lastShown[list]?.rows.formIntersection(shownIDs)
+      } else {
+        lastShown[list] = (selected.id, [selected.id])
+      }
     }
   }
 

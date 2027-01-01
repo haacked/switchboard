@@ -96,13 +96,13 @@ extension BoardModel {
 
   /// Runs `change` and records the location once when it ends. A nested call records nothing, so the
   /// outermost call's mode wins. Each property that `location` reads calls this, so a write outside a
-  /// `navigate` call records a navigation. The outermost call first stores what the list that shows has selected.
+  /// `navigate` call records a navigation. The outermost call then stores what the list that shows has selected.
   func navigate(_ mode: NavRecord = .push, _ change: () -> Void = {}) {
     guard !navigating else { return change() }
-    keepShownSelection()
     navigating = true
     change()
     navigating = false
+    keepShownSelection()
     record(mode)
   }
 
