@@ -1949,7 +1949,11 @@ final class BoardModel: ObservableObject {
         }
         if !failed.isEmpty { self.actionError = "send: \(failed.joined(separator: "; "))" }
       },
-      failed: { self.cardErrors[card.id] = "\($0)" },
+      failed: {
+        self.cardErrors[card.id] = "\($0)"
+        // A start that fails closes its card, and the card's own error goes with it.
+        if card.kind == .localStart, behavior == "allow" { self.actionError = "Start a session on this Mac: \($0)" }
+      },
       finally: { self.answering.remove(card.id) }, advance: advance, place: place)
   }
 

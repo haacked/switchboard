@@ -152,6 +152,25 @@ private final class HoldingSbd: Sendable {
     Named("note \(id)") { $0.addNote(id, text: "later", todo: false) }
   }
 
+  /// Allows the first card of the session.
+  nonisolated static func allow(_ id: String) -> Action {
+    Named("answer \(id)") { model in
+      if let card = model.summary(id)?.cards.first { model.answer(card, behavior: "allow") }
+    }
+  }
+
+  /// The start makes a worktree, which can take git minutes. The session that asked is on the host and has no part in
+  /// it.
+  @Test(arguments: [send("b"), stop("b"), note("k"), send("m"), note("m")])
+  func anActionPassesTheAllowOfALocalStartCard(_ action: Action) async throws {
+    await expectToPass(Self.allow("m"), action, adding: [try localStartCaller("m")])
+  }
+
+  /// An allow and a start from the app can ask one repository for the same branch.
+  @Test func aNewSessionWaitsForTheAllowOfALocalStartCard() async throws {
+    await expectInOrder(Self.allow("m"), Self.new, adding: [try localStartCaller("m")])
+  }
+
   nonisolated static let repos = Action("repos") { $0.loadRepos() }
   nonisolated static let resumeA = Action("resume a") { $0.resume("a") }
   nonisolated static let removeA = Action("rm a") { $0.delete("a") }
@@ -863,6 +882,14 @@ private func unlockFolder(in top: String) {
   try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(top)/locked")
 }
 
+/// A session on the host mini whose card 7 asks to start a session on this Mac.
+private func localStartCaller(_ id: String) throws -> SessionSummary {
+  var s = groupedSession(id, group: nil)
+  s.host = "mini"
+  s.cards = [try cardFixture(7, session: id, kind: .localStart)]
+  return s
+}
+
 /// What the app takes a request to act on.
 @Suite struct ActionReach {
   private func work(_ id: String) -> SessionSummary { groupedSession(id, group: nil) }
@@ -893,7 +920,7 @@ private func unlockFolder(in top: String) {
   }
 
   @Test(arguments: [
-    Card.Kind.permission, .question, .send, .script, .mcp, .trust, .account, .projectServers, .localStart,
+    Card.Kind.permission, .question, .send, .script, .mcp, .trust, .account, .projectServers,
   ])
   func onlyAPromptsAnswerStaysInItsSession(_ kind: Card.Kind) throws {
     var s = work("a")
@@ -905,6 +932,32 @@ private func unlockFolder(in top: String) {
       #expect((reach("answer", ["card": 7, "behavior": .string(behavior)], s) != .any) == stays)
     }
     #expect(reach("answer", ["card": 8], s) == .any)
+  }
+
+  /// sbd answers an allow once the new session started, which can take minutes. The start is on this Mac, whatever host
+  /// the session that asks runs on.
+  @Test func anAllowOfALocalStartCardReachesWhatANewSessionOnThisMacReaches() throws {
+    let (caller, local) = (try localStartCaller("m"), work("a"))
+    let sessions = [caller, local]
+    func reach(_ op: String, _ args: [String: JSON]) -> ActionOrder.Reach {
+      ActionOrder.Reach(op, args.merging(["session": "m"]) { $1 }, sessions: sessions)
+    }
+    let new = ActionOrder.Reach("new", ["path": "/r/a", "branch": "topic"], sessions: sessions)
+
+    #expect(reach("answer", ["card": 7, "behavior": "allow"]) == new)
+    #expect(new == .only(ActionOrder.Target(slow: .startsSession(folders: [local.cwd]))))
+  }
+
+  /// Only an allow of the listed card starts a session.
+  @Test(
+    arguments: [
+      ("answer", ["card": 7, "behavior": "deny"]), ("answer", ["card": 7]),
+      ("answer", ["card": 8, "behavior": "allow"]), ("choose", ["action": "allow"]), ("choose", ["action": "deny"]),
+    ] as [(String, [String: JSON])])
+  func anyOtherAnswerToALocalStartCardCanReachAnySession(_ op: String, _ args: [String: JSON]) throws {
+    let args = args.merging(["session": "m"]) { $1 }
+
+    #expect(ActionOrder.Reach(op, args, sessions: [try localStartCaller("m"), work("a")]) == .any)
   }
 
   @Test(arguments: TriageAction.allCases.filter { !$0.isSlow })

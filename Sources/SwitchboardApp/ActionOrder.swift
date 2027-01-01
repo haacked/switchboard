@@ -154,7 +154,7 @@ final class ActionOrder: @unchecked Sendable {
 
 extension ActionOrder.Reach {
   /// The requests whose handler in sbd acts only on the session in `args`, except in the cases that `staysInSession`
-  /// excludes. `init` also reads `repos` and `new`, and it excludes an `rm` that isn't slow. Any other request waits for
+  /// excludes. `init` also reads `repos`, `new`, and the allow of a `localStart` card, and it excludes an `rm` that isn't slow. Any other request waits for
   /// every slow one.
   private static let onOneSession: Set<String> = [
     "send", "stop", "resume", "open", "pause", "pause-reminder", "pause-keep-waiting", "ack", "highlight", "shell",
@@ -170,6 +170,10 @@ extension ActionOrder.Reach {
     switch op {
     case "repos":
       self = .repoList
+      return
+    case "answer" where Self.allowsLocalStart(args, sessions: sessions):
+      // The new session is on this Mac. The session that asked is on a host and has no part in the start.
+      self = .only(ActionOrder.Target(slow: starts(on: nil)))
       return
     case "new":
       // The parent's project and account decide the new session's. Every request that changes them is `any`.
@@ -214,6 +218,16 @@ extension ActionOrder.Reach {
         slow: slow))
   }
 
+  /// Whether the answer allows a listed `localStart` card. sbd answers it once the new session started.
+  private static func allowsLocalStart(_ args: [String: JSON], sessions: [SessionSummary]) -> Bool {
+    args["behavior"]?.string == "allow" && listedCard(args, sessions: sessions)?.kind == .localStart
+  }
+
+  /// The open card that the answer names.
+  private static func listedCard(_ args: [String: JSON], sessions: [SessionSummary]) -> Card? {
+    sessions.first { $0.id == args["session"]?.string }?.cards.first { .number(Double($0.id)) == args["card"] }
+  }
+
   /// The choices on an Inbox item that act only on the item's session. Done can remove the session's worktree. Allow and
   /// Deny can answer a card that acts on other sessions.
   private static let sessionChoices: Set<TriageAction> = [
@@ -232,8 +246,7 @@ extension ActionOrder.Reach {
       guard let action = args["action"]?.string else { return args["options"] != nil }
       return TriageAction(rawValue: action).map(sessionChoices.contains) ?? false
     case "answer":
-      let card = session.cards.first { .number(Double($0.id)) == args["card"] }
-      return card.map { [.permission, .question].contains($0.kind) } ?? false
+      return listedCard(args, sessions: [session]).map { [.permission, .question].contains($0.kind) } ?? false
     default: return true
     }
   }

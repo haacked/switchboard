@@ -3,7 +3,7 @@ import SwiftUI
 import SwitchboardCore
 
 /// A permission prompt, a question, a group message, a folder trust prompt, a new MCP servers
-/// prompt, an MCP server request, or a script proposal, answered without opening the session.
+/// prompt, an MCP server request, a script proposal, or a host's request to start a session on this Mac, answered without opening the session.
 struct CardView: View {
   /// What the user picked or typed on the card and has not sent. BoardModel keeps one per card, so it outlives the view.
   final class Draft: ObservableObject {
@@ -37,7 +37,7 @@ struct CardView: View {
   let card: Card
   @ObservedObject var draft: Draft
   /// Leaves out the tool call and the group message's text and targets,
-  /// which the Inbox's Details section shows.
+  /// which the Inbox's Details section shows. A `localStart` card shows everything with it too.
   var compact = false
   /// Offers Open Terminal beside a hook-closed card's caption, on an account
   /// card, and on a trust or new MCP servers card that only the terminal can answer. The Inbox
@@ -70,7 +70,7 @@ struct CardView: View {
       case .projectServers: projectServers
       case .mcp: mcpRequest
       case .script: scriptProposal
-      case .localStart: Text(verbatim: Triage.capitalized(card.reason)).font(.headline)
+      case .localStart: localStart
       }
       RefusalLabel(refusal: model.cardErrors[card.id])
     }
@@ -240,6 +240,67 @@ struct CardView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+  }
+
+  /// A session on a host wrote the request, and Allow starts exactly what the card shows. So it leaves out nothing with
+  /// `compact`, reads nothing as Markdown, and gives each value a `Text` of its own in a column of its own, where a value
+  /// that wraps can't read as another row. The prompt's box doesn't scroll, because a cut at the end of a line would
+  /// look like the prompt's end beside Allow.
+  @ViewBuilder
+  private var localStart: some View {
+    if let proposal = card.localStart?.value {
+      let starting = card.starting == true
+      let prompt = proposal.request.prompt
+      let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false).count
+      let characters = prompt.unicodeScalars.count
+      VStack(alignment: .leading, spacing: 8) {
+        Text(verbatim: "\(card.session) on \(proposal.host) asks to start a session on this Mac").font(.headline)
+          .fixedSize(horizontal: false, vertical: true)
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+          ForEach(proposal.settings, id: \.label) { row in
+            GridRow {
+              Text(verbatim: row.label).foregroundStyle(.secondary).fixedSize()
+              Text(verbatim: Self.leftToRight(row.value.printable))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        }
+        Text(
+          verbatim:
+            "Prompt: \(lines) \(lines == 1 ? "line" : "lines"), \(characters) \(characters == 1 ? "character" : "characters")"
+        )
+        .secondaryCaption()
+        Self.textBox(Self.leftToRight(prompt.printableLines), maxHeight: .infinity)
+        HStack {
+          Group {
+            // A copy without what sbd resolved on this Mac doesn't show what would start.
+            Button("Allow") { model.answer(card, behavior: "allow") }
+              .disabled(proposal.mac == nil)
+            Button("Deny") { model.answer(card, behavior: "deny") }
+          }
+          .disabled(starting)
+          Spacer()
+          if !starting { ExpiryLabel(ms: proposal.expires) }
+        }
+        Text(
+          starting
+            ? "Starting the session on this Mac…"
+            : "Nothing starts until you allow it. Read the whole prompt first, because the new session follows it on this Mac."
+        )
+        .secondaryCaption()
+        .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  /// The text with each line laid out from the left. A line whose first letter is Hebrew or Arabic is otherwise laid out
+  /// from the right, and its parts show in another order than the one that Claude reads. Each line then starts with an
+  /// invisible left-to-right mark. Only the drawn text gets the marks, and ASCII text needs none.
+  static func leftToRight(_ text: String) -> String {
+    guard text.unicodeScalars.contains(where: { !$0.isASCII }) else { return text }
+    return text.split(separator: "\n", omittingEmptySubsequences: false).map { "\u{200E}\($0)" }.joined(separator: "\n")
   }
 
   static func textBox(_ text: String, maxHeight: CGFloat) -> some View { TextBox(text: text, maxHeight: maxHeight) }

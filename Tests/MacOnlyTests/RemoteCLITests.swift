@@ -141,7 +141,7 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
 
     let spawned = try sbd.boxSb(["spawn", "--repo", "o/n", "--branch", "b", "--prompt", "p", "--json"], env: claude)
     let made = try sbd.boxSb(["new", "~/repo2", "--json"], env: claude)
-    let toMac = try sbd.boxSb(["new", "~/repo2", "--host", "local", "--json"], env: claude)
+    let toMac = try sbd.boxSbInPane(parent.id, ["new", "~/repo2", "--host", "local", "--json"], env: claude)
     let relative = try sbd.boxSb(["new", "repo3", "--json"], env: claude)
 
     #expect(spawned.status == 0, "\(text(spawned))")
@@ -159,7 +159,9 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     let relativeCwd = JSON.parse(relative.stdout)?["cwd"]?.string
     #expect(relativeCwd.map(real) == real("\(sbd.boxHome)/repo3"), "\(relativeCwd ?? "")")
     #expect(toMac.status == 1, "\(text(toMac))")
-    #expect(toMac.stderr.contains("a session on mini can start sessions only on mini"), "\(toMac.stderr)")
+    // The folder is one on the box, which names nothing on this Mac.
+    #expect(toMac.stderr.contains("owner/name"), "\(toMac.stderr)")
+    #expect(try sbd.get(parent.id).cards.isEmpty)
   }
 
   /// The first `sb new` loses its connection after sbd made the session and before sbd answers. The box's tmux holds
@@ -289,16 +291,23 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     let rawSpawn = try sbd.sendLine(
       Instance.requestLine("spawn", ["repository": "PostHog/posthog", "branch": "tester/kid", "prompt": "p"]),
       to: socket)
+    let start: [String: JSON] = ["repository": "PostHog/posthog", "branch": "tester/kid", "prompt": "p"]
+    let onMac = ["PostHog/posthog", "--branch", "tester/kid", "--prompt", "p", "--host", "local", "--json"]
+    let cliNewOnMac = try sbd.perSessionSb(Instance.boxWorkspace, ["new"] + onMac, env: claude)
+    let cliSpawnOnMac = try sbd.perSessionSb(Instance.boxWorkspace, ["spawn", "--repo"] + onMac, env: claude)
+    let rawAsk = try sbd.sendLine(Instance.requestLine("local-start-ask", start), to: socket)
+    let rawPending = try sbd.sendLine(Instance.requestLine("local-start-pending", ["card": 1]), to: socket)
 
-    for r in [cliNew, cliSpawn] {
+    for r in [cliNew, cliSpawn, cliNewOnMac, cliSpawnOnMac] {
       #expect(r.status == 1, "\(text(r))")
       #expect(r.stderr.contains(boxSocketRefusal), "\(r.stderr)")
     }
-    for answer in [rawNew, rawSpawn] {
+    for answer in [rawNew, rawSpawn, rawAsk, rawPending] {
       #expect(answer?["ok"] == false, "\(answer?.text ?? "no answer")")
       #expect(answer?["error"]?.string?.contains(boxSocketRefusal) == true, "\(answer?.text ?? "no answer")")
     }
     #expect(try sbd.client.sessions().map(\.id) == [a])
+    #expect(try sbd.get(a).cards.isEmpty)
     #expect(sbd.hogliLog().count == runs)
   }
 }

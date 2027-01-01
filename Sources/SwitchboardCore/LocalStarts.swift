@@ -251,7 +251,8 @@ public struct LocalStartProposal: Codable, Equatable, Sendable {
   /// Everything that the card shows, with the prompt last.
   public var rows: [Row] { settings + [Row(label: "Prompt", value: request.prompt)] }
 
-  private var settings: [Row] {
+  /// The rows above the prompt.
+  public var settings: [Row] {
     let base = mac.map { "\($0.baseRef) (\($0.baseCommit))" } ?? request.base
     let account = mac.map { "\(Account.name(ofFolder: $0.account)) (\($0.account))" }
     let arguments = mac.flatMap { $0.claudeArgs.isEmpty ? nil : $0.claudeArgs.map(shellWord).joined(separator: " ") }
@@ -299,6 +300,15 @@ public struct LocalStartStatus: Codable, Equatable, Sendable {
   public init(pending: Int64, decision: LocalStartDecision) {
     self.pending = pending
     self.decision = decision
+  }
+}
+
+extension Client {
+  /// Asks sbd about the request every 0.5 s until it is decided or `timeout` seconds pass, and returns the last status.
+  public func awaitLocalStart(_ id: Int64, timeout: TimeInterval) throws -> LocalStartStatus {
+    try awaitDecision("local-start-pending", card: id, timeout: timeout) { (status: LocalStartStatus) in
+      status.decision != .pending
+    }
   }
 }
 

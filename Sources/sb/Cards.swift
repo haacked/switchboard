@@ -122,8 +122,10 @@ func answer(_ command: String, _ a: Args) {
     return print("\(status.decision.rawValue). \(status.name): \(Manager.serversText(status.loaded))".printable)
   }
   if result["pending"] != nil {
-    let status = decode(result, as: ScriptProposalStatus.self)
-    return print("\(status.decision.rawValue)\(status.schedule.map { ": schedule \($0)" } ?? "")")
+    // A script proposal and a request to start a session on this Mac both answer with a decision. Only the script has a
+    // schedule.
+    let schedule = result["schedule"]?.string.map { ": schedule \($0)" } ?? ""
+    return print("\(result["decision"]?.string ?? "")\(schedule)".printable)
   }
   print(result["delivery"]?.string ?? "answered")
 }
