@@ -198,6 +198,21 @@ import Testing
 
     #expect(try JSON(encoding: made)["guarded"] == stored)
   }
+
+  /// A start can wait for a host after it made the link, and an update can land meanwhile.
+  @Test func aGuardedStartIsRefusedOnceTheManifestNoLongerGuardsIt() throws {
+    let source = try approvedSource(["link": ["start": [["tool": "take_ticket"]]]])
+    let item = WorkItem(source: source.id, id: "T-1", title: "Rotate the key")
+    var link = try #require(
+      try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"), takeover: nil))
+    link.guarded = true
+
+    let error = #expect(throws: LinkRefused.self) {
+      _ = try source.linkStep(.start(takeover: nil), link, LinkPass())
+    }
+
+    #expect(error?.description.contains("changed during the start") == true, "\(error?.description ?? "sent")")
+  }
 }
 
 // MARK: - Conditions, results, and the note

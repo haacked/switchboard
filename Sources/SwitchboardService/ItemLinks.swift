@@ -174,7 +174,8 @@ final class ItemLinks: @unchecked Sendable {
     } catch let refusal as LinkRefused {
       try delete(link)
       return .refused(refusal.underlying)
-    } catch let unknown as LinkUnknown where !unknown.canFindOut {
+    } catch let unknown as LinkUnknown where !link.isGuarded {
+      // Only the item of a guarded link says later whether the call ran.
       try delete(link)
       throw unknown.underlying
     } catch {
@@ -380,7 +381,11 @@ final class ItemLinks: @unchecked Sendable {
     }
     guard !items.isEmpty else { return }
     let pass = LinkPass()
-    for item in items { settle(item, pass) }
+    for item in items {
+      // A removal settles the guarded links itself within its time limit, and a later pass settles the rest.
+      guard service.queue.sync(execute: { removals == 0 }) else { return }
+      settle(item, pass)
+    }
   }
 
   /// Moves the item's record one step toward its end. When that ends the link without a release, it returns why the item

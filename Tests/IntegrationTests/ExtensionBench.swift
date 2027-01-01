@@ -186,7 +186,7 @@ final class ExtensionBench {
   func manifest(_ changes: [String: JSON] = [:]) -> JSON {
     let base: [String: JSON] = [
       "schema": 1, "id": .string(Self.id), "name": "Tickets", "version": "1.0.0",
-      "server": ["transport": "http", "url": .string(fake.url.absoluteString), "auth": "none"],
+      "server": server([:]),
       "list": [
         "tool": "list_tickets", "rows": "$.tickets", "total": "$.count",
         "views": [

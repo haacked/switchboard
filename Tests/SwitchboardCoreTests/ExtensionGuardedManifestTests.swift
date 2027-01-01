@@ -125,12 +125,7 @@ enum GuardedSamples {
 
   @Test(arguments: missingParts + callsWithoutTheClaim + badValues)
   func aGuardedLinkThatSbdCannotGuardIsRefusedByName(_ change: ManifestChange) throws {
-    let json = try change.manifest()
-
-    let error = #expect(throws: APIError.self) { _ = try decode(json) }
-
-    let message = error?.description ?? "accepted"
-    for text in change.named { #expect(message.contains(text), "\(message)") }
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   /// The same calls are good in a link without `guarded`.

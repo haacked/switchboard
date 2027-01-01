@@ -106,8 +106,6 @@ struct LinkRefused: Error, CustomStringConvertible {
 /// The call may have run.
 struct LinkUnknown: Error, CustomStringConvertible {
   var underlying: any Error
-  /// Whether a later read of the item can tell whether the call ran. The record of a start stays only then.
-  var canFindOut: Bool
   var description: String { "\(underlying)" }
 }
 

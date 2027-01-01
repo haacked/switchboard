@@ -55,7 +55,7 @@ sb pause <session> --reason "waiting on Slack" --until <slack thread link> --rem
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb pause $SB_SESSION_ID --until "#1190"   # inside a session: pauses it when its turn ends; sb resume cancels that until then
 sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself. When the session's worktree is gone, this makes it again and puts back the files that sbd saved from it
-sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay; waits while sbd releases the session's claim in a tracker that guards its claims
+sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay; for an item of an extension whose manifest sets link.guarded, waits while sbd tries to release the session's claim (see extensions.md)
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
 sb rm <session> --worktree   # also deletes its worktree and the files that sbd saved from it, and stops every detached process left in it, whoever started it
 sb rm $SB_SESSION_ID --worktree   # inside a session: checks the worktree now and removes the session when its turn ends; a new prompt, a message, or sb resume cancels that

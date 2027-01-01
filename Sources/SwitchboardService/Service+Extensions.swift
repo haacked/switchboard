@@ -64,7 +64,7 @@ extension Service {
       guard claims == 0 || force else {
         let (what, them) = claims == 1 ? ("1 claim", "it") : ("\(claims) claims", "them")
         throw APIError(
-          "sbd can't release \(what) of \(id) yet, so it removed nothing. It keeps trying. sb ext rm \(id) --force removes the extension now and leaves \(them) in the tracker"
+          "sbd can't release \(what) of \(id) yet, so the extension stays installed. Its sessions stay too, but sbd is giving up their claims, and it keeps trying. sb ext rm \(id) --force removes the extension now and leaves \(them) in the tracker"
         )
       }
       let dropped = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }

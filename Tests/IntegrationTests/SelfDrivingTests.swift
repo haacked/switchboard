@@ -775,14 +775,7 @@ extension SelfDrivingHarness {
     return try #require(answer.started)
   }
 
-  /// The text of the op's reply, or "failed" and its error.
-  func outcome(_ op: String, _ args: [String: JSON]) -> String {
-    do {
-      return "ok \(try sbd.client.call(op, args, timeout: 60).text)"
-    } catch {
-      return "failed \(error)"
-    }
-  }
+  func outcome(_ op: String, _ args: [String: JSON]) -> String { sbd.outcome(op, args, timeout: 60) }
 
   func sessions() throws -> [SessionSummary] { try sbd.client.sessions() }
 
@@ -819,6 +812,15 @@ extension SelfDrivingHarness {
 }
 
 extension Instance {
+  /// "ok" and the text of the op's reply, or "failed" and its error.
+  func outcome(_ op: String, _ args: [String: JSON], timeout: TimeInterval) -> String {
+    do {
+      return "ok \(try client.call(op, args, timeout: timeout).text)"
+    } catch {
+      return "failed \(error)"
+    }
+  }
+
   /// Gives the session's branch an open PR of PostHog/posthog on the fake GitHub and polls until the session shows it.
   /// `url` replaces the PR's github.com URL.
   func givePostHogPR(

@@ -342,11 +342,7 @@ private func answer(_ assignee: JSON?) -> JSON {
 
   @Test(arguments: refused)
   func aHolderThatSbdCannotUseIsRefused(_ change: ManifestChange) throws {
-    let json = try change.manifest()
-
-    let error = #expect(throws: APIError.self) { _ = try decode(json) }
-
-    #expect(error?.description.contains(change.named[0]) == true, "\(error?.description ?? "accepted")")
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   /// `you` alone needs no claim.
@@ -367,8 +363,7 @@ private func answer(_ assignee: JSON?) -> JSON {
     if place == .linkTakeover {
       #expect(try decode(json).takesOver)
     } else {
-      let error = #expect(throws: APIError.self) { _ = try decode(json) }
-      #expect(error?.description.contains("{holder.claim}") == true, "\(error?.description ?? "accepted")")
+      expectRefused(json, naming: ["{holder.claim}"])
     }
   }
 
@@ -376,9 +371,7 @@ private func answer(_ assignee: JSON?) -> JSON {
   func noTextValueGetsTheClaim(_ place: TextPlace) throws {
     let json = HolderSamples.linked.replacing(place.path, with: ["text": "x {holder.claim}"])
 
-    let error = #expect(throws: APIError.self) { _ = try decode(json) }
-
-    #expect(error?.description.contains("{holder.claim}") == true, "\(error?.description ?? "accepted")")
+    expectRefused(json, naming: ["{holder.claim}"])
   }
 
   // MARK: The approval

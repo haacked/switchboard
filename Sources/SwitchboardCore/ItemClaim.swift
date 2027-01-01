@@ -55,14 +55,15 @@ extension ItemLink {
     }
     let notYet = ItemClaim.Verdict.unclear("the item shows no claim of sbd's, and sbd's claim may still land")
     guard let held else { return moment == .later(canLand: false) ? .notSbds(holder: nil) : notYet }
-    let isNotSbds: ItemClaim.Verdict =
+    let verdictOnAnotherClaim: ItemClaim.Verdict =
       moment == .later(canLand: true) ? notYet : .notSbds(holder: held.holder)
     if let id, id == takenFrom {
-      return moment == .start ? .unclear("the answer still names the claim that sbd takes over") : isNotSbds
+      return moment == .start
+        ? .unclear("the answer still names the claim that sbd takes over") : verdictOnAnotherClaim
     }
-    if held.holder.isSomeoneElse { return isNotSbds }
+    if held.holder.isSomeoneElse { return verdictOnAnotherClaim }
     switch held.isOurs {
-    case false?: return isNotSbds
+    case false?: return verdictOnAnotherClaim
     case nil: return .unclear("the answer doesn't say whether the claim is sbd's")
     case true?:
       return usable.map { .sbds(id: $0) } ?? .unclear("the answer names sbd's claim without an id that sbd can use")

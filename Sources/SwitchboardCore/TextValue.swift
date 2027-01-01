@@ -69,6 +69,9 @@ struct TextValue: Equatable, Sendable {
     return (isList ? JSON.array(sources.map(\.json)) : sources[0].json).text
   }
 
+  /// Whether the manifest writes a text itself, which can hold settings.
+  var hasTemplate: Bool { sources.contains { if case .template = $0 { true } else { false } } }
+
   private var plainPath: JSONPath? {
     if !isList, case .path(let path) = sources[0] { path } else { nil }
   }

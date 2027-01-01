@@ -615,6 +615,7 @@ private struct WorkItemActions: View {
     }
     .announcesRefusal(state.actionError)
     .announcesRefusal(problems)
+    .onChange(of: state.actionResults) { old, new in announceResults(new, since: old) }
     .confirmationDialog(
       confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
       titleVisibility: .visible, presenting: confirming
@@ -622,6 +623,14 @@ private struct WorkItemActions: View {
       Button(action.title) { model.runItemAction(action, on: item) }
     } message: { action in
       Text(verbatim: action.confirm ?? "")
+    }
+  }
+
+  /// Tells VoiceOver that an action went through. `problems` announces a result with a problem.
+  private func announceResults(_ new: [String: WorkItemActionResult], since old: [String: WorkItemActionResult]) {
+    for action in source.actions {
+      guard old[action.id] == nil, let result = new[action.id], result.problem == nil else { continue }
+      AccessibilityNotification.Announcement("\(action.title) went through. Open shows what it started").post()
     }
   }
 
@@ -688,6 +697,8 @@ private struct WorkItemStart: View {
         )
         .secondaryCaption()
         if let caption = source.sessionServerCaption { Text(verbatim: caption).secondaryCaption() }
+      } else if let why = state.detail?.startRefusal, model.itemHolder(item) == nil, state.startError == nil {
+        Text(verbatim: why).secondaryCaption().textSelection(.enabled)
       }
       if let error = state.startError {
         let takeover = model.failedTakeover(of: item)

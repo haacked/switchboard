@@ -58,6 +58,8 @@ private final class CountingSource: WorkItemSource {
   private let links: SourceDescriptor.Links?
   private let startNeedsDetail: Bool?
   private let ignoresCase: Bool
+  /// Whether each start gets a link.
+  private let makesLink: Bool
   /// Runs in each action, after it is counted.
   private let acting: @Sendable () throws -> Void
   private let answer: @Sendable (String) throws -> WorkItemDetail
@@ -67,7 +69,8 @@ private final class CountingSource: WorkItemSource {
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
     total: Int? = nil, id: String = fixtureId, actionError: String? = nil, links: SourceDescriptor.Links? = nil,
-    startNeedsDetail: Bool? = nil, ignoresCase: Bool = false, acting: @escaping @Sendable () throws -> Void = {},
+    startNeedsDetail: Bool? = nil, ignoresCase: Bool = false, makesLink: Bool = false,
+    acting: @escaping @Sendable () throws -> Void = {},
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -84,6 +87,7 @@ private final class CountingSource: WorkItemSource {
     self.links = links
     self.startNeedsDetail = startNeedsDetail
     self.ignoresCase = ignoresCase
+    self.makesLink = makesLink
     self.acting = acting
     self.answer = answer
   }
@@ -108,6 +112,11 @@ private final class CountingSource: WorkItemSource {
   func refresh(olderThan ms: Int64) {
     log.withLock { $0.refreshAges.append(ms) }
     if let refreshed { shownViews.withLock { $0 = refreshed } }
+  }
+
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink? {
+    guard makesLink else { return nil }
+    return ItemLink(source: id, itemId: item.id, server: "http://127.0.0.1:1/mcp", state: .starting, createdMs: nil)
   }
 
   func detail(id: String) throws -> WorkItemDetail {
@@ -708,21 +717,6 @@ private let writes: [(op: String, args: [String: JSON])] = [
 
 // MARK: - Conditions
 
-/// Holds a call of a source until the test opens it.
-private final class CallGate: Sendable {
-  private let entered = DispatchSemaphore(value: 0)
-  private let opened = DispatchSemaphore(value: 0)
-
-  func pass() throws {
-    entered.signal()
-    guard opened.wait(timeout: .now() + 30) == .success else { throw APIError("the gate stayed closed") }
-  }
-
-  func waitForCall() throws { try #require(entered.wait(timeout: .now() + 20) == .success, "no call came") }
-
-  func open() { opened.signal() }
-}
-
 /// What the state of an item in its tracker allows. The sources here say it in the detail, as a manifest's `when` does.
 @Suite struct ItemsConditionServiceTests {
   private static let run = SourceDescriptor.Action(id: "run", title: "Run", needsDetail: true)
@@ -850,7 +844,7 @@ private final class CallGate: Sendable {
 
   /// Holds a first request in the source, and gives its answer once `body` ended.
   private func whileHeld(
-    _ first: ItemRequest, on id: String, at gate: CallGate, _ service: Service, _ body: () throws -> Void
+    _ first: ItemRequest, on id: String, at gate: Gate, _ service: Service, _ body: () throws -> Void
   ) throws -> Response {
     nonisolated(unsafe) let service = service
     let answer = OSAllocatedUnfairLock<Response?>(initialState: nil)
@@ -862,7 +856,7 @@ private final class CallGate: Sendable {
     }
     do {
       defer { gate.open() }
-      try gate.waitForCall()
+      try gate.waitForEntry()
       try body()
     }
     try #require(done.wait(timeout: .now() + 20) == .success, "the first request never ended")
@@ -870,7 +864,7 @@ private final class CallGate: Sendable {
   }
 
   /// A source that holds each start in its read, and each run in the action itself.
-  private func heldSource(_ first: ItemRequest, _ gate: CallGate, ignoresCase: Bool = false) -> CountingSource {
+  private func heldSource(_ first: ItemRequest, _ gate: Gate, ignoresCase: Bool = false) -> CountingSource {
     CountingSource(
       items: [listed("ab-1")], actions: [Self.run] + snooze, ignoresCase: ignoresCase,
       acting: { if first == .run { try gate.pass() } },
@@ -885,7 +879,7 @@ private final class CallGate: Sendable {
     ["ab-1", "AB-1"])
   func aRunAndAStartOfOneItemExcludeEachOther(_ requests: (ItemRequest, ItemRequest), _ spelling: String) throws {
     let (first, second) = requests
-    let gate = CallGate()
+    let gate = Gate()
     try withItems(heldSource(first, gate, ignoresCase: true)) { service, source in
       let answer = try whileHeld(first, on: "ab-1", at: gate, service) {
         let before = source.calls
@@ -900,7 +894,7 @@ private final class CallGate: Sendable {
   }
 
   @Test(.timeLimit(.minutes(1))) func anIdInAnotherCaseIsAnotherItemWhenTheCaseCounts() throws {
-    let gate = CallGate()
+    let gate = Gate()
     try withItems(heldSource(.run, gate)) { service, source in
       let answer = try whileHeld(.run, on: "ab-1", at: gate, service) {
         let other = ItemRequest.start.send(service, "AB-1")
@@ -914,7 +908,7 @@ private final class CallGate: Sendable {
   }
 
   @Test(.timeLimit(.minutes(1))) func anActionWithoutAConditionRunsDuringAStart() throws {
-    let gate = CallGate()
+    let gate = Gate()
     try withItems(heldSource(.start, gate)) { service, source in
       _ = try whileHeld(.start, on: "ab-1", at: gate, service) {
         #expect(Self.act(service, "snooze", on: "ab-1").ok)
@@ -1762,16 +1756,18 @@ private final class CountingCredential: ExtensionCredential {
   /// sbd still has to tell the tracker about a session that is gone, whose link an update left in the old spelling.
   @Test(arguments: [true, false])
   func aLinkSavedInAnotherCaseStopsAStart(_ ignoresCase: Bool) throws {
-    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)]) { service, _ in
-      let source = try #require(service.itemSources[SampleExtension.id])
-      let links = try #require(service.links(of: SampleExtension.id))
+    let source = CountingSource(items: [listed("ab-1")], ignoresCase: ignoresCase, makesLink: true) {
+      WorkItemDetail(item: listed($0))
+    }
+    try withItems(source) { service, _ in
       let link = ItemLink(
-        source: SampleExtension.id, itemId: "AB-1", server: "http://127.0.0.1:1/mcp", state: .ending, createdMs: 1)
+        source: fixtureId, itemId: "AB-1", server: "http://127.0.0.1:1/mcp", state: .ending, createdMs: 1)
       try service.queue.sync { try service.store.save(link: link) }
 
-      func check() throws { try links.requireNoRecord { source.itemId($0) == "ab-1" } }
+      let answer = ask(service, "items-start", ["source": .string(fixtureId), "id": "ab-1"])
 
-      if ignoresCase { #expect(throws: APIError.self) { try check() } } else { try check() }
+      let expected = ignoresCase ? "sbd still has to tell" : Followup.missingCheckout
+      #expect(answer.error?.contains(expected) == true, "\(answer.error ?? "ok")")
     }
   }
 }

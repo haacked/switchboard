@@ -1416,6 +1416,9 @@ enum TemplatePlace: String, CaseIterable, Sendable {
       .init("another default", ["settings", 0, "default"], "ops", in: withDefault),
       .init("no default", ["settings", 0, "default"], nil, in: withDefault),
       .init("a default that nothing uses", ["settings", 1, "default"], "north", in: unusedRegion),
+      .init("a text in place of the item's url", ["item", "url"], writtenURL),
+      .init(
+        "another text for the item's url", ["item", "url", 1, "text"], "https://other.example.com", in: withWrittenURL),
     ] + conditionChanges
 
   /// The keys that say when a start or an action may run, what an action answers, and what every session reads first.
@@ -1442,6 +1445,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     ]
   }()
 
+  private static let writtenURL: JSON = ["$.link", ["text": "https://tickets.example.com/{item.id}"]]
+  private static let withWrittenURL = fullManifest.replacing(["item", "url"], with: writtenURL)
   private static let unusedRegion = fullManifest.replacing(["list", "views", 1], with: nil)
   private static let hiddenFromHosts = fullManifest.replacing(["hostsMayRead"], with: false)
   /// The list and a header use the setting.
@@ -1504,6 +1509,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the version", ["version"], "2.0.0"), .init("the name", ["name"], "Acme Tickets"),
     .init("a view's title", ["list", "views", 0, "title"], "Still open"),
     .init("an item path", ["item", "title"], "$.headline"),
+    .init("the path of the item's url", ["item", "url"], "$.parent.link"),
     .init("sessionMcp false without a sign-in", ["sessionMcp"], false, in: smallManifest),
     .init("sessionMcp false with an API key", ["sessionMcp"], false),
     .init("sessionMcp false with a browser sign-in", ["sessionMcp"], false, in: oauthManifest),
@@ -1552,6 +1558,13 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   @Test(arguments: otherChanges)
   func theHashStaysForAChangeThatGrantsNothing(_ change: ManifestChange) throws {
     #expect(try hash(change.manifest()) == hash(change.base))
+  }
+
+  @Test func theLinesShowTheItemsURLThatTheManifestWrites() throws {
+    let lines = try decode(Self.withWrittenURL).permissions.lines
+
+    #expect(
+      lines.contains { $0.contains("item.url") && $0.contains("https://tickets.example.com/{item.id}") }, "\(lines)")
   }
 
   @Test func theHashStaysForAnotherLayoutOfTheSameFile() throws {

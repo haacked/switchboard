@@ -155,8 +155,7 @@ extension ManifestSource {
       let next =
         isClaim ? "releases its claim if it finds one" : "can't find out, so check the item in \(manifest.name)"
       throw LinkUnknown(
-        underlying: APIError("\(unknown). sbd can't tell whether \(call.tool) ran, and \(next)"),
-        canFindOut: unknown.canFindOut)
+        underlying: APIError("\(unknown). sbd can't tell whether \(call.tool) ran, and \(next)"))
     }
     let token = at.done == 0 ? startToken?.text(in: answer) : nil
     if isClaim, let holder = try otherHolder(in: answer, token, link) { return .heldBy(holder) }
@@ -177,8 +176,7 @@ extension ManifestSource {
   private func otherHolder(in answer: JSON, _ token: String?, _ link: ItemLink) throws -> WorkItemHolder? {
     func unknown(_ why: String) -> LinkUnknown {
       LinkUnknown(
-        underlying: APIError("\(manifest.name) answered the start, and \(why), so sbd started no session"),
-        canFindOut: link.isGuarded)
+        underlying: APIError("\(manifest.name) answered the start, and \(why), so sbd started no session"))
     }
     let claim = manifest.claim(on: link.itemId, in: answer, values: values(of: link))
     switch link.verdict(on: claim, .start) {
@@ -216,8 +214,7 @@ extension ManifestSource {
     }
     if refusal.isDefinite { throw LinkRefused(underlying: said) }
     throw LinkUnknown(
-      underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"),
-      canFindOut: link.isGuarded)
+      underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"))
   }
 
   /// Reads the item and decides with `ItemLink.verdict`. While the item shows no claim of sbd's, a record whose claim
@@ -354,11 +351,11 @@ extension ManifestSource {
     _ call: Call, _ values: [String: String], _ at: ItemLink.Progress, _ link: ItemLink
   ) throws -> JSON {
     var gotUnauthorized = false
-    let isFirstTry = Self.isClaim(link) && !at.unsure
+    let isFirstClaimTry = Self.isClaim(link) && !at.unsure
     func refusal(_ said: APIError, _ text: String?) -> ToolRefusal {
       // Only the server's own words count, not the ones that sbd puts around them.
       let isListed = text.map { manifest.link?.refusals.contains(where: $0.contains) == true } ?? false
-      return ToolRefusal(said: said, isDefinite: isFirstTry && isListed)
+      return ToolRefusal(said: said, isDefinite: isFirstClaimTry && isListed)
     }
     do {
       return try answer(call.tool, ExtensionManifest.arguments(call.args, values), of: link, isRead: false) { ask in
@@ -379,19 +376,19 @@ extension ManifestSource {
             // `connected` renews the sign-in after this error.
             gotUnauthorized = true
             throw error
-          case .http(status: 403, _) where isFirstTry: throw LinkRefused(underlying: said)
+          case .http(status: 403, _) where isFirstClaimTry: throw LinkRefused(underlying: said)
           case .http(let status, let body)
           where link.isGuarded && (400..<500).contains(status)
             && (Self.isClaim(link) || ![408, 429].contains(status)):
             throw refusal(said, body)
-          default: throw LinkUnknown(underlying: said, canFindOut: link.isGuarded)
+          default: throw LinkUnknown(underlying: said)
           }
         }
       }
     } catch let error where gotUnauthorized {
-      if isFirstTry { throw LinkRefused(underlying: error) }
+      if isFirstClaimTry { throw LinkRefused(underlying: error) }
       // A server behind a proxy can answer 401 after the tool ran.
-      throw LinkUnknown(underlying: error, canFindOut: link.isGuarded)
+      throw LinkUnknown(underlying: error)
     }
   }
 

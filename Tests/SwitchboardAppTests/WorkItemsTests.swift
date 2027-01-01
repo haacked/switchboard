@@ -1982,6 +1982,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
     model.startItem(item("A"), takeover: own)
 
+    #expect(!model.itemState(item("A")).starting)
     #expect(starts(sent).isEmpty)
   }
 
@@ -2569,6 +2570,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
     #expect(!model.offersItemAction(Self.run, on: worked))
     model.runItemAction(Self.run, on: worked)
+    #expect(state(model).runningAction == nil)
     #expect(!sent.ops.contains("items-do"))
     #expect(model.offersItemAction(Self.snooze, on: worked))
   }
@@ -2612,6 +2614,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     model.loadItem(item("A"))
     await settle { state(model).detailError != nil }
 
+    #expect(state(model).detailError != nil)
     #expect(!model.showsItemStart(item("A")))
     #expect(!offersRun(model))
   }
@@ -2644,6 +2647,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(!offersRun(model))
     #expect(state(model).actionError == nil)
     model.runItemAction(Self.run, on: item("A"))
+    #expect(state(model).runningAction == nil)
     #expect(sent.ops.count { $0 == "items-do" } == 1)
   }
 
@@ -2705,6 +2709,29 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(model.currentItem(of: "fixture")?.id == (needsDetail ? "A" : "B"))
   }
 
+  /// The pane then shows only the kept copy of the item.
+  @Test func aStartedItemThatLeftTheListKeepsItsSessionWhileItLasts() async throws {
+    let (model, _) = try model(Self.detail())
+    let answer = try JSON(encoding: ItemStart(started: needsItem("s1")))
+    model.send = { op, _ in op == "items-start" ? answer : .null }
+    model.startItem(item("A"))
+    await settle { !state(model).starting }
+    try #require(state(model).startError == nil)
+    model.apply(itemList: list([item("B")]), for: openPage)
+
+    let shown = try #require(model.currentItem(of: "fixture"))
+    #expect(shown.id == "A")
+    #expect(model.itemSession(shown) == "s1")
+    #expect(!model.showsItemStart(shown))
+
+    model.apply(.success([needsItem("s1")]), followups: nil)
+    model.apply(.success([]), followups: nil)
+
+    let left = try #require(model.currentItem(of: "fixture"))
+    #expect(left.id == "A")
+    #expect(model.itemSession(left) == nil)
+  }
+
   @Test func theFocusCanLeaveADroppedItem() async throws {
     let (model, sent) = try model(Self.detail(), reads: [Self.detail(isRefused: true)])
     await act(model, sent)
@@ -2760,6 +2787,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(state(model).actionError == "timed out")
     #expect(!offersRun(model), "the read is on its way")
     model.runItemAction(Self.run, on: item("A"))
+    #expect(state(model).runningAction == nil)
     #expect(sent.ops.count { $0 == "items-do" } == 1)
 
     gate.signal()

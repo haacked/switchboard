@@ -50,7 +50,8 @@ import Testing
     #expect(defaults == ["tags", "app"])
   }
 
-  /// A text that the built-in tab takes for a refused claim, and no other, makes a start of the extension definite.
+  /// sbd takes these texts for a definite refusal of a start. They are texts that the built-in tab takes for a refused
+  /// claim, and no others.
   @Test func theRefusalsAreTheTextsOfTheBuiltInTab() throws {
     let refusals = try #require(manifest.permissions.refusals)
     #expect(refusals.count == 4)

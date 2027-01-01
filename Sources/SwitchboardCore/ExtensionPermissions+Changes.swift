@@ -135,6 +135,10 @@ extension ExtensionPermissions {
           Section(title: "what sbd checks before it takes an item or gives it back", rows: places(checks)))
       }
     }
+    if let itemURL {
+      sections.append(
+        Section(title: "where an item's link goes", rows: [.source(place: "item.url", value: itemURL)]))
+    }
     if let startWhen {
       // Only a set with a holder and with calls for a start or a takeover has these checks.
       let takesOver = linkSources?.checks != nil && (hasTakeover || startTakesOver)

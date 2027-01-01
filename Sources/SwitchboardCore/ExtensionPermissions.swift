@@ -96,6 +96,9 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var guarded: Bool?
   /// The texts of an error after which sbd forgets a start of a guarded link. nil without one.
   public var refusals: [String]?
+  /// Where an item's link goes, when the manifest writes a part of it. nil for a URL that only the answer gives, and for
+  /// one that `linkSources` holds.
+  public var itemURL: String?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.
@@ -136,6 +139,7 @@ extension ExtensionManifest {
       readHeaders: requests.readHeaders.nilIfEmpty, command: requests.command,
       defaults: defaults.nilIfEmpty, hostsMayRead: hostsMayRead ? nil : false,
       startWhen: start.when.map(ExtensionPermissions.Condition.init), startNote: start.note,
-      guarded: link?.isGuarded == true ? true : nil, refusals: link?.refusals.nilIfEmpty)
+      guarded: link?.isGuarded == true ? true : nil, refusals: link?.refusals.nilIfEmpty,
+      itemURL: linkSources?.values["item.url"] == nil ? item.url.flatMap { $0.hasTemplate ? $0.text : nil } : nil)
   }
 }

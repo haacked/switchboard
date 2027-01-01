@@ -144,6 +144,18 @@ private let minute: Int64 = 60_000
     #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
   }
 
+  /// The texts in `refusals` also count in a JSON-RPC error, which FakeMCP answers for a tool that it doesn't have.
+  @Test func aStartThatAJSONRPCErrorRefusesDropsItsRecordAtOnce() throws {
+    let start: JSON = [["tool": "missing_tool", "args": ["key": "{item.id}"]]]
+    let (b, tickets) = try bench(GuardedTickets.manifest(["start": start, "refusals": ["unknown tool"]]))
+
+    let error = b.startFailure("T-1")
+
+    #expect(error.contains("unknown tool missing_tool"), "\(error)")
+    #expect(try b.records().isEmpty)
+    #expect(tickets.ends("T-1").isEmpty)
+  }
+
   /// The tool ran, and sbd got no answer that says so.
   @Test func aStartWithoutAnAnswerIsEndedOnceAReadShowsItsClaim() throws {
     let (b, tickets) = try bench()
@@ -857,7 +869,7 @@ private let minute: Int64 = 60_000
     let desk = GuardedTickets.claim("C-DESK", agent: "Acme Desk")
     let (young, old): (Int64, Int64) = (5, 11)
     return [
-      // The test follows T-1, T-2, and T-3 further, which are the first three.
+      // The test follows T-1 to T-3 and T-9 to T-11 further, by their place here. Add new rows at the end.
       Left(what: "no claim yet, which lands later", minutes: young, outcome: .stays),
       Left(what: "no claim yet, which never lands", minutes: young, outcome: .stays),
       Left(what: "Ana's claim, soon after the start", minutes: young, claim: ana, outcome: .stays),
@@ -1087,7 +1099,7 @@ private let minute: Int64 = 60_000
     let forced = try b.sbd.run("ext", "rm", ExtensionBench.id, "--force")
     #expect(forced.status == 0, "\(text(forced))")
     #expect(forced.stdout.contains("Removed \(ExtensionBench.id)"), "\(text(forced))")
-    #expect(forced.stdout.contains("stay"), "\(text(forced))")
+    #expect(forced.stdout.contains("sbd's claim of 1 item can stay there."), "\(text(forced))")
     #expect(try b.infos().isEmpty)
     #expect(try b.records().isEmpty)
     #expect(tickets.claim("T-2") != nil)

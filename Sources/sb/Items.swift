@@ -45,7 +45,8 @@ func items(_ a: Args) {
     }
   case "do":
     takes(3)
-    let result = call("items-do", item().merging(["action": .string(words[2])]) { $1 }, timeout: 60)
+    // sbd can read the item before the action, and each of the two can take 30 seconds.
+    let result = call("items-do", item().merging(["action": .string(words[2])]) { $1 }, timeout: 120)
     if a.json { printJSON(result) } else { print("Ran \(words[2]) on \(words[1]).".printable) }
   case "release":
     takes(1)

@@ -221,12 +221,6 @@ extension Service {
     }
   }
 
-  /// `waitForGuardedReleases` for one removed session on the item of a source. The deletion of a session with a link
-  /// made the source's engine, so without an engine there is nothing to wait for.
-  func waitForGuardedRelease(of session: String, onItemOf source: String) throws {
-    try itemLinks.withLock { $0[source] }?.waitForReleases(of: [session])
-  }
-
   /// Settles the links of every source except Self-driving, whose own timer does that. It runs on the state queue.
   func settleItemLinks() {
     logFailure("can't read the links of the work items") {

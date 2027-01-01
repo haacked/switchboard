@@ -137,14 +137,7 @@ private struct ReportsBench {
 
   // MARK: Both
 
-  /// "ok" and the answer, or "failed" and the error.
-  func outcome(_ op: String, _ args: [String: JSON]) -> String {
-    do {
-      return "ok \(try sbd.client.call(op, args, timeout: 90).text)"
-    } catch {
-      return "failed \(error)"
-    }
-  }
+  func outcome(_ op: String, _ args: [String: JSON]) -> String { sbd.outcome(op, args, timeout: 90) }
 
   /// The one operation that called the tool about the report since `mark` requests. `kind` picks one kind of claim call.
   func operation(

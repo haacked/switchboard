@@ -155,13 +155,7 @@ private func closeRefusal(_ detail: WorkItemDetail) -> String? { detail.actionRe
 
   @Test(arguments: refusedConditions + refusedResults + refusedNotes + withoutADetail)
   func aManifestThatSbdCannotFollowIsRefused(_ change: ManifestChange) throws {
-    let json = try change.manifest()
-
-    let error = #expect(throws: APIError.self) { _ = try decode(json) }
-
-    for name in change.named {
-      #expect(error?.description.contains(name) == true, "\(error?.description ?? "accepted")")
-    }
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   @Test(arguments: [

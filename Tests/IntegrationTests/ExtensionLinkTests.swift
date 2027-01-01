@@ -731,6 +731,23 @@ import os
     #expect(b.calls("drop_ticket") == [["key": "T-1", "team": "infra"]])
   }
 
+  /// The record of a link from before sbd had `{item.shortId}` doesn't hold it.
+  @Test func anEndOfAnOldLinkFillsInTheShortId() throws {
+    let b = try bench()
+    let s = try linked(b)
+    try #require(try b.records().first?["values"]?["item.shortId"] == "t1")
+    let update = try b.sbd.sqlite("UPDATE item_links SET json = json_remove(json, '$.values.\"item.shortId\"')")
+    try #require(update.status == 0, "\(text(update))")
+    try #require(try b.records().first?["values"]?["item.shortId"] == nil)
+    let args: JSON = ["key": "{item.id}", "short": "{item.shortId}"]
+    try b.add(b.linked(["endWithoutPullRequest": [["tool": "drop_ticket", "args": args]]]))
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "short": "t1"]])
+  }
+
   /// The tracker keeps a claim in the project that the headers name, so a give-back with the settings of now would miss
   /// it. The region had no value at the start.
   @Test func anEndSendsTheHeadersOfTheStartAndReadsInASessionOfItsOwn() throws {

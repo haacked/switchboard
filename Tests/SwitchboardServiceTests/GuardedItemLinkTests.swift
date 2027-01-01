@@ -166,7 +166,7 @@ import os
   /// A start can wait minutes for a host after it made the link, and the claim can land for 10 minutes after its call.
   @Test func theRecordsAgeCountsFromWhenSbdWroteIt() throws {
     let other = try Self.link("ending", guarded: true, token: nil)
-    try withLink(other, answer: { _, _ in throw LinkUnknown(underlying: APIError("busy"), canFindOut: true) }) { b in
+    try withLink(other, answer: { _, _ in throw LinkUnknown(underlying: APIError("busy")) }) { b in
       b.settle()
       var link = try Self.link("starting", guarded: true, token: nil)
       link.took = nil
@@ -179,6 +179,38 @@ import os
 
       let created = try #require(try b.stored()?.createdMs)
       #expect(created >= before)
+    }
+  }
+
+  /// The removal drops every record after it counted them, so a start in between would leave a claim without one.
+  @Test func aStartDuringTheRemovalOfItsSourceIsRefused() throws {
+    let other = try Self.link("ending", guarded: true, token: nil)
+    try withLink(other, answer: { _, _ in .done() }) { b in
+      var link = try Self.link("starting", guarded: true, token: nil)
+      link.took = nil
+
+      try b.links.whileRemoving(tryingFor: 0) { _ in
+        let error = #expect(throws: APIError.self) {
+          _ = try b.links.begin(
+            link, takeover: nil, pass: LinkPass(), make: { throw APIError("no session") }, failed: { error, _ in error }
+          )
+        }
+        #expect(error?.description.contains("is removing") == true, "\(error?.description ?? "started")")
+      }
+
+      #expect(b.source.steps.isEmpty)
+    }
+  }
+
+  /// The background pass could otherwise wait for a stalled server long after the limit.
+  @Test func noEndBeginsAfterTheTimeLimitOfTheRemoval() throws {
+    try withLink(Self.link("held", guarded: true, token: "C-1", session: "w1"), answer: { _, _ in .done() }) { b in
+      try b.links.whileRemoving(tryingFor: 0) { remaining in
+        b.settle()
+
+        #expect(remaining == 1)
+        #expect(b.source.steps.isEmpty)
+      }
     }
   }
 

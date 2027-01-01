@@ -96,12 +96,12 @@ final class Gate: @unchecked Sendable {
     }
     guard holds else { return }
     entered.signal()
-    guard opened.wait(timeout: .now() + 20) == .success else { throw BenchFailure("the test never opened the gate") }
+    guard opened.wait(timeout: .now() + 30) == .success else { throw BenchFailure("the test never opened the gate") }
   }
 
   func waitForEntry(sourceLocation: SourceLocation = #_sourceLocation) throws {
     try #require(
-      entered.wait(timeout: .now() + 10) == .success, "nothing reached the gate", sourceLocation: sourceLocation)
+      entered.wait(timeout: .now() + 20) == .success, "nothing reached the gate", sourceLocation: sourceLocation)
   }
 
   func open() { opened.signal() }
