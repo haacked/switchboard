@@ -2205,7 +2205,8 @@ private func withStartingPane(
     exit 0
     """
   try writeStub("\(folder)/tmux", tmux)
-  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config, runtime: runtime) {
+  let host: [String: JSON] = ["tmux": .string("\(folder)/tmux"), "repos": ["o/r": "~/r"]]
+  try withReadyService(host: host, config: config, runtime: runtime) {
     _, service, facts in
     let cwd = "\(facts.home)/work"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -2734,6 +2735,9 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       try service.queue.sync {
         for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
       }
+      func ended() -> [Service.Entry] {
+        service.queue.sync { ["s1", "s2"].compactMap { service.entries[$0] }.filter { $0.session.pause == nil } }
+      }
       var checkedAgain = false
       if refusesFolderCheck {
         let check = RemoteShellProtocol.exists("\(facts.home)/work")
@@ -2743,29 +2747,29 @@ private func startCommands(_ facts: BoxFacts) -> Int {
         refuseNextStart(ssh)
       }
 
-      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+      for _ in 1...2 { try onQueue(service) { service.resolveDueWaits(now: nowMs()) } }
 
       try #require(ssh.ran)
-      #expect(!checkedAgain, "sbd checked the second folder behind the same busy shell")
+      #expect(!checkedAgain, "sbd checked a folder behind the same busy shell")
       #expect(startCommands(facts) == 0, "sbd tried the second start")
-      // The condition can stop being met before the host is free, so neither pause waits for it.
-      for id in ["s1", "s2"] {
-        let e = try #require(service.queue.sync { service.entries[id] })
-        #expect(e.session.pause == nil)
-        #expect(e.pending.count == 1)
-        #expect(e.resumeLaunch == .wait)
-      }
+      #expect(ended().count == (refusesFolderCheck ? 0 : 1))
+      #expect(ended().allSatisfy { $0.pending.count == 1 && $0.resumeLaunch == .wait })
 
-      for id in ["s1", "s2"] {
-        try onQueue(service) { service.relaunchIfDue(id, now: nowMs() + Service.relaunchRetryMs) }
-      }
-      #expect(startCommands(facts) == 2)
+      service.queue.sync { service.siteStates[.host("mini")]?.unsentStart?.at -= Service.relaunchRetryMs }
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+      #expect(ended().count == 2)
+      #expect(startCommands(facts) == (refusesFolderCheck ? 2 : 1))
     }
   }
 
-  /// A request of the GitHub poller also ends a pause or resolves a wait, and the last claude's pane can be unread.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false], [true, false])
-  func aHeldStartSendsTheHostNothing(ofPause: Bool, inRequest: Bool) throws {
+  /// Who ends a pause or resolves a wait while the host's starts are held.
+  enum Resolver: CaseIterable {
+    case tick, poller, client
+  }
+
+  /// The last claude's dead pane is unread, so a start would read it first.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false], Resolver.allCases)
+  func onlyAClientsResolveStartsClaudeDuringTheHold(ofPause: Bool, resolver: Resolver) throws {
     let ssh = AnswerHookSSH()
     let wait = Wait(id: "w1", kind: .manual, created: 1, then: .resume)
     try withStartingPane(
@@ -2782,22 +2786,63 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     ) { service, facts in
       service.queue.sync { service.noteUnsentStart("s1") }
       ssh.beforeSend(where: { _ in true }) { _ in }
+      var limit = resolver == .tick ? nil : HostReadLimit(seconds: 60)
+      limit?.isOwn = resolver == .poller
 
-      try onQueue(service) {
-        try HostReadLimit.$request.withValue(inRequest ? HostReadLimit(seconds: 60) : nil) {
-          if ofPause {
-            _ = try service.resumeOnCondition("s1", wait, outcome: "met")
-          } else {
-            _ = try service.deliver("s1", "go on", by: .sbd, trigger: .wait)
+      let result = Result {
+        try onQueue(service) {
+          try HostReadLimit.$request.withValue(limit) {
+            if ofPause {
+              _ = try service.resumeOnCondition("s1", wait, outcome: "met")
+            } else {
+              _ = try service.deliver("s1", "go on", by: .sbd, trigger: .wait)
+            }
           }
         }
       }
 
-      #expect(!ssh.ran, "sbd sent the host a command")
       let e = try entry(service)
-      #expect(e.session.pause == nil)
-      #expect(e.pending.count == 1)
-      #expect(e.resumeLaunch == .wait)
+      if resolver == .client {
+        try result.get()
+        #expect(startCommands(facts) == 1)
+      } else {
+        #expect(!ssh.ran, "sbd sent the host a command")
+        // A held pause stays, and a wait's message waits.
+        if ofPause { #expect(throws: HostUnread.self) { try result.get() } } else { try result.get() }
+        #expect((e.session.pause != nil) == ofPause)
+        #expect(e.pending.count == (ofPause ? 0 : 1))
+        #expect(e.resumeLaunch == (ofPause ? nil : .wait))
+      }
+    }
+  }
+
+  /// The read of the host that comes first changes no pane.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func thePollersResolveStartsNoClaudeDuringTheHold(ofDependency: Bool) throws {
+    try withStartingPane(
+      .missing, script: "exit 0",
+      {
+        $0.session.waits = [Wait(id: "w1", kind: .ci, created: 1, then: .resume)]
+        // The dependency's message goes only to a host that may read the PR's repo.
+        $0.facts.pr = PullRequest(id: "PR_1", number: 1, url: "https://github.com/o/r/pull/1", repo: "o/r")
+      }
+    ) { service, facts in
+      try service.queue.sync {
+        try service.store.save(service.entries["s1"]!.session)
+        service.noteUnsentStart("s1")
+      }
+
+      if ofDependency {
+        let args: JSON = ["session": "s1", "message": "merged", "dependencies": []]
+        let response = service.handleOnLargeStack(Request(op: "dependency-resolved", args: args))
+        #expect(response.ok, "\(response.error ?? "")")
+      } else {
+        _ = try service.resolveWait(session: "s1", wait: "w1", outcome: "passed", changedAt: nil, met: true)
+        #expect(try entry(service).session.waits?.isEmpty ?? true)
+      }
+
+      #expect(startCommands(facts) == 0)
+      #expect(try entry(service).pending.count == 1)
     }
   }
 
@@ -2868,14 +2913,9 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     try withQueuedStart(.missing, script: "exit 0") { service, facts in
       service.queue.sync {
         service.entries["s1"]?.session.cwd = "\(facts.home)/a\0b"
-        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "next", sent: nil)]
-        service.entries["s1"]?.resumeLaunch = .send
       }
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
-
-      let inADay = nowMs() + 86_400_000
-      #expect(Service.relaunchTrigger(try entry(service), now: inADay) == nil, "the tick would try the start again")
 
       let e = try entry(service)
       #expect(e.queuedSince == nil && e.unansweredStart == nil)
@@ -2885,7 +2925,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// The tick would otherwise try the start again each time.
+  /// Each tick would otherwise resolve the condition and try the start again.
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
   func aDueConditionWhoseStartCantBeSentEndsOnce(ofPause: Bool) throws {
     let wait = Wait(id: "w1", kind: .date, until: 1, created: 0, then: .resume)
@@ -2909,31 +2949,13 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       #expect(e.session.waits?.isEmpty ?? true)
       #expect(e.pending.count == 1)
       #expect(startCommands(facts) == 0)
-      #expect(Service.relaunchTrigger(try entry(service), now: nowMs() + 86_400_000) == nil)
-    }
-  }
 
-  /// The new message's start was only cut off, so the tick tries it again.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func aNewMessageEndsAFailureThatAllowsNoRetry(ofPause: Bool) throws {
-    let ssh = AnswerHookSSH()
-    try withStartingPane(.missing, script: "exit 0", runtime: ssh.runtime, { _ in }) { service, facts in
-      service.queue.sync { service.noteFailedRelaunch("s1", HostCommandInvalid(description: "NUL"), now: nowMs()) }
-      refuseNextStart(ssh)
-
+      // A correction of the launch input has to reach a later try.
       try onQueue(service) {
-        try HostReadLimit.$request.withValue(HostReadLimit(seconds: 60)) {
-          if ofPause {
-            service.entries["s1"]?.session.pause = Pause(by: .you, since: 1)
-            try service.unpause("s1", outcome: nil, message: "go on", trigger: .resume, by: .you, from: nil)
-          } else {
-            _ = try service.deliver("s1", "go on", by: .you, trigger: .send)
-          }
-        }
+        service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs)
+        service.entries["s1"]?.session.cwd = "\(facts.home)/work"
+        service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMaxMs)
       }
-
-      try #require(ssh.ran)
-      try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs) }
       #expect(startCommands(facts) == 1)
     }
   }

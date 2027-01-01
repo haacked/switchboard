@@ -383,8 +383,7 @@ public final class Service {
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
   func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
     let text = "\(error)"
-    // No retry can send such a command. A new message or a request of the user tries again.
-    var delay = error is HostCommandInvalid ? .max : Self.relaunchRetryMs
+    var delay = Self.relaunchRetryMs
     if let last = entries[id]?.relaunchFailure, sameError(last.error, text) {
       // Two waits can fail together, before any retry.
       let early = now - last.at < last.delayMs
@@ -394,12 +393,6 @@ public final class Service {
     }
     let launch = entries[id]?.facts.lastLaunch
     entries[id]?.relaunchFailure = RelaunchFailure(at: now, launch: launch, error: text, delayMs: delay)
-  }
-
-  /// Forgets a failure that allows no retry, because a launch succeeded or a new message waits. The caller records the
-  /// new message's own failure.
-  func endPermanentFailure(_ id: String) {
-    if entries[id]?.relaunchFailure?.delayMs == .max { entries[id]?.relaunchFailure = nil }
   }
 
   /// Foundation prints the address of an underlying error, which differs each time.
@@ -2843,8 +2836,7 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
-    // Any other `relaunchFailure` stays, so the delay grows when this claude exits early too.
-    endPermanentFailure(id)
+    // `relaunchFailure` stays, so the delay grows when this claude exits early too.
     let messageWaits = entries[id]?.pending.isEmpty == false
     entries[id]?.launchedForMessage = messageWaits
     entries[id]?.pasteBeganSinceLaunch = false
@@ -3205,7 +3197,6 @@ public final class Service {
   /// Makes the tick start the session's stopped claude for its queued message. As in `queueStart`, the first trigger
   /// stays, unless the user caused the new one and not the first.
   private func startForQueued(_ id: String, trigger: LaunchTrigger) {
-    endPermanentFailure(id)
     if let kept = entries[id]?.resumeLaunch, kept.userCaused || !trigger.userCaused { return }
     entries[id]?.resumeLaunch = trigger
   }

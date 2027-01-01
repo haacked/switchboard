@@ -283,7 +283,9 @@ extension Service {
     let request = Request(op: "resolve-wait", args: .object(args))
     let result = try prepared(request, origin: .mac) {
       let id = try lookup(request.args)
-      try resolve(id, waitId: wait, outcome: outcome, changedAt: changedAt, met: met)
+      try HostReadLimit.asOwn {
+        try resolve(id, waitId: wait, outcome: outcome, changedAt: changedAt, met: met)
+      }
       return try JSON(encoding: summary(id))
     }
     return try JSONCoding.convert(result, to: SessionSummary.self)
@@ -321,6 +323,8 @@ extension Service {
         let settlement = wait.settlement(now: now, stateOf: lastState)
           ?? wait.settlement(thread: { slackThreads[$0] })
       else { continue }
+      // `unpause` refuses a held start. A later tick tries again, without a line in the log for each tick.
+      if pauseCondition(session.id, wait.id) != nil, holdsResume(session.id, trigger: .wait) { continue }
       logFailure("can't resolve wait \(wait.id) of \(session.id)") {
         try resolve(
           session.id, wait, outcome: settlement.outcome, changedAt: settlement.changedAt, met: settlement.met)

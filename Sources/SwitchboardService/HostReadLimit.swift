@@ -28,6 +28,8 @@ struct HostReadLimit: Sendable {
   @TaskLocal static var request: HostReadLimit?
 
   let seconds: Double
+  /// Whether a poller of sbd made the request, and not a client.
+  var isOwn = false
   /// The caller's wait and the gate both read the uptime clock, so a change of the wall clock moves neither.
   let deadline: DispatchTime
   private let work: any WorkScheduler
@@ -66,6 +68,13 @@ struct HostReadLimit: Sendable {
   }
 
   var hasPassed: Bool { work.uptime() > deadline }
+
+  /// Runs `body`, which answers a poller's request, with the request's limit marked `isOwn`.
+  static func asOwn<T>(_ body: () throws -> T) rethrows -> T {
+    var limit = request
+    limit?.isOwn = true
+    return try $request.withValue(limit, operation: body)
+  }
 
   /// Whether the limit of the request on this thread passed, so sbd refused its commands and the host may be free.
   static var requestPassed: Bool { request?.hasPassed == true }

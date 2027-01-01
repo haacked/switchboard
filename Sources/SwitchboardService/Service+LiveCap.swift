@@ -165,9 +165,10 @@ extension Service {
       at: nowMs(), connection: linkConnection(e), delayMs: Self.relaunchRetryMs, unsent: true)
   }
 
-  /// Whether `siteHoldsStarts` holds a start that the user did not cause.
+  /// Whether `siteHoldsStarts` holds a start that sbd makes on its own. A start for a client's request is never held.
   func holdsOwnStart(_ id: String, trigger: LaunchTrigger, now: Int64) -> Bool {
-    !trigger.userCaused && entries[id].map { siteHoldsStarts($0, now: now) } == true
+    HostReadLimit.request?.isOwn != false && !trigger.userCaused
+      && entries[id].map { siteHoldsStarts($0, now: now) } == true
   }
 
   /// Whether the queued start waits before its next try, because of `siteHoldsStarts` or because the last one on this
