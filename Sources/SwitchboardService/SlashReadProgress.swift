@@ -4,6 +4,8 @@ import SwitchboardCore
 /// What the unfinished `slash-commands` reads of one session on a host got from the host. The next read of the session
 /// asks the host only for the rest, so a read that needs longer than its limit ends after a few requests. A read can
 /// go on after its request failed, and it still saves here.
+///
+/// One request at a time has it. A request that answered keeps it, so no second answer holds what it saved.
 final class SlashReadProgress: @unchecked Sendable {
   private struct Head: Hashable {
     var path: String
@@ -15,8 +17,21 @@ final class SlashReadProgress: @unchecked Sendable {
   private let lock = NSLock()
   /// The first bytes of each file, or nil for a file that the host answered it can't read.
   private var heads: [Head: Data?] = [:]
+  private var taken = false
 
   init(site: SiteKey) { self.site = site }
+
+  /// Gives the progress to the calling request. It returns false while a request has it.
+  func take() -> Bool {
+    lock.withLock {
+      guard !taken else { return false }
+      taken = true
+      return true
+    }
+  }
+
+  /// Ends the use of a request that failed, so the next request can take the progress.
+  func giveBack() { lock.withLock { taken = false } }
 
   /// `scope`'s machine, except that it answers a read of a file's head from here when an earlier read got it. Every
   /// other call goes to the host.

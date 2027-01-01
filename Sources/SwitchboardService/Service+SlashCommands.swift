@@ -11,7 +11,8 @@ extension Service {
   ///
   /// It fails when the reads take longer than `slashReadSeconds`, and when a host left one of them without an answer,
   /// because the list could then lack commands. A failed read of a host leaves what it got in `slashProgress` for the
-  /// next request.
+  /// next request. A request that starts while another one has that progress reads everything from the host and
+  /// saves nothing. After its reads, the request does not wait for the state queue.
   func slashCommands(_ args: JSON) throws -> JSON {
     let limit = HostReadLimit(seconds: slashReadSeconds)
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
@@ -25,12 +26,15 @@ extension Service {
       let id = try lookup(args)
       let session = entries[id]!.session
       let site = try site(of: id)
+      let account = try conversationAccount(of: session)
       return (
-        id, transcriptLookup(id), try conversationAccount(of: session), session.cwd, site, slashListings[id],
-        managerSkillDecider(id), site.siteKey.map { slashProgress(of: id, on: $0) }
+        id, transcriptLookup(id, account: account), account, session.cwd, site, slashListings[id],
+        managerSkillDecider(id), site.siteKey.flatMap { slashProgress(of: id, on: $0) }
       )
     }
     let what = "the read of \(id)'s commands"
+    var answered = false
+    defer { if !answered { progress?.giveBack() } }
     let read = try limit.run(what) { [self] () -> (commands: [SlashCommand], listed: Bool) in
       try site.scoped(what) { scope in
         let machine = limit.gate(scope.site.machine)
@@ -52,17 +56,19 @@ extension Service {
         return (commands, listing != nil)
       }
     }
-    if let progress {
-      queue.sync { if slashProgress[id] === progress { slashProgress[id] = nil } }
-    }
+    answered = true
+    // An answer removes what the session's earlier reads saved, also when another request has it. A wait for the
+    // state queue here would keep the answer past the limit.
+    if site.siteKey != nil { queue.async { [self] in slashProgress[id] = nil } }
     return ["commands": try JSON(encoding: read.commands), "listing": .bool(read.listed)]
   }
 
-  /// The progress of the session's reads on the site `key`, which is new when the session has none there. It runs on
-  /// the state queue.
-  private func slashProgress(of id: String, on key: SiteKey) -> SlashReadProgress {
-    if let progress = slashProgress[id], progress.site == key { return progress }
+  /// The progress of the session's reads on the site `key`, taken for the calling request. It is new when the session
+  /// has none there, and nil while another request has it. It runs on the state queue.
+  private func slashProgress(of id: String, on key: SiteKey) -> SlashReadProgress? {
+    if let progress = slashProgress[id], progress.site == key { return progress.take() ? progress : nil }
     let progress = SlashReadProgress(site: key)
+    _ = progress.take()
     slashProgress[id] = progress
     return progress
   }

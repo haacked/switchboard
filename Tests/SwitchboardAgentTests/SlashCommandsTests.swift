@@ -179,6 +179,24 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
   func size(_ path: String) -> UInt64? { lock.withLock { sizeRule } ? nil : local.size(path) }
 }
 
+/// Forwards to this Mac, and runs `change` once, after its first read.
+private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
+  private let lock = NSLock()
+  private var change: (() -> Void)?
+
+  init(afterTheFirstRead change: @escaping () -> Void) { self.change = change }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let data = LocalMachine().read(path, from: offset, count: count)
+    let change = lock.withLock { () -> (() -> Void)? in
+      defer { self.change = nil }
+      return self.change
+    }
+    change?()
+    return data
+  }
+}
+
 @Suite struct SkillListingItemTests {
   @Test func projectListingKeepsTheOrderOfTheNamesArray() throws {
     let items = try fixtureItems("project-listing.jsonl")
@@ -897,6 +915,77 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     try append(#"{"type":"user","#, to: path)
     #expect(SkillListing.read(path, from: state.offset, into: &state, on: LocalMachine()))
     #expect(names(state.commands).contains("probe-default"))
+  }
+
+  /// The failed walk saw a delta `old` and a half-written line after it. The file at the next read has a delta `new`
+  /// of the same length in its place, so it ends where the walk's last whole line ended, or later.
+  @Test(arguments: [
+    "it ends after the delta", "it was empty at a read in between and is longer now",
+    "it was longer at a failed read in between",
+  ])
+  func aSavedWalkOfAFileThatBecameShorterIsNotUsed(change: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let unfinished = #"{"type":"user","text":""# + String(repeating: "x", count: 4096)
+    let (path, size) = try farListing(in: dir, tail: joined([delta("old")]) + unfinished)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(
+      !SkillListing.read(
+        path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 70_000 }), saved: saved))
+    let replaced = joined(
+      (try fixtureLines("probe-listing.jsonl")) + Array(repeating: Self.filler, count: 200) + [delta("new")])
+    let more = joined(Array(repeating: Self.filler, count: 10))
+    switch change {
+    case "it ends after the delta":
+      try write(replaced, to: path)
+    case "it was empty at a read in between and is longer now":
+      try write("", to: path)
+      #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+      try write(replaced + more, to: path)
+    default:
+      try append("\"}\n" + more + more, to: path)
+      let longer = try fileSize(path)
+      #expect(
+        !SkillListing.read(
+          path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < longer - 70_000 }), saved: saved))
+      try write(replaced + more, to: path)
+    }
+
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains("new"))
+    #expect(!names(state.commands).contains("old"))
+  }
+
+  /// The file becomes shorter after the first of several reads of its new lines: another file replaces it, or it
+  /// loses its last lines.
+  @Test(arguments: [true, false], ["replaced", "cut"])
+  func aReadOfNewLinesThatFindsTheFileShorterReadsItFromItsEnd(fromTheOffset: Bool, change: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    let kept = joined([delta("early")] + Array(repeating: Self.filler, count: 100))
+    let shorter =
+      change == "cut"
+      ? try String(contentsOfFile: path, encoding: .utf8) + kept
+      : joined([listingLine(attachment(["other"], "- other: Other"))])
+    try append(kept + joined(Array(repeating: Self.filler, count: 100) + [delta("late")]), to: path)
+    let machine = ChangingMachine(afterTheFirstRead: { try? write(shorter, to: path) })
+
+    let succeeded = SkillListing.read(
+      path, from: fromTheOffset ? state.offset : nil, into: &state, on: machine, saved: fromTheOffset ? nil : saved)
+
+    #expect(succeeded)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains(change == "cut" ? "early" : "other"))
+    #expect(!names(state.commands).contains("late"))
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
   }
 }
 

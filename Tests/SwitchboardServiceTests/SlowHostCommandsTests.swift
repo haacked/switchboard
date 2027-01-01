@@ -98,6 +98,21 @@ private struct SlowHost {
       """)
   }
 
+  /// The host runs the commands on the path, but each one ends only at `answerAgain`.
+  func answerLate(_ path: String) throws {
+    try fault(
+      """
+      if [ "$4" = \(shellQuote(path)) ]; then
+        \(shellQuote("\(b.home)/box-bin/sh-site")) "$@"
+        status=$?
+        i=0
+        while [ -f "$d/fault" ] && [ $i -lt 400 ]; do i=$((i + 1)); /bin/sleep 0.05; done
+        exit $status
+      fi
+
+      """)
+  }
+
   func answerAgain() { try? FileManager.default.removeItem(atPath: "\(b.home)/fault") }
 
   // MARK: The host's log
@@ -122,6 +137,21 @@ private struct SlowHost {
 
   func request() -> Response {
     requestCommands(service)
+  }
+
+  /// Sends the request on another thread. The function that it returns waits for the answer.
+  func requestInBackground() -> () -> Response {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var answer: Response?
+    nonisolated(unsafe) let host = self
+    DispatchQueue.global().async {
+      answer = host.request()
+      done.signal()
+    }
+    return {
+      done.wait()
+      return answer!
+    }
   }
 
   var link: HostLink? { service.sites.link(.host("mini")) }
@@ -387,15 +417,57 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
+  /// The first request runs out of time while the host answers its read of the settings, which is its last command.
   @Test(.timeLimit(.minutes(1)))
   func settingsThatChangeBetweenTwoAttemptsAreSeen() throws {
     try withSlowHost { host in
       try host.writeCommands()
-      try write(#"{"skillOverrides": {"project-skill": "off"}}"#, to: "\(host.account)/settings.json")
-      _ = try failOnce(.noAnswer, host)
-      try write(#"{"skillOverrides": {"account-skill": "off"}}"#, to: "\(host.account)/settings.json")
+      let settings = "\(host.account)/settings.json"
+      try write(#"{"skillOverrides": {"project-skill": "off"}}"#, to: settings)
+      try host.answerLate(settings)
+      let usual = host.service.slashReadSeconds
+      host.service.slashReadSeconds = 3
+      let first = host.request()
+      host.service.slashReadSeconds = usual
+      #expect(!first.ok)
+      try #require(host.commands.contains { $0.path == settings }, "the request never asked for the settings")
+      try write(#"{"skillOverrides": {"account-skill": "off"}}"#, to: settings)
+      host.answerAgain()
 
       #expect(try Set(rows(host.request()).keys) == SlowHost.names.subtracting(["account-skill"]))
+    }
+  }
+
+  /// A request that starts while another one has the saved answers gets each file from the host. The other one shows
+  /// a file as the failed request read it, when it answers. Either answer leaves no saved answer.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aRequestThatStartsDuringAnotherUsesNoSavedAnswer(firstAnswers: Bool) throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let answered = try failOnce(.noAnswer, host)
+      try write("edited", to: "\(host.account)/skills/account-skill/SKILL.md")
+      try host.hold(host.lastFile)
+      let usual = host.service.slashReadSeconds
+      if !firstAnswers { host.service.slashReadSeconds = 3 }
+      let first = host.requestInBackground()
+      try #require(waitUntil(seconds: 15) { host.skillReads.contains(host.lastFile) })
+      host.service.slashReadSeconds = usual
+      let second = host.requestInBackground()
+      if firstAnswers {
+        // The second request has started by then.
+        Thread.sleep(forTimeInterval: 0.5)
+        host.answerAgain()
+        #expect(try rows(first())["account-skill"] == "account skill")
+      } else {
+        #expect(!first().ok)
+        host.answerAgain()
+      }
+
+      #expect(try rows(second())["account-skill"] == "edited")
+
+      try host.clearLog()
+      #expect(try rows(host.request())["account-skill"] == "edited")
+      #expect(answered.isSubset(of: host.skillReads), "\(host.skillReads)")
     }
   }
 }
@@ -487,7 +559,7 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
   }
 }
 
-/// What the request does before its reads, and a session on this Mac.
+/// What the request does before and after its reads, and a session on this Mac.
 @Suite struct CommandsRequestTests {
   /// Adds `s1` on this Mac. Its account and its cwd are folders in the service's home.
   private func addLocalSession(_ service: Service, _ home: Home) throws -> (account: String, cwd: String) {
@@ -526,6 +598,48 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { release.signal() }
 
       #expect(!requestCommands(service).ok)
+    }
+  }
+
+  /// The state queue is busy from the request's last host command until the answer.
+  @Test(.timeLimit(.minutes(1)))
+  func anAnswerDoesNotWaitForTheStateQueue() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let settings = "\(host.account)/settings.json"
+      try host.hold(settings)
+      let answer = host.requestInBackground()
+      try #require(waitUntil(seconds: 15) { host.commands.contains { $0.path == settings } })
+      let (held, release, waitedOut) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0), LockedFlag())
+      host.service.queue.async {
+        held.signal()
+        if release.wait(timeout: .now() + 10) == .timedOut { waitedOut.set(true) }
+      }
+      held.wait()
+      host.answerAgain()
+
+      let response = answer()
+
+      release.signal()
+      host.service.queue.sync {}
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(!waitedOut.value, "the answer came only after the state queue was free")
+    }
+  }
+
+  /// The search gets the account that the request scans, whatever the site answers at that moment.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func theTranscriptSearchUsesTheAccountOfTheRequest(siteIsReady: Bool) throws {
+    try withSlowHost { host in
+      try write(listing(["listed": "x"], initial: true), to: host.transcript)
+      if !siteIsReady { try host.reconnect() }
+
+      let (find, findNone) = host.service.queue.sync {
+        (host.service.transcriptLookup("s1", account: host.account), host.service.transcriptLookup("s1", account: nil))
+      }
+
+      #expect(find(LocalMachine())?.path == host.transcript)
+      #expect(findNone(LocalMachine()) == nil)
     }
   }
 
