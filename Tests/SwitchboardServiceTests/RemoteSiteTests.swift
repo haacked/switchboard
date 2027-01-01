@@ -3084,6 +3084,27 @@ private func session(_ id: String, host: String?) -> Session {
       try sourced(in: shell, token: "sk-ant-oat01-own", copied: "sk-ant-oat01-copied").token == "sk-ant-oat01-own")
   }
 
+  /// Sources the line of the first prompt, and then a claude that prints `ran`, under `set -u`. The session's launcher
+  /// folder exists only with `folder`. The second run is a launch that the host ran late, or a repeat whose check for
+  /// the first one failed.
+  @Test(arguments: shells, [true, false])
+  func onlyTheLaunchThatClaimsTheFirstPromptRunsClaude(shell: String, folder: Bool) throws {
+    let dir = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let session = "\(dir)/sessions/s1"
+    if folder { try FileManager.default.createDirectory(atPath: session, withIntermediateDirectories: true) }
+    try (RemoteSite.firstPromptLine + "echo ran\n").write(toFile: "\(dir)/claude.sh", atomically: true, encoding: .utf8)
+    for first in [true, false] {
+      let r = try runCommand(
+        shell, ["-c", #"set -u; . "$SB_HOME/claude.sh""#],
+        env: ["SB_HOME": dir, "SB_SESSION_ID": "s1", "PATH": "/usr/bin:/bin", "HOME": dir], timeout: 10)
+
+      #expect(r.stdout == (folder && first ? "ran\n" : ""))
+      #expect((r.status == 0) == (folder && first))
+    }
+    #expect(FileManager.default.fileExists(atPath: "\(session)/\(RemoteSite.firstPromptFolder)") == folder)
+  }
+
   @Test(arguments: shells)
   func withoutACopiedTokenItSetsNone(shell: String) throws {
     #expect(try sourced(in: shell, token: nil, copied: nil).token == nil)
