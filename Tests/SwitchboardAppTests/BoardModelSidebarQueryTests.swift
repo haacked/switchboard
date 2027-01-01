@@ -172,8 +172,8 @@ private func work(
   }
 
   /// The sidebar shows its "No sessions match" row, not the empty sidebar.
-  @Test func aQueryThatMatchesNothingDoesNotMakeTheSidebarEmpty() {
-    #expect(!model(mixed, query: "zzz").sidebarIsEmpty)
+  @Test func aQueryThatMatchesNothingDoesNotMakeTheSessionsListEmpty() {
+    #expect(!model(mixed, query: "zzz").sessionsListIsEmpty)
   }
 
   @Test func aQueryThatMatchesSomethingDoesNotHideAll() {
@@ -184,8 +184,8 @@ private func work(
     #expect(!model([], query: "zzz").sidebarQueryHidesAll)
   }
 
-  @Test func withNoSessionsAQueryLeavesTheSidebarEmpty() {
-    #expect(model([], query: "zzz").sidebarIsEmpty)
+  @Test func withNoSessionsAQueryLeavesTheSessionsListEmpty() {
+    #expect(model([], query: "zzz").sessionsListIsEmpty)
   }
 
   @Test func withOnlyAManagerAQueryDoesNotHideAll() {
@@ -298,7 +298,7 @@ private func work(
   @Test func sidebarOrderLeavesOutHiddenRows() {
     let model = model(navigable, query: "login")
 
-    #expect(model.sidebarOrder == ["a", "c"])
+    #expect(model.listedIDs == ["a", "c"])
   }
 
   @Test func nextSkipsAHiddenRow() {
@@ -366,7 +366,7 @@ private func work(
 
     #expect(model.sidebarQuery == "")
     #expect(model.selection == "b")
-    #expect(model.sidebarOrder.contains("b"))
+    #expect(model.listedIDs.contains("b"))
   }
 
   @Test func openingASessionTheQueryShowsKeepsTheQuery() {
@@ -392,6 +392,6 @@ private func work(
 
     #expect(model.selection == "b")
     #expect(model.sidebarQuery == "")
-    #expect(model.sidebarOrder.contains("b"))
+    #expect(model.listedIDs.contains("b"))
   }
 }

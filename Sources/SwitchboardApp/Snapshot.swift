@@ -4,9 +4,9 @@ import SwiftUI
 import SwitchboardCore
 
 /// Hooks for scripted checks of the GUI. SB_SELECT selects a session when the
-/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|terminal|issues|selfDriving|extensions|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens each card's Details, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `board`, `issues`, `loops`, `selfdriving`, or `source:<id>`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. Only a debug build reads SB_SEARCH, SB_ACCOUNTS_CHOOSE, SB_ACCOUNTS_MOVE, SB_ACCOUNTS_CONFIRM, SB_ACCOUNT_MOVE, SB_GROUP_ACCOUNT, and the self-tests' variables, because each one acts as the user would. A session can start the installed app with any environment. SB_SNAPSHOT names a
+/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|terminal|issues|selfDriving|extensions|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens each card's Details, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `sessions`, `board`, `chats`, `issues`, `loops`, `selfdriving`, or `source:<id>`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. Only a debug build reads SB_SEARCH, SB_ACCOUNTS_CHOOSE, SB_ACCOUNTS_MOVE, SB_ACCOUNTS_CONFIRM, SB_ACCOUNT_MOVE, SB_GROUP_ACCOUNT, and the self-tests' variables, because each one acts as the user would. A session can start the installed app with any environment. SB_SNAPSHOT names a
 /// PNG file that the app draws its windows into after SB_SNAPSHOT_DELAY
-/// seconds (default 3): the main window with its toolbar, and any sheet or
+/// seconds (default 3): the main window with its title bar, and any sheet or
 /// popover in front of it. The app draws the windows itself, so this needs no
 /// screen recording permission. The drawing leaves out the windows'
 /// translucent backgrounds, so each window gets a plain background color
@@ -162,7 +162,8 @@ enum Snapshot {
   }
 
   /// Goes to each place in turn as the user would, once sbd lists the sessions, so each one records a history
-  /// entry. A place is a session id, `inbox`, `board`, `issues`, `loops`, `selfdriving`, or `source:<id>`. Then it goes back `back` times and opens Recent Places.
+  /// entry. A place is a session id, `inbox`, `sessions`, `board`, `chats`, `issues`, `loops`, `selfdriving`, or
+  /// `source:<id>`. Then it goes back `back` times and opens Recent Places.
   private static func visit(_ places: [String], _ model: BoardModel, back: Int, openList: Bool) {
     var steps: [@MainActor @Sendable () -> Void] = places.map { place in
       if let view = MainView(historyName: place) { return { model.show(view) } }
@@ -503,12 +504,14 @@ enum Snapshot {
 
   /// Every clip view under `view`, each one before the clip views inside it.
   private static func clipViews(in view: NSView) -> [NSClipView] {
-    ((view as? NSClipView).map { [$0] } ?? []) + view.subviews.flatMap(clipViews)
+    // The window keeps the lists that it doesn't show at opacity 0.
+    if view.alphaValue == 0 || view.layer?.opacity == 0 { return [] }
+    return ((view as? NSClipView).map { [$0] } ?? []) + view.subviews.flatMap(clipViews)
   }
 
   /// Draws what `clip` shows into the current context, which holds `view`'s image. A table draws row by row, because
   /// `cacheDisplay` of the table leaves its rows out. The drawing stays inside the scroll view's safe area, because
-  /// content scrolls under the floating sidebar, the toolbar, and inset bars such as the sidebar's search field. It
+  /// content scrolls under inset bars such as the Sessions list's search field. It
   /// leaves out what the clip views in `over` cover.
   private static func drawContents(of clip: NSClipView, under over: [NSClipView], in view: NSView) {
     guard let document = clip.documentView, !clip.isHiddenOrHasHiddenAncestor else { return }
@@ -585,7 +588,7 @@ enum Snapshot {
   }
 
   /// `rect` in `view`'s coordinates, moved to a context whose origin is at the bottom left.
-  private static func unflipped(_ rect: NSRect, in view: NSView) -> NSRect {
+  static func unflipped(_ rect: NSRect, in view: NSView) -> NSRect {
     guard view.isFlipped else { return rect }
     return NSRect(x: rect.minX, y: view.bounds.height - rect.maxY, width: rect.width, height: rect.height)
   }
@@ -610,21 +613,55 @@ enum Snapshot {
           layer.contents = image
           restores.append { layer.contents = contents }
         }
+      } else if let image = multiplied(layer), let symbol = symbolView(of: layer), let parent = symbol.superview {
+        let stand = ImageStandIn(image, for: symbol)
+        parent.addSubview(stand, positioned: .above, relativeTo: symbol)
+        symbol.isHidden = true
+        restores.append {
+          stand.removeFromSuperview()
+          symbol.isHidden = false
+        }
       } else if let image = multiplied(layer) {
         let contents = layer.contents
         let color = layer.value(forKey: "contentsMultiplyColor")
+        let swizzle = layer.value(forKey: "contentsSwizzle")
         layer.contents = image
-        // `CALayer.render`, which draws a blended layer, would multiply the image again.
+        // `CALayer.render`, which draws some layers, would multiply the image again and read only its alpha.
         layer.setValue(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), forKey: "contentsMultiplyColor")
+        layer.setValue("RGBA", forKey: "contentsSwizzle")
         restores.append {
           layer.contents = contents
           layer.setValue(color, forKey: "contentsMultiplyColor")
+          layer.setValue(swizzle, forKey: "contentsSwizzle")
         }
       }
       layer.sublayers?.forEach(visit)
     }
     visit(layer)
     return { restores.reversed().forEach { $0() } }
+  }
+
+  /// The view of a SwiftUI symbol, or nil for another layer. `cacheDisplay` has its private `ImageLayer` draw the image
+  /// that it was made with, so new `contents` change nothing.
+  private static func symbolView(of layer: CALayer) -> NSView? {
+    guard String(describing: type(of: layer)) == "ImageLayer", let view = layer.delegate as? NSView, !view.isHidden
+    else { return nil }
+    return view
+  }
+
+  /// Draws an image where `view` shows its own.
+  private final class ImageStandIn: NSView {
+    private let image: CGImage
+
+    init(_ image: CGImage, for view: NSView) {
+      self.image = image
+      super.init(frame: view.frame)
+      alphaValue = view.alphaValue
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) { NSImage(cgImage: image, size: bounds.size).draw(in: bounds) }
   }
 
   /// The 4×5 color matrix of the layer's `vibrantColorMatrix` filter, row by row, or nil when it has none.
@@ -673,10 +710,12 @@ enum Snapshot {
       let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID,
       let srgb = CGColorSpace(name: CGColorSpace.sRGB),
       let tint = (color as! CGColor).converted(to: srgb, intent: .defaultIntent, options: nil)?.components,
-      tint.count == 4, tint != [1, 1, 1, 1]
+      tint.count == 4
     else { return nil }
     let image = contents as! CGImage
-    guard image.colorSpace?.model == .monochrome,
+    // With this swizzle the window server reads only the image's alpha.
+    if layer.value(forKey: "contentsSwizzle") as? String == "AAAA" { return filled(image, with: color as! CGColor) }
+    guard tint != [1, 1, 1, 1], image.colorSpace?.model == .monochrome,
       let context = bitmapContext(width: image.width, height: image.height), let data = context.data
     else { return nil }
     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -738,7 +777,7 @@ enum Snapshot {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     for window in windows {
-      // The theme frame holds the toolbar as well as the content. A popover's
+      // The theme frame holds the title bar as well as the content. A popover's
       // frame draws its shadow as colored noise, so only its content draws.
       let popover = popovers.contains(window)
       guard let content = window.contentView else { continue }

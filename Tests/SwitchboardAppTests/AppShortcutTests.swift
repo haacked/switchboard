@@ -131,7 +131,9 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   /// The View menu's ForEach binds each tab through `TabDescriptor.shortcut`, under the title "Show <title>".
   @Test func theViewMenuForEachBindsTheShowEntries() {
     #expect(
-      TabDescriptor.builtIn.map(\.shortcut) == [.showView(1), .showView(2), .showView(3), .showView(4), .showView(5)])
+      TabDescriptor.builtIn.compactMap(\.shortcut) == [
+        .showView(1), .showView(2), .showView(3), .showView(4), .showView(5),
+      ])
   }
 
   /// ⌘5 shows Self-driving. A second menu item on ⌘5 would take the key from it.
@@ -141,7 +143,7 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(bound == [.showView(5)])
   }
 
-  @Test(arguments: TabDescriptor.builtIn)
+  @Test(arguments: TabDescriptor.builtIn.filter { SessionList($0.view) == nil })
   func eachMainViewsEntryCarriesItsShowTitle(_ tab: TabDescriptor) throws {
     #expect(try #require(tab.shortcut).menuTitles.contains("Show \(tab.title)"))
   }

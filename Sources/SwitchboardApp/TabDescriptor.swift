@@ -1,4 +1,4 @@
-/// How the window names one main view: its segment in the view picker, its View menu item, its entry in the shortcuts
+/// How the window names one main view: its item in the rail, its View menu item, its entry in the shortcuts
 /// overlay, and its places in Recent Places.
 struct TabDescriptor: Identifiable, Equatable {
   let view: MainView
@@ -18,28 +18,26 @@ struct TabDescriptor: Identifiable, Equatable {
   /// The tab of `view`, with the view's own title and symbol.
   init(_ view: MainView) { self.init(view, title: view.title, symbol: view.symbol) }
 
-  /// The title that the view picker shows, cut after `pickerLength` characters so that one long name can't fill the
-  /// toolbar.
-  var pickerTitle: String { title.count > Self.pickerLength ? title.prefix(Self.pickerLength) + "…" : title }
-
-  private static let pickerLength = 18
-
   /// The title as a sentence names the view, such as "the Inbox".
   var phrase: String {
     switch view {
     case .inbox, .board: "the \(title)"
-    case .issues, .loops, .selfDriving, .source: title
+    case .sessions, .chats, .issues, .loops, .selfDriving, .source: title
     }
   }
 
   /// The title of the View menu item that shows the view.
   var menuTitle: String { "Show \(title)" }
 
-  /// `tabs` with their shortcuts, which go by position. A tab past the last number key has none.
+  /// `tabs` with their shortcuts, which go by position. Sessions and Chats have none and take no position,
+  /// so each other view keeps its number. A tab past the last number key has none either.
   static func withShortcuts(_ tabs: [TabDescriptor]) -> [TabDescriptor] {
-    tabs.enumerated().map { i, tab in
+    var position = 0
+    return tabs.map { tab in
+      guard SessionList(tab.view) == nil else { return tab }
+      position += 1
       var tab = tab
-      tab.shortcut = AppShortcut.viewPositions.contains(i + 1) ? .showView(i + 1) : nil
+      tab.shortcut = AppShortcut.viewPositions.contains(position) ? .showView(position) : nil
       return tab
     }
   }

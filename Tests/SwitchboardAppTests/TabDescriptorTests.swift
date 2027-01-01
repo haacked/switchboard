@@ -44,20 +44,21 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
     arguments: zip(
       MainView.allCases,
       [
-        ("Inbox", "Show Inbox", "Show the Inbox"), ("Board", "Show Board", "Show the Board"),
+        ("Inbox", "Show Inbox", "Show the Inbox"), ("Sessions", "Show Sessions", nil),
+        ("Board", "Show Board", "Show the Board"), ("Chats", "Show Chats", nil),
         ("Issues", "Show Issues", "Show Issues"), ("Loops", "Show Loops", "Show Loops"),
         ("Self-driving", "Show Self-driving", "Show Self-driving"),
       ]))
-  func eachTabKeepsItsPickerMenuAndOverlayTitles(
-    _ view: MainView, _ titles: (String, String, String)
+  func eachTabKeepsItsRailMenuAndOverlayTitles(
+    _ view: MainView, _ titles: (String, String, String?)
   ) throws {
-    let (picker, menu, overlay) = titles
+    let (title, menu, overlay) = titles
     let tabs = TabDescriptor.builtIn
     let tab = try #require(tabs.first { $0.view == view })
 
-    #expect(tab.title == picker)
+    #expect(tab.title == title)
     #expect(tab.menuTitle == menu)
-    #expect(try #require(tab.shortcut).title(in: tabs) == overlay)
+    #expect(tab.shortcut?.title(in: tabs) == overlay)
   }
 
   /// Only the first colon ends the prefix, so an id can hold one.
@@ -110,7 +111,7 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
   func theShownTabsNumberFromOne(_ showsSelfDriving: Bool) {
     let model = showsSelfDriving ? selfDrivingModel() : offlineModel()
 
-    #expect(model.tabs.map(\.shortcut) == numbered(showsSelfDriving ? 5 : 4))
+    #expect(model.tabs.compactMap(\.shortcut) == numbered(showsSelfDriving ? 5 : 4))
   }
 
   @Test(arguments: [false, true])
@@ -121,12 +122,6 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
     let listed = AppShortcut.available(in: model.tabs).filter { positions.contains($0) }
 
     #expect(listed == numbered(showsSelfDriving ? 5 : 4))
-  }
-
-  @Test func thePickersTooltipNamesEachTabWithItsKey() {
-    #expect(
-      ViewPicker.help(TabDescriptor.builtIn)
-        == "Show the Inbox (⌘1), the Board (⌘2), Issues (⌘3), Loops (⌘4), or Self-driving (⌘5)")
   }
 
   @Test func aHiddenSelfDrivingPlaceKeepsItsTitle() {

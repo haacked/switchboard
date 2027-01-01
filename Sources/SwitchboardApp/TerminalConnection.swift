@@ -11,7 +11,7 @@ final class TerminalConnection: ObservableObject {
   typealias Sleep = @Sendable (Duration) async throws -> Void
 
   /// The selection rests this long on a stopped session before the
-  /// connection opens it. Moving through the sidebar therefore resumes no
+  /// connection opens it. Moving through the Sessions list therefore resumes no
   /// claude that it passes.
   static let stoppedRest: Duration = .milliseconds(800)
   /// The rest before opening a live session. sbd reads every process to

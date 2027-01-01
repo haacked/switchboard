@@ -137,7 +137,7 @@ extension BoardModel {
     changeSetting("done-worktree", ["remove": .bool(on)], apply: applyDoneWorktrees)
   }
 
-  /// Makes new sessions run under the account. Unlike the toolbar's account menu, it never offers to move
+  /// Makes new sessions run under the account. Unlike the rail's account menu, it never offers to move
   /// sessions, because that dialog belongs to the main window and would open behind Settings.
   func setDefaultAccount(_ folder: String) {
     changeSetting("account-use", ["account": .string(folder)]) { _ in }

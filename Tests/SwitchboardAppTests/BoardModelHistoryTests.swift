@@ -178,7 +178,7 @@ private func expectTheSelectionsEntryBecameTheBoard(
 
   @Test func steppingToTheAdjacentSessionInTheSidebarAddsAnEntry() throws {
     let model = threeSessions()
-    let order = model.sidebarOrder
+    let order = model.listedIDs
     try #require(order.count == 3)
     model.selection = order[0]
     let before = model.history.entries.count

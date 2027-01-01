@@ -38,7 +38,7 @@ extension AccountInfo {
   }
 }
 
-/// The toolbar item for the account that new sessions use. Its tooltip names
+/// The rail item for the account that new sessions use. Its tooltip names
 /// the account and its use of its 5-hour and weekly limits. Its popover lists
 /// every account's limits and when each resets, and a click on an account
 /// makes it the one for new sessions.
@@ -54,14 +54,15 @@ struct AccountMenu: View {
       Button {
         model.showingAccounts.toggle()
       } label: {
-        // The name and usage text would push New Session into the overflow at 1024 pt. The tooltip shows them.
-        Label("Account", systemImage: warns ? Self.warningSymbol : Self.symbol)
-          .foregroundStyle(warns ? Self.warningColor : .primary)
+        RailLabel(
+          title: active?.account.name ?? "Account", symbol: warns ? Self.warningSymbol : Self.symbol,
+          tint: warns ? Self.warningColor : nil)
       }
+      .accessibilityLabel("Account")
       .help(Self.help(active, now: now))
       .accessibilityValue(active == nil ? "" : Self.summary(active, now: now))
       .actionAnchor(.account)
-      .popover(isPresented: $model.showingAccounts, arrowEdge: .bottom) {
+      .popover(isPresented: $model.showingAccounts, arrowEdge: .trailing) {
         AccountList(rows: rows)
       }
     }
@@ -82,7 +83,7 @@ struct AccountMenu: View {
   /// Yellow, not the Needs you orange, because orange means that a session needs the user.
   static let warningColor = Color.yellow
 
-  /// Whether the toolbar item shows the warning symbol and color: a limit is
+  /// Whether the item shows the warning symbol and color: a limit is
   /// spent and no usage credits cover it, or the read failed with no earlier
   /// limits. An account that sbd has not read yet does not need the user. Both checks use the same `now`,
   /// because a limit that resets between two clock reads would count as spent in one and not in the other.
@@ -111,12 +112,12 @@ struct AccountMenu: View {
   }
 
   /// The label, then the account's status when it has one. VoiceOver reads it
-  /// as the toolbar item's value.
+  /// as the item's value.
   static func summary(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
     [label(row), status(row, now: now)].compactMap { $0 }.joined(separator: ", ")
   }
 
-  /// The toolbar item's tooltip: the summary, then what the item does.
+  /// The item's tooltip: the summary, then what the item does.
   static func help(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
     "\(summary(row, now: now)). The Claude account for new sessions, and every account's plan usage, read every few minutes."
   }
@@ -156,7 +157,7 @@ private struct AccountList: View {
   }
 
   /// The list scrolls so that it stops above the bottom of the main window.
-  /// The header, the footer, and the toolbar take about 200 points.
+  /// The header and the footer take about 200 points with the window's title bar.
   private static func maxListHeight() -> CGFloat {
     max(160, (NSApp.switchboardWindow?.contentLayoutRect.height ?? 600) - 200)
   }

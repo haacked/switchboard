@@ -64,8 +64,8 @@ import os
     #expect(AccountMenu.warningColor != AttentionState.needsYou.color)
   }
 
-  /// A misspelled symbol name draws an empty toolbar item.
-  @Test func bothToolbarSymbolsExist() {
+  /// A misspelled symbol name draws an empty rail item.
+  @Test func bothRailSymbolsExist() {
     for name in [AccountMenu.symbol, AccountMenu.warningSymbol] {
       #expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil, "\(name)")
     }

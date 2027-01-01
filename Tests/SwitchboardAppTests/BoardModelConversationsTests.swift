@@ -94,7 +94,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
       conversation("z", lastActivity: 2, archived: true), needsItem("w", state: .working),
     ])
 
-    #expect(model.sidebarOrder == ["p", "a", "w"])
+    #expect(model.listedIDs == ["p", "a", "w"])
   }
 
   @Test func theSidebarOrderIncludesArchivedRowsWhileTheArchiveIsOpen() {
@@ -105,19 +105,19 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
 
     model.showingArchive = true
 
-    #expect(model.sidebarOrder == ["p", "a", "z", "w"])
+    #expect(model.listedIDs == ["p", "a", "z", "w"])
   }
 
   @Test func nextSessionSkipsArchivedRowsWhileTheArchiveIsCollapsed() {
     let model = appliedModel([
-      conversation("a", lastActivity: 30), conversation("z", lastActivity: 2, archived: true),
-      needsItem("w", state: .working),
+      conversation("a", lastActivity: 30), conversation("b", lastActivity: 20),
+      conversation("z", lastActivity: 2, archived: true),
     ])
-    model.selection = "a"
+    model.selection = "b"
 
     model.selectAdjacentSession(by: 1)
 
-    #expect(model.selection == "w")
+    #expect(model.selection == "a")
   }
 
   @Test func nextSessionVisitsArchivedRowsWhileTheArchiveIsOpen() {
@@ -139,7 +139,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
       needsItem("w", state: .working),
     ])
 
-    #expect(model.sidebarOrder == ["c", "m", "w"])
+    #expect(model.listedIDs == ["c", "m", "w"])
   }
 
   @Test func theOrdersLeaveOutAnArchivedChatWhileTheArchiveIsCollapsed() {
@@ -149,7 +149,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     ])
 
     #expect(model.conversationOrder.map(\.id) == ["a"])
-    #expect(model.sidebarOrder == ["a", "w"])
+    #expect(model.listedIDs == ["a", "w"])
   }
 
   @Test func theOrdersIncludeAnArchivedChatWhileTheArchiveIsOpen() {
@@ -161,7 +161,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     model.showingArchive = true
 
     #expect(model.conversationOrder.map(\.id) == ["a", "z"])
-    #expect(model.sidebarOrder == ["a", "z", "w"])
+    #expect(model.listedIDs == ["a", "z", "w"])
   }
 
   @Test func nextSessionStepsFromAConversationToAChat() {
@@ -175,13 +175,13 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     #expect(model.selection == "c")
   }
 
-  // MARK: The empty sidebar
+  // MARK: The empty Sessions list
 
   @Test(arguments: [nil, true] as [Bool?])
-  func theSidebarIsNotEmptyWithOnlyAChat(_ archived: Bool?) throws {
-    try #require(appliedModel([]).sidebarIsEmpty)
+  func aChatLeavesTheSessionsListEmpty(_ archived: Bool?) throws {
+    try #require(appliedModel([]).sessionsListIsEmpty)
 
-    #expect(!appliedModel([groupConversation("c", archived: archived)]).sidebarIsEmpty)
+    #expect(appliedModel([groupConversation("c", archived: archived)]).sessionsListIsEmpty)
   }
 
   // MARK: Row titles
@@ -227,7 +227,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     let ids = model.conversations.pinned + model.conversations.active + model.conversations.archived
 
     #expect(Set(ids.map(\.id)) == ["m", "c1"])
-    #expect(!model.sidebarOrder.contains("c2"))
+    #expect(!model.listedIDs.contains("c2"))
   }
 
   /// Selecting a hidden chat, as a link or a notification does, widens the filter, so its row shows.
@@ -237,7 +237,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     model.selection = "c2"
 
     #expect(model.selection == "c2")
-    #expect(model.sidebarOrder.contains("c2"))
+    #expect(model.listedIDs.contains("c2"))
   }
 
   // MARK: Rows
@@ -286,78 +286,6 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     #expect(sent.args == ["session": "m", "pinned": false])
   }
 
-  // MARK: The toolbar's Manager icon
-
-  @Test func theIconIsNeedsMeForAConversationWithASendCard() throws {
-    let model = appliedModel([try carded(conversation("m"), kind: .send), conversation("n", unread: 1)])
-
-    #expect(ManagerIcon(model.managers) == .needsMe)
-  }
-
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp])
-  func theIconIsNeedsMeForEveryCardKind(_ kind: Card.Kind) throws {
-    let model = appliedModel([try carded(conversation("m"), kind: kind)])
-
-    #expect(ManagerIcon(model.managers) == .needsMe)
-  }
-
-  @Test func theIconIsUnreadForAConversationWithUnreadReplies() {
-    let model = appliedModel([conversation("m", unread: 1), conversation("n")])
-
-    #expect(ManagerIcon(model.managers) == .unread)
-  }
-
-  /// A conversation goes to Needs you on a plain reply. Once the user read it, the icon is an outline.
-  @Test func theIconIsAnOutlineForAReadConversationInNeedsYouFromAReply() {
-    let model = appliedModel([conversation("m", state: .needsYou)])
-
-    #expect(ManagerIcon(model.managers) == .outline)
-  }
-
-  @Test func theIconIsAnOutlineWithoutConversations() {
-    #expect(ManagerIcon(appliedModel([needsItem("a")]).managers) == .outline)
-  }
-
-  /// The icon and each row read `ChatMark`, so they agree.
-  @Test func theIconFollowsTheMarksOfTheConversations() throws {
-    let shapes: [SessionSummary] = [
-      conversation("m"), conversation("m", unread: 2), conversation("m", unread: 2, state: .working),
-      conversation("m", state: .working), try carded(conversation("m"), kind: .send),
-      try carded(conversation("m", unread: 2), kind: .permission),
-    ]
-    for s in shapes {
-      let expected: ManagerIcon
-      switch ChatMark(s) {
-      case .needsMe: expected = .needsMe
-      case .unread: expected = .unread
-      case .none, .working, .idle: expected = .outline
-      }
-
-      #expect(ManagerIcon([s]) == expected, "\(ChatMark(s))")
-    }
-  }
-
-  /// A misspelled symbol name draws an empty toolbar item.
-  @Test(arguments: [ManagerIcon.needsMe, .unread, .outline])
-  func theIconsSymbolExists(_ icon: ManagerIcon) {
-    #expect(NSImage(systemSymbolName: icon.systemImage, accessibilityDescription: nil) != nil)
-  }
-
-  @Test func waitingManagerSkipsANeedsYouFromAReplyOnly() {
-    let model = appliedModel([conversation("m", lastActivity: 30, state: .needsYou)])
-
-    #expect(model.waitingManager == nil)
-  }
-
-  @Test func waitingManagerIsTheFirstConversationThatNeedsMe() throws {
-    let model = appliedModel([
-      conversation("replied", lastActivity: 30, unread: 1, state: .needsYou),
-      try carded(conversation("carded", lastActivity: 20), kind: .send),
-    ])
-
-    #expect(model.waitingManager?.id == "carded")
-  }
-
   // MARK: Search
 
   /// ⌘K searches the board, which holds every Manager conversation, archived ones included.
@@ -377,13 +305,13 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
       conversation("a", lastActivity: 30), conversation("z", lastActivity: 2, archived: true),
       needsItem("w", state: .working),
     ])
-    try #require(!model.sidebarOrder.contains("z"))
+    try #require(!model.listedIDs.contains("z"))
 
     model.openFromSearch("z")
 
     #expect(model.selection == "z")
     #expect(model.showingArchive)
-    #expect(model.sidebarOrder.contains("z"))
+    #expect(model.listedIDs.contains("z"))
   }
 
   @Test func openingAnActiveChatFromSearchLeavesTheArchivesClosed() {
@@ -404,14 +332,6 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     model.openFromSearch("z")
 
     #expect(model.shownChatArchives.isEmpty)
-  }
-
-  // MARK: The toolbar's Manager icon ignores chats
-
-  @Test func managersLeavesOutChats() {
-    let model = appliedModel([groupConversation("c", lastActivity: 30), conversation("m", lastActivity: 20)])
-
-    #expect(model.managers.map(\.id) == ["m"])
   }
 }
 

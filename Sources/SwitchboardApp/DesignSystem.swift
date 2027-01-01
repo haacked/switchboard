@@ -29,7 +29,7 @@ enum Radius {
   static let small: CGFloat = 6
 }
 
-/// An icon-only borderless button on a card or a sidebar row. It draws in the secondary color.
+/// An icon-only borderless button on a card or a list row. It draws in the secondary color.
 struct CardIconButton: View {
   let systemImage: String
   let label: String
@@ -134,7 +134,7 @@ private struct CaptionFont: ViewModifier {
   func body(content: Content) -> some View { content.font(scaled ? style.scaledFont : style.systemFont) }
 }
 
-/// Sets the font of a sidebar row's text in a view that `appSurface` covers. The app crashes when the list compares
+/// Sets the font of a list row's text in a view that `appSurface` covers. The app crashes when the list compares
 /// two rows that hold the font themselves, so the row holds this modifier.
 private struct BodyFont: ViewModifier {
   @Environment(\.usesTypeScale) private var scaled
@@ -167,7 +167,7 @@ extension View {
 
   func captionFont(_ style: CaptionStyle = .line) -> some View { modifier(CaptionFont(style: style)) }
 
-  /// The background and the text colors of a selected sidebar row. The list's own selection uses the user's accent
+  /// The background and the text colors of a selected list row. The list's own selection uses the user's accent
   /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider. The list
   /// gives its rows a font whose size follows the system's sidebar size setting, so a row on an app surface sets the
   /// size of its text.

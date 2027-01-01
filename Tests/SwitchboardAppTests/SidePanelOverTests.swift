@@ -256,8 +256,6 @@ private final class Stage {
     let hosting = NSHostingView(
       rootView: StageView(shown: shown, place: place).environmentObject(model).inlineLinks(model)
         .defaultAppStorage(defaults))
-    // The session view's button is a toolbar item.
-    hosting.sceneBridgingOptions = .toolbars
     hosting.frame = NSRect(origin: .zero, size: Self.size)
     host = hosting
     window = NSWindow(
@@ -313,11 +311,9 @@ private final class Stage {
       }?.frame)
   }
 
-  /// The Side Panel button, in the view or in the window's toolbar.
+  /// The Side Panel button in the header.
   var button: HostedElement? {
-    let items = (window.toolbar?.items ?? []).flatMap { ($0 as? NSToolbarItemGroup)?.subitems ?? [$0] }
-    let inToolbar = items.compactMap(\.view).flatMap { HostedView.elements(under: $0) }
-    return (elements + inToolbar).first {
+    elements.first {
       $0.label.contains("Side Panel") || $0.label.hasSuffix("Brief, Waits, and Notes")
     }
   }

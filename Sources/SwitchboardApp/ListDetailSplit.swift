@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// A list on the left and the current item's detail on the right, as the Inbox, Issues, and Loops show them. A drag on
+/// A list on the left and the current item's detail on the right, as the window, Issues, and Loops show them. A drag on
 /// the divider sets the list's width, which the app keeps under `widthKey` across view switches and relaunches.
 ///
-/// It is not an `HSplitView`, because that split saves no divider position and its divider runs up through the
-/// toolbar. This divider stays inside the safe area, so it ends at the toolbar.
+/// It is not an `HSplitView`, because that split saves no divider position.
 struct ListDetailSplit<ListContent: View, Detail: View>: View {
   static var listMinWidth: CGFloat { 200 }
   static var listIdealWidth: CGFloat { 280 }
@@ -18,40 +17,57 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
   /// The list's width for a stored width, or the ideal width when nothing is stored. It stays between the list's
   /// minimum and maximum. It leaves the detail its minimum in a split `available` points wide. An `available` of 0
   /// means that the split has not been measured yet. Only the list's own bounds apply then.
-  static func listWidth(stored: CGFloat?, available: CGFloat) -> CGFloat {
+  static func listWidth(
+    stored: CGFloat?, available: CGFloat, listMin: CGFloat = listMinWidth, listIdeal: CGFloat = listIdealWidth,
+    detailMin: CGFloat = detailMinWidth
+  ) -> CGFloat {
     var upper = listMaxWidth
-    if available > 0 { upper = min(upper, available - dividerWidth - detailMinWidth) }
-    return max(listMinWidth, min(stored ?? listIdealWidth, upper))
+    if available > 0 { upper = min(upper, available - dividerWidth - detailMin) }
+    return max(listMin, min(stored ?? listIdeal, upper))
   }
 
   @AppStorage private var stored: Double?
   @State private var available: CGFloat = 0
   /// How far the current drag has moved the divider. The stored width changes only when the drag ends.
   @GestureState private var dragOffset: CGFloat = 0
+  private let listMin: CGFloat
+  private let listIdeal: CGFloat
+  private let detailMin: CGFloat
+  private let showsDivider: Bool
   private let list: () -> ListContent
   private let detail: () -> Detail
 
   init(
-    widthKey: String, @ViewBuilder list: @escaping () -> ListContent, @ViewBuilder detail: @escaping () -> Detail
+    widthKey: String, listMin: CGFloat = Self.listMinWidth, listIdeal: CGFloat = Self.listIdealWidth,
+    detailMin: CGFloat = Self.detailMinWidth, showsDivider: Bool = true,
+    @ViewBuilder list: @escaping () -> ListContent, @ViewBuilder detail: @escaping () -> Detail
   ) {
     _stored = AppStorage(widthKey)
+    self.listMin = listMin
+    self.listIdeal = listIdeal
+    self.detailMin = detailMin
+    self.showsDivider = showsDivider
     self.list = list
     self.detail = detail
   }
 
+  private func listWidth(_ stored: CGFloat?) -> CGFloat {
+    Self.listWidth(stored: stored, available: available, listMin: listMin, listIdeal: listIdeal, detailMin: detailMin)
+  }
+
   var body: some View {
-    let base = Self.listWidth(stored: stored.map { CGFloat($0) }, available: available)
-    let width = Self.listWidth(stored: base + dragOffset, available: available)
+    let base = listWidth(stored.map { CGFloat($0) })
+    let width = listWidth(base + dragOffset)
     HStack(spacing: 0) {
       list().frame(width: width)
       // The detail comes later in the stack. Without the z-index, the detail covers the right part of the drag area.
       divider(base: base, width: width).zIndex(1)
-      detail().frame(minWidth: Self.detailMinWidth, maxWidth: .infinity, maxHeight: .infinity)
+      detail().frame(minWidth: detailMin, maxWidth: .infinity, maxHeight: .infinity)
     }
-    .frame(minWidth: Self.listMinWidth + Self.dividerWidth + Self.detailMinWidth)
+    .frame(minWidth: listMin + Self.dividerWidth + detailMin)
     // A split at least this wide gives the list its maximum. Wider widths need no new layout.
     .onGeometryChange(for: CGFloat.self) {
-      min($0.size.width, Self.listMaxWidth + Self.dividerWidth + Self.detailMinWidth)
+      min($0.size.width, Self.listMaxWidth + Self.dividerWidth + detailMin)
     } action: {
       available = $0
     }
@@ -59,6 +75,7 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
 
   private func divider(base: CGFloat, width: CGFloat) -> some View {
     Divider()
+      .opacity(showsDivider ? 1 : 0)
       .frame(width: Self.dividerWidth)
       .overlay {
         Color.clear
@@ -68,14 +85,14 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
           .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
               .updating($dragOffset) { drag, offset, _ in offset = drag.translation.width }
-              .onEnded { drag in store(Self.listWidth(stored: base + drag.translation.width, available: available)) })
+              .onEnded { drag in store(listWidth(base + drag.translation.width)) })
       }
       .accessibilityElement()
       .accessibilityLabel("List width")
       .accessibilityValue("\(Int(width)) points")
       .accessibilityAdjustableAction { direction in
         let step = direction == .increment ? Self.accessibilityStep : -Self.accessibilityStep
-        store(Self.listWidth(stored: width + step, available: available))
+        store(listWidth(width + step))
       }
   }
 
@@ -113,7 +130,7 @@ struct ListRows<Content: View>: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @FocusState private var focused: Bool
-  let list: ListFocus
+  let list: MainView
   let jumps: Int
   let current: () -> String?
   let move: (_ step: Int, _ wrap: Bool) -> Void
@@ -150,7 +167,7 @@ struct ListRefreshButton: View {
 }
 
 /// A list section's title and its count, above the section's rows. A section that collapses shows a chevron. The
-/// count sits at the trailing edge, as in the sidebar's section headers, and a zero count does not show.
+/// count sits at the trailing edge, as in the Sessions list's section headers, and a zero count does not show.
 struct ListSectionHeader: View {
   let title: String
   let count: Int
@@ -220,7 +237,7 @@ extension View {
   /// The keys of the list that `list` names, while it has focus. j and k call `move` with a step that goes around
   /// the ends. ↓ and ↑ call it with a step that stops at the ends. Return calls `open`.
   func listKeys(
-    _ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel,
+    _ list: MainView, _ focused: FocusState<Bool>.Binding, model: BoardModel,
     move: @escaping (_ step: Int, _ wrap: Bool) -> Void, open: @escaping () -> Void
   ) -> some View {
     let next = String(AppShortcut.listNext.keys[0].key.character)
@@ -242,6 +259,9 @@ extension View {
         return .handled
       }
       .takesListFocus(list, focused, model: model)
-      .onAppear { focused.wrappedValue = true }
+      .onChange(of: model.shownView == list, initial: true) { _, shows in
+        // An open sheet's field keeps the keyboard when a refresh brings the list up behind it.
+        if shows, !model.presentingSheet { focused.take() }
+      }
   }
 }

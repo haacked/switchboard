@@ -6,8 +6,8 @@ import Testing
 
 private typealias Split = ListDetailSplit<EmptyView, EmptyView>
 
-/// The split's width in a 1024 pt window beside the sidebar at its ideal width.
-@MainActor private let besideTheSidebar = 1024 - ContentView.sidebarIdealWidth
+/// A width that has room for the list's ideal width but not its maximum.
+private let narrow: CGFloat = 724
 
 /// `ListDetailSplit.listWidth(stored:available:)` keeps the list between its bounds and leaves the detail at least
 /// `detailMinWidth`, but never goes below `listMinWidth`.
@@ -33,10 +33,10 @@ private typealias Split = ListDetailSplit<EmptyView, EmptyView>
     #expect(Split.listWidth(stored: 360, available: 600) == 259)
   }
 
-  /// At 1024 with the sidebar showing, a list over 383 would leave the detail under 340.
+  /// In 724 pt, a list over 383 would leave the detail under 340.
   @Test(arguments: [384, 420, 500] as [CGFloat])
-  func aWideStoredWidthBesideTheSidebarLeavesTheDetailItsMinimum(_ stored: CGFloat) {
-    #expect(Split.listWidth(stored: stored, available: besideTheSidebar) == 383)
+  func aWideStoredWidthInANarrowSplitLeavesTheDetailItsMinimum(_ stored: CGFloat) {
+    #expect(Split.listWidth(stored: stored, available: narrow) == 383)
   }
 
   /// Under 541 the split has no room for both minimums, and the list's minimum wins.
@@ -61,6 +61,22 @@ private typealias Split = ListDetailSplit<EmptyView, EmptyView>
     #expect(width >= Split.listMinWidth)
     #expect(width <= Split.listMaxWidth)
     #expect(available - Split.dividerWidth - width >= Split.detailMinWidth)
+  }
+}
+
+/// The main window's split has its own bounds. A nil window width is the lowest that the app allows.
+@MainActor
+@Suite struct MainWindowListWidth {
+  @Test(
+    arguments: [nil, 0, 264, 420, 500] as [CGFloat?], [nil, 1024] as [CGFloat?])
+  func theWindowsBoundsHold(_ stored: CGFloat?, _ window: CGFloat?) {
+    let available = (window ?? ContentView.windowMinWidth) - Rail.width
+    let width = Split.listWidth(
+      stored: stored, available: available, listMin: WindowShell.listMinWidth,
+      listIdeal: WindowShell.listIdealWidth(isWideWindow: false), detailMin: WindowShell.detailMinWidth)
+
+    #expect(width >= WindowShell.listMinWidth)
+    #expect(available - Split.dividerWidth - width >= WindowShell.detailMinWidth)
   }
 }
 
@@ -109,7 +125,7 @@ private typealias Split = ListDetailSplit<EmptyView, EmptyView>
 
   @Test func aWideStoredWidthLeavesTheDetailItsMinimum() throws {
     try withDefaults(stored: 500) { defaults in
-      let width = try listWidth(host(width: besideTheSidebar, defaults: defaults))
+      let width = try listWidth(host(width: narrow, defaults: defaults))
       #expect(width == 383)
       #expect(defaults.double(forKey: Self.key) == 500)
     }

@@ -26,14 +26,17 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 }
 
 @Suite struct KeyboardNavModelTests {
-  // MARK: sidebarOrder
+  // MARK: The order of the rows
 
   @MainActor
-  @Suite struct SidebarOrder {
-    @Test func theManagerComesFirst() {
-      let model = appliedModel([needsItem("a", state: .working), needsItem("m", manager: true, state: .working)])
+  @Suite struct RowOrder {
+    @Test func aConversationIsInChatsAndAWorkSessionInSessions() {
+      let model = appliedModel([
+        needsItem("a", state: .working), needsItem("m", manager: true, state: .working), chatItem("chat", group: "g1"),
+      ])
 
-      #expect(model.sidebarOrder == ["m", "a"])
+      #expect(Set(model.order(of: .chats)) == ["m", "chat"])
+      #expect(model.order(of: .sessions) == ["a"])
     }
 
     @Test func rowsFollowTheSidebarGroupsInStateOrder() {
@@ -41,20 +44,20 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
         needsItem("w", state: .working), needsItem("n", state: .needsYou), needsItem("c", state: .canContinue),
       ])
 
-      #expect(model.sidebarOrder == ["n", "c", "w"])
+      #expect(model.listedIDs == ["n", "c", "w"])
     }
 
     @Test func aChildComesRightAfterItsParent() {
       let model = appliedModel([needsItem("p", state: .working), needsItem("q", state: .working), child("c", of: "p")])
 
-      #expect(model.sidebarOrder == ["p", "c", "q"])
+      #expect(model.listedIDs == ["p", "c", "q"])
     }
 
     @Test func aCollapsedSectionsRowsAreLeftOut() {
       let model = appliedModel([needsItem("a", state: .working)], followups: [followupWaitingToStart("f")])
 
       #expect(model.collapsed.contains(.state(.notStarted)))
-      #expect(model.sidebarOrder == ["a"])
+      #expect(model.listedIDs == ["a"])
     }
 
     @Test func anExpandedNotStartedSectionsRowsAreIn() {
@@ -62,7 +65,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
       model.collapsed.remove(.state(.notStarted))
 
-      #expect(model.sidebarOrder == ["a", "f"])
+      #expect(model.listedIDs == ["a", "f"])
     }
 
     /// The Manager's section can't collapse, so collapsing the section of its state keeps it.
@@ -71,13 +74,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
       model.collapsed = [.state(.working)]
 
-      #expect(model.sidebarOrder == ["m"])
-    }
-
-    @Test func aGroupChatComesBeforeTheWorkRows() {
-      let model = appliedModel([chatItem("chat", group: "g1"), needsItem("a")])
-
-      #expect(model.sidebarOrder == ["chat", "a"])
+      #expect(model.listedIDs == ["m"])
     }
   }
 
@@ -97,7 +94,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
     @Test func nextGoesToTheFollowingRowInSidebarOrder() throws {
       let model = model()
-      let order = model.sidebarOrder
+      let order = model.order(of: .sessions)
       try #require(order.count >= 3)
       model.selection = order[1]
 
@@ -108,7 +105,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
     @Test func previousGoesToTheRowBeforeInSidebarOrder() throws {
       let model = model()
-      let order = model.sidebarOrder
+      let order = model.order(of: .sessions)
       try #require(order.count >= 3)
       model.selection = order[1]
 
@@ -120,7 +117,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
     /// The collapsed follow-up after the last row is skipped.
     @Test func nextFromTheLastRowWrapsToTheFirst() throws {
       let model = model()
-      let order = model.sidebarOrder
+      let order = model.order(of: .sessions)
       let last = try #require(order.last)
       model.selection = last
 
@@ -131,7 +128,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
     @Test func previousFromTheFirstRowWrapsToTheLast() throws {
       let model = model()
-      let order = model.sidebarOrder
+      let order = model.order(of: .sessions)
       let first = try #require(order.first)
       model.selection = first
 
@@ -147,7 +144,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
       model.selectAdjacentSession(by: 1)
 
-      #expect(model.selection == model.sidebarOrder.first)
+      #expect(model.selection == model.order(of: .sessions).first)
     }
 
     @Test func previousFromASelectionOutsideTheOrderGoesToTheLastRow() {
@@ -156,7 +153,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
       model.selectAdjacentSession(by: -1)
 
-      #expect(model.selection == model.sidebarOrder.last)
+      #expect(model.selection == model.order(of: .sessions).last)
     }
 
     @Test(arguments: [1, -1])
@@ -289,13 +286,13 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
       #expect(model.visibleView == .board)
     }
 
-    enum Place: CaseIterable { case sidebar, inbox, board }
+    enum Place: CaseIterable { case sessions, inbox, board }
 
     @Test(arguments: Place.allCases)
     func eachCallAsksForListFocus(_ place: Place) {
       let model = board(focus: "a")
       switch place {
-      case .sidebar: model.selection = "b"
+      case .sessions: model.selection = "b"
       case .inbox: model.show(.inbox)
       case .board: break
       }
@@ -431,26 +428,10 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
     }
   }
 
-  // MARK: listFocusTarget and requestListFocus
+  // MARK: requestListFocus
 
   @MainActor
   @Suite struct ListFocusRequests {
-    @Test func aSelectionTargetsTheSidebar() {
-      let model = appliedModel([needsItem("a")])
-      model.show(.board)
-      model.selection = "a"
-
-      #expect(model.listFocusTarget == .sidebar)
-    }
-
-    @Test(arguments: [(MainView.inbox, ListFocus.inbox), (.board, .board), (.issues, .issues), (.loops, .loops)])
-    func noSelectionTargetsTheMainView(_ view: MainView, _ target: ListFocus) {
-      let model = appliedModel([needsItem("a")])
-      model.show(view)
-
-      #expect(model.listFocusTarget == target)
-    }
-
     @Test func requestListFocusBumpsTheCount() {
       let model = offlineModel()
       let requests = model.listFocusRequests

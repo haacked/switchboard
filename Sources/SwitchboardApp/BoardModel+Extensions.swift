@@ -477,9 +477,8 @@ extension BoardModel {
     extensions.removeProblem(subject, in: surface)
     let isUnseen = surface == .popover && !showingExtensions
     extensions.problems.append(.init(surface: surface, subject: subject, text: text, isUnseen: isUnseen))
-    // The file panel closed the popover, so nothing else would show the user that the file isn't installed. Without a
-    // + button, the problem stays unseen until the button is back with its dot.
-    if subject == .file, surface == .popover, showsAddExtension, extensions.review == nil { showingExtensions = true }
+    // The file panel closed the popover, so nothing else would show the user that the file isn't installed.
+    if subject == .file, surface == .popover, extensions.review == nil { showingExtensions = true }
   }
 
   /// Sends a request that changes nothing, and decodes its answer.

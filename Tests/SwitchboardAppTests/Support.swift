@@ -145,6 +145,11 @@ func followUpRow(_ item: String, number: String? = nil, ref: String) -> PlanRow 
   return row
 }
 
+extension BoardModel {
+  /// The rows of the Chats list and then those of the Sessions list, whichever shows.
+  var listedIDs: [String] { order(of: .chats) + order(of: .sessions) }
+}
+
 /// A model that has applied `list`.
 @MainActor
 func appliedModel(_ list: [SessionSummary], followups: [SessionSummary]? = nil) -> BoardModel {

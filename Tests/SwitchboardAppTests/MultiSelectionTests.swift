@@ -4,9 +4,13 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// Four sessions in the Inbox and the sidebar.
+/// Four sessions in the Inbox and the Sessions list, which shows.
 @MainActor
-private func fourSessions() -> BoardModel { appliedModel(["a", "b", "c", "d"].map { needsItem($0) }) }
+private func fourSessions() -> BoardModel {
+  let model = appliedModel(["a", "b", "c", "d"].map { needsItem($0) })
+  model.show(.sessions)
+  return model
+}
 
 /// The four sessions and `w`, a working session with no Inbox item. The Board's grid holds all five cards.
 @MainActor
@@ -18,14 +22,14 @@ private func boardSessions() -> BoardModel {
   return model
 }
 
-/// The sidebar's `List(selection:)` binding. It shows `multiSelection` while that holds two or more ids, and the
+/// The Sessions list's `List(selection:)` binding. It shows `multiSelection` while that holds two or more ids, and the
 /// set of `selection` otherwise.
 @MainActor
 @Suite struct MultiSelectionBinding {
   @Test func oneIDSetsTheSelection() {
     let model = fourSessions()
 
-    model.sidebarSelection.wrappedValue = ["b"]
+    model.selection(in: .sessions).wrappedValue = ["b"]
 
     #expect(model.selection == "b")
   }
@@ -35,7 +39,7 @@ private func boardSessions() -> BoardModel {
     model.selection = "a"
     model.multiSelection = ["a", "b"]
 
-    model.sidebarSelection.wrappedValue = ["c"]
+    model.selection(in: .sessions).wrappedValue = ["c"]
 
     #expect(model.multiSelection.isEmpty)
   }
@@ -46,7 +50,7 @@ private func boardSessions() -> BoardModel {
     model.selection = "a"
     model.multiSelection = ["a", "b"]
 
-    model.sidebarSelection.wrappedValue = ["a"]
+    model.selection(in: .sessions).wrappedValue = ["a"]
 
     #expect(model.multiSelection.isEmpty)
     #expect(model.selection == "a")
@@ -57,7 +61,7 @@ private func boardSessions() -> BoardModel {
     model.selection = "a"
     model.multiSelection = ["a", "b"]
 
-    model.sidebarSelection.wrappedValue = []
+    model.selection(in: .sessions).wrappedValue = []
 
     #expect(model.multiSelection.isEmpty)
     #expect(model.selection == nil)
@@ -66,7 +70,7 @@ private func boardSessions() -> BoardModel {
   @Test func twoIDsSetTheMultiSelection() {
     let model = fourSessions()
 
-    model.sidebarSelection.wrappedValue = ["a", "b"]
+    model.selection(in: .sessions).wrappedValue = ["a", "b"]
 
     #expect(model.multiSelection == ["a", "b"])
   }
@@ -75,7 +79,7 @@ private func boardSessions() -> BoardModel {
     let model = fourSessions()
     model.selection = "a"
 
-    model.sidebarSelection.wrappedValue = ["a", "b"]
+    model.selection(in: .sessions).wrappedValue = ["a", "b"]
 
     #expect(model.selection == "a")
   }
@@ -84,7 +88,7 @@ private func boardSessions() -> BoardModel {
     let model = fourSessions()
     model.multiSelection = ["a", "b"]
 
-    model.sidebarSelection.wrappedValue = ["b", "c", "d"]
+    model.selection(in: .sessions).wrappedValue = ["b", "c", "d"]
 
     #expect(model.multiSelection == ["b", "c", "d"])
   }
@@ -94,18 +98,18 @@ private func boardSessions() -> BoardModel {
     model.selection = "a"
     model.multiSelection = ["a", "b", "c"]
 
-    #expect(model.sidebarSelection.wrappedValue == ["a", "b", "c"])
+    #expect(model.selection(in: .sessions).wrappedValue == ["a", "b", "c"])
   }
 
   @Test func theBindingShowsTheSelectionWithoutAMultiSelection() {
     let model = fourSessions()
     model.selection = "a"
 
-    #expect(model.sidebarSelection.wrappedValue == ["a"])
+    #expect(model.selection(in: .sessions).wrappedValue == ["a"])
   }
 
   @Test func theBindingIsEmptyWithNothingSelected() {
-    #expect(fourSessions().sidebarSelection.wrappedValue.isEmpty)
+    #expect(fourSessions().selection(in: .sessions).wrappedValue.isEmpty)
   }
 
   /// Navigation history records only `selection`.
@@ -114,7 +118,7 @@ private func boardSessions() -> BoardModel {
     model.selection = "a"
     let before = model.history.entries.count
 
-    model.sidebarSelection.wrappedValue = ["a", "b"]
+    model.selection(in: .sessions).wrappedValue = ["a", "b"]
 
     try #require(model.multiSelection == ["a", "b"])
     #expect(model.history.entries.count == before)
@@ -122,7 +126,7 @@ private func boardSessions() -> BoardModel {
   }
 }
 
-/// Every path that changes `selection`, other than the sidebar binding, ends a multi-selection.
+/// Every path that changes `selection`, other than the list's binding, ends a multi-selection.
 @MainActor
 @Suite struct MultiSelectionSources {
   enum Source: String, CaseIterable, Sendable {
@@ -161,7 +165,7 @@ private func boardSessions() -> BoardModel {
   /// rows that the detail pane does not show.
   enum BoardSource: String, CaseIterable, Sendable {
     case inbox, issues, board, inboxCard, sessionCard, search, notification, back, forward, recentPlace,
-      nextNeedingYou, nextInboxItem, sidebarRow, plainSelection, createdSession
+      nextNeedingYou, nextInboxItem, sessionRow, plainSelection, createdSession
 
     /// Shows the Board with `ids` selected on it and history to go back or forward to session `c`.
     @MainActor func arrange(_ model: BoardModel, selecting ids: Set<String>) {
@@ -188,7 +192,9 @@ private func boardSessions() -> BoardModel {
       case .recentPlace: model.go(to: NavLocation(place: .session("c"), terminal: false))
       case .nextNeedingYou: model.selectNextNeedingYou()
       case .nextInboxItem: model.selectAdjacentInboxItem(by: 1)
-      case .sidebarRow: model.sidebarSelection.wrappedValue = ["c"]
+      case .sessionRow:
+        model.show(.sessions)
+        model.selection(in: .sessions).wrappedValue = ["c"]
       case .plainSelection: model.selection = "c"
       case .createdSession: model.selectUnlisted("new")
       }
@@ -238,17 +244,12 @@ private func boardSessions() -> BoardModel {
     return model
   }
 
-  @Test func theBindingShowsABoardSelectionOfTwoCards() {
-    let model = model(.board, selection: nil, multi: ["a", "b"])
+  /// The Board hides the Sessions list.
+  @Test(arguments: [["a"], ["a", "b"]] as [Set<String>])
+  func theSessionsListLeavesABoardSelectionOut(_ ids: Set<String>) {
+    let model = model(.board, selection: nil, multi: ids)
 
-    #expect(model.sidebarSelection.wrappedValue == ["a", "b"])
-  }
-
-  /// A sidebar row that already showed as the only selected one would not open on a click.
-  @Test func theBindingLeavesABoardSelectionOfOneCardOut() {
-    let model = model(.board, selection: nil, multi: ["a"])
-
-    #expect(model.sidebarSelection.wrappedValue.isEmpty)
+    #expect(model.selection(in: .sessions).wrappedValue.isEmpty)
   }
 
   // MARK: The detail pane
@@ -438,7 +439,7 @@ private func boardSessions() -> BoardModel {
 
     #expect(model.multiSelection.isEmpty)
     #expect(model.selection == "a")
-    #expect(model.sidebarSelection.wrappedValue == ["a"])
+    #expect(model.selection(in: .sessions).wrappedValue == ["a"])
   }
 
   /// The detail pane shows the multi-selection, and history and the Session menu still have a session.
@@ -466,7 +467,7 @@ private func boardSessions() -> BoardModel {
 
     refresh(model, holding: ["a": .queued, "b": .running])
 
-    #expect(model.sidebarSelection.wrappedValue.isDisjoint(with: ["a", "b"]))
+    #expect(model.selection(in: .sessions).wrappedValue.isDisjoint(with: ["a", "b"]))
   }
 
   /// A session that the org filter hides can't be in the selection.
@@ -649,7 +650,7 @@ private func boardSessions() -> BoardModel {
     await settle { sent.value.count == 1 }
 
     model.doneRemoval = nil
-    model.sidebarSelection.wrappedValue = ["c", "d"]
+    model.selection(in: .sessions).wrappedValue = ["c", "d"]
     model.checkSelectionRemoval()
     gate.signal()
     let shown = try #require(await confirming(model))

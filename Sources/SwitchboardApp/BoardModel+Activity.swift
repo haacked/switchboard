@@ -68,7 +68,7 @@ struct ActivityPlace: Equatable {
 }
 
 extension BoardModel {
-  /// A place counts once it stays on screen this long, so arrowing through the sidebar records only where the
+  /// A place counts once it stays on screen this long, so arrowing through the Sessions list records only where the
   /// user stopped.
   static let settleMs: Int64 = 1000
 
@@ -217,7 +217,9 @@ extension BoardModel {
 
   func activityPlace(_ location: NavLocation) -> ActivityPlace {
     switch location.place {
+    case .sessions: return ActivityPlace(kind: "sessions")
     case .board: return ActivityPlace(kind: "board")
+    case .chats: return ActivityPlace(kind: "chats")
     case .inbox: return ActivityPlace(kind: "inbox")
     case .issues: return ActivityPlace(kind: "issues")
     case .loops: return ActivityPlace(kind: "loops")
@@ -279,7 +281,7 @@ extension BoardModel {
   }
 
   /// Where the user is when they act on the session's item, or with no session, on a project. An act on a session
-  /// that the view doesn't show, as from the sidebar's menu, is `other`.
+  /// that the view doesn't show, as from a list's context menu, is `other`.
   func actionPlace(_ id: String?) -> ActionPlace {
     switch visibleView {
     case .inbox where id != nil && currentInboxItem == id && !showsMultiSelectionPane:
@@ -441,7 +443,9 @@ extension MainView {
   var activityCommand: ActivityCommand {
     switch self {
     case .inbox: .showInbox
+    case .sessions: .showSessions
     case .board: .showBoard
+    case .chats: .showChats
     case .issues: .showIssues
     case .loops: .showLoops
     case .selfDriving: .showSelfDriving

@@ -1,10 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The toolbar control that names the org filter and the group filter. Its
-/// popover lists each GitHub org that has sessions and each group, with a
-/// checkbox and a count. It always shows, so a filter is never on without a
-/// visible sign.
+/// The button of the org filter and the group filter. Its popover lists each GitHub org that has sessions and each
+/// group, with a checkbox and a count. It is filled while a filter is on, and `FilterBar` then says what it hides.
 struct SessionFilterMenu: View {
   @EnvironmentObject var model: BoardModel
 
@@ -16,17 +14,15 @@ struct SessionFilterMenu: View {
     Button {
       model.showingFilter.toggle()
     } label: {
-      HStack(spacing: 4) {
-        Image(systemName: on ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        Text(label)
-          .lineLimit(1).truncationMode(.tail).frame(maxWidth: 140)
-        Image(systemName: "chevron.down").imageScale(.small)
-      }
-      .foregroundStyle(on ? Color.accentColor : .primary)
+      Label("Filter", systemImage: "line.3.horizontal.decrease.circle" + (on ? ".fill" : ""))
     }
+    .foregroundStyle(on ? Color.accentColor : .primary)
     .accessibilityLabel("Filter")
     .accessibilityValue(label)
-    .help(AppShortcut.filterSessions.help("Show sessions from some GitHub orgs, GitLab groups, or projects only"))
+    .help(
+      "\(label). "
+        + AppShortcut.filterSessions.help("Show sessions from some GitHub orgs, GitLab groups, or projects only")
+    )
     .accessibilityIdentifier(ActionAnchor.filter.rawValue)
     .actionAnchor(.filter)
     .popover(isPresented: $model.showingFilter, arrowEdge: .bottom) {
@@ -136,7 +132,7 @@ extension SessionFilter.Scope {
   }
 }
 
-/// The bar under the sidebar while a filter is on. It says how many sessions
+/// The bar under the list or the view while a filter is on. It says how many sessions
 /// the filter hides, and how many of those need the user.
 struct FilterBar: View {
   @EnvironmentObject var model: BoardModel
@@ -172,7 +168,7 @@ struct FilterBar: View {
   }
 }
 
-/// What the Board and the sidebar show when the filters hide every work session.
+/// What the Board and the Sessions list show when the filters hide every work session.
 struct FilterHidesAll: View {
   @EnvironmentObject var model: BoardModel
 

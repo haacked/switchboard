@@ -39,6 +39,7 @@ struct DocketView: View {
         }
         .help("Remove the row. docket keeps the review")
       }
+      .dragsWindow()
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
         DetailRow(label: "Pull request", value: docket.pullRequest)
         if let title = docket.review?.title { DetailRow(label: "Title", value: title) }

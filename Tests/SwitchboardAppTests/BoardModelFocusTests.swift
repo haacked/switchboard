@@ -123,12 +123,12 @@ private func tombstone(_ id: String) -> RemovedSession {
 
   @Test func focusOnAFollowupThatHasNotStartedOpensItsSection() throws {
     let model = appliedModel([workSession(otherID)], followups: [unstartedFollowup(targetID)])
-    try #require(!model.sidebarOrder.contains(targetID))
+    try #require(!model.listedIDs.contains(targetID))
 
     model.focus(.id(targetID))
 
     #expect(model.selection == targetID)
-    #expect(model.sidebarOrder.contains(targetID))
+    #expect(model.listedIDs.contains(targetID))
   }
 
   @Test func focusOnAnArchivedConversationOpensTheArchive() throws {
@@ -136,13 +136,13 @@ private func tombstone(_ id: String) -> RemovedSession {
       conversation(otherID, lastActivity: 30), conversation(targetID, lastActivity: 2, archived: true),
       workSession(thirdID),
     ])
-    try #require(!model.sidebarOrder.contains(targetID))
+    try #require(!model.listedIDs.contains(targetID))
 
     model.focus(.id(targetID))
 
     #expect(model.selection == targetID)
     #expect(model.showingArchive)
-    #expect(model.sidebarOrder.contains(targetID))
+    #expect(model.listedIDs.contains(targetID))
   }
 
   @Test func focusOnASessionThatTheOrgFilterHidesShowsItsOrg() throws {
@@ -332,7 +332,7 @@ private func tombstone(_ id: String) -> RemovedSession {
     model.apply(.success([workSession(otherID)]), followups: [unstartedFollowup(targetID)])
 
     #expect(model.selection == targetID)
-    #expect(model.sidebarOrder.contains(targetID))
+    #expect(model.listedIDs.contains(targetID))
     #expect(model.pendingFocus == nil)
   }
 

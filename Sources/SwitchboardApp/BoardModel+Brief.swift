@@ -17,7 +17,7 @@ extension BoardModel {
       switch location.place {
       case .session(let id): id
       case .inbox(let id): id
-      case .board, .issues, .loops, .selfDriving, .source: nil
+      case .sessions, .board, .chats, .issues, .loops, .selfDriving, .source: nil
       }
     // A docket row and a follow-up that waits to start run no claude and have no PR of their own.
     return summary(id).flatMap { $0.kind == .work && $0.runsClaude ? $0 : nil }

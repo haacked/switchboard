@@ -209,10 +209,10 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     let (model, sent) = lookingModel([cleanedSession("a"), cleanedSession("b"), cleanedSession("c")])
 
     model.selection = "a"
-    model.sidebarSelection.wrappedValue = ["a", "b"]
+    model.selection(in: .sessions).wrappedValue = ["a", "b"]
     try #require(model.showsMultiSelectionPane)
     await rest()
-    model.sidebarSelection.wrappedValue = ["c"]
+    model.selection(in: .sessions).wrappedValue = ["c"]
     await sent.waitForBrief(of: "c")
 
     #expect(sent.briefs(of: "a") == 0)
