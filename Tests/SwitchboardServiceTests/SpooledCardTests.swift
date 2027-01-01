@@ -185,6 +185,24 @@ private struct LiveHook {
     }
   }
 
+  /// An event from a build that stored no host id doesn't tell which hook its card waits for.
+  @Test(.timeLimit(.minutes(1)))
+  func aCardWhoseEventHasNoHostIdKeepsItsClosedHookAfterARestart() throws {
+    let hook = Hook()
+    try withSpool(hook) { service, _ in
+      let id = try #require(HostEventID(hook.id))
+      let payload = try #require(hook.args["payload"])
+      let old = Event(session: "s1", t: nowMs(), kind: "PermissionRequest", data: payload)
+      _ = try service.queue.sync { try service.store.append(old, hostEvent: id, host: mini.folder) }
+      try restart(service)
+      let card = try #require(cards(service).first)
+
+      #expect(try LiveHook(service, hook).response().result == [:])
+      #expect(!isHeld(service, card))
+      #expect(cards(service).map(\.hookClosed) == [true])
+    }
+  }
+
   /// Drops the link in the state queue's first block after the one that opened the card, so before the next step of the
   /// reconcile. It gives up after 10 seconds.
   private func dropLink(
