@@ -76,8 +76,8 @@
 # commands it presses items of the rail and checks the view, the marked item, and that Sessions and Chats come back with
 # their selection, and Sessions with its scroll position. It checks Back and Forward, and that j moves the Inbox
 # right after a press in the rail. It presses the empty parts of the title bar once and twice and checks that the app
-# drags the window or does what a double click on a title bar does. In a window 400 pt high it checks that the rail
-# scrolls to each item. In CI it also takes the window to full screen and back.
+# drags the window or zooms it. In a window of the lowest height that the app allows it checks that the rail scrolls to
+# the last item and back to the first. In CI it also takes the window to full screen and back.
 # The group check gives a project a description and two notes through sb, which sbd stores as Claude's, so the
 # description waits for approval. It shows the Board in project lanes in a window 1024 pt wide and drives the project's
 # lane header through the app's ShellSelfTest commands. It clicks Approve on the description and checks through sb that
@@ -270,12 +270,12 @@ screen_report() {
   sed -n 's/^rx //p' <<<"$screen" | tr ' ' '\n' | grep -c '^1b$' || true
 }
 
-# Whether the report of `app actions` lists <action> before each of the other actions.
-comes_first() { # <actions report> <action> <other action…>
-  local report=",$1," first=$2 other
-  shift 2
-  [[ "$report" == *",$first:"* ]] || return 1
-  for other in "$@"; do [[ "${report%%",$first:"*}," != *",$other:"* ]] || return 1; done
+# Whether the anchor <upper> is higher in the window than the anchor <lower>.
+above() { # <upper> <lower>
+  local upper lower
+  read -r _ upper _ _ <<<"$(app rect "$1")"
+  read -r _ _ _ lower <<<"$(app rect "$2")"
+  [ -n "$upper" ] && [ -n "$lower" ] && [ "$upper" -ge "$lower" ]
 }
 
 restart_sbd() {
@@ -350,13 +350,11 @@ action_pressed() { # <action>
 }
 
 # The report follows each action with :in or :out. A name and its colon therefore match no longer name.
-actions_match() { # <suffix> <action…>
-  local suffix=$1 action
-  shift
+actions_visible() { # <action…>
+  local action
   result=$(app actions)
-  for action in "$@"; do [[ ",$result," == *",$action$suffix"* ]] || return 1; done
+  for action in "$@"; do [[ ",$result," == *",$action:in,"* ]] || return 1; done
 }
-actions_visible() { actions_match ":in," "$@"; }
 
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
 pinned() { # [width] [height], 1024 pt wide by default. Without a height, the window keeps its own.
@@ -812,9 +810,8 @@ check_shell() {
 CARD
   acknowledge_is() { result=$(app menu-states Session); [[ $result == *"|Acknowledge$1|"* ]]; }
   wait_for 20 acknowledge_is "" || fail "Acknowledge is off for a session with a card: $result"
-  more_shown() { actions_visible action-remove; }
   wait_for 10 action_pressed action-more || fail "the header has no ⋯ button: $result"
-  wait_for 10 more_shown || fail "the ⋯ popover has no Remove Session…: $result"
+  wait_for 10 actions_visible action-remove || fail "the ⋯ popover has no Remove Session…: $result"
   wait_for 10 action_pressed action-remove || fail "the app could not press Remove Session…: $result"
   wait_for 10 acknowledge_is " (disabled)" || fail "Acknowledge stays on under the confirmation: $result"
   keeps_confirmation "a session" pressed session-remove-cancel
@@ -1529,7 +1526,7 @@ check_header() {
   buttons_show() { # <where>
     wait_for 10 actions_visible "${list_items[@]}" "${session_items[@]}" || fail "a button is cut off or missing $1: $result"
     echo "header: the buttons $1: $result"
-    comes_first "$result" action-pause action-mark-done action-side-panel action-more ||
+    [[ ",$result," == *",action-pause:in,action-mark-done:in,action-side-panel:in,action-more:in,"* ]] ||
       fail "the header's buttons are out of order $1: $result"
   }
   more_offers() { # <action…>
@@ -1546,6 +1543,9 @@ check_header() {
   app snapshot "$shots/header.png" >/dev/null
   header_is_short "at 1024 pt"
   buttons_show "at 1024 pt"
+  # The ⋯ popover has not opened yet, so it can't be what shows them.
+  [[ $result != *action-stop* && $result != *action-remove* ]] ||
+    fail "the header shows an action that belongs behind ⋯: $result"
   more_offers action-stop action-remove
   result=$(app width min)
   [[ $result == "width "* ]] || fail "the app could not set the window to its minimum width: $result"
@@ -1602,7 +1602,8 @@ check_rail() {
     wait_for 5 rail_is "$1" || fail "the rail marks $result, not $1"
   }
 
-  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  # The argument replaces this Mac's System Settings choice for what a double click on a title bar does.
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -AppleActionOnDoubleClick Maximize >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
   pinned 1024 700
@@ -1621,7 +1622,7 @@ check_rail() {
   opens Sessions "session(\"$a\")"
 
   # Each list keeps its selection and its place.
-  pinned 1024 450
+  pinned 1024 560
   sleep 1
   app list-scroll 60 >/dev/null
   wait_for 5 list_at 60 || fail "the Sessions list did not scroll to 60: $result"
@@ -1656,7 +1657,7 @@ check_rail() {
   wait_for 5 list_focused || fail "the Sessions list does not have the keyboard after a press in the rail: $result"
   app snapshot "$shots/sessions.png" >/dev/null
 
-  # The empty parts of the title bar act as one.
+  # A press on an empty part of the title bar drags the window, and a double click zooms it.
   title_did() { result=$(app window-drag); [ "$result" = "$1" ]; }
   app title-click list-title >/dev/null
   wait_for 5 title_did drag || fail "a press above the list's title did not drag the window: $result"
@@ -1665,14 +1666,12 @@ check_rail() {
   before=$(app zoomed)
   app title-click session-header 2 >/dev/null
   wait_for 5 title_did "double click" || fail "a double click on the session's header did: $result"
-  if [ "$(defaults read -g AppleActionOnDoubleClick 2>/dev/null || echo Maximize)" = Maximize ]; then
-    zoom_changed() { result=$(app zoomed); [ "$result" != "$before" ]; }
-    wait_for 5 zoom_changed || fail "a double click on the session's header left zoomed at $result"
-  fi
+  zoom_changed() { result=$(app zoomed); [ "$result" != "$before" ]; }
+  wait_for 5 zoom_changed || fail "a double click on the session's header left zoomed at $result"
   pinned 1024 700
 
-  # In the lowest window, the rail scrolls to the view that shows.
-  pinned 1024 400
+  # In the lowest window that the app allows, the rail scrolls to the view that shows.
+  pinned 1024 560
   in_rail() { # <rail item>. `rect` doesn't scroll, as `anchors` does.
     local bottom top low high
     result="$(app rect "rail-tab-$1") in $(app rect rail-list)"
@@ -1691,7 +1690,7 @@ check_rail() {
   # Full screen takes over the display, so only CI checks it.
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
     full_screen_is() { result=$(app full-screen); [ "$result" = "$1" ]; }
-    opens Sessions "$(app select "$a" >/dev/null; app where)"
+    opens Sessions "session(\"$a\")"
     app full-screen toggle >/dev/null
     wait_for 20 full_screen_is on || fail "the window did not go full screen: $result"
     sleep 2
@@ -2361,6 +2360,7 @@ check_extensions() {
   # The + button and a switch undo their own first press, so these press only while it had no effect.
   press_add() {
     anchors_are ext-popover none || return 1
+    # `anchors` scrolls the + button into view, because `action-press` can't press one that the rail cuts off.
     app anchors tab-add >/dev/null
     action_pressed tab-add
   }
@@ -2388,6 +2388,8 @@ check_extensions() {
   [ "$(app context-menu "ext-row-acme.s5|Move Up")" = ran ] || fail "the row's menu did not move the extension"
   wait_for 10 sbd_says 'map(.id) | join(",")' acme.s1,acme.s2,acme.s3,acme.s5,acme.s4 ||
     fail "sbd did not save the new order: $result"
+  wait_for 10 above "rail-tab-Escalations 5" "rail-tab-Escalations 4" ||
+    fail "the rail does not follow the new order: $(app rect "rail-tab-Escalations 5") and $(app rect "rail-tab-Escalations 4")"
   first_is_off() { sbd_says '.[0].enabled' false; }
   press_until 5 first_is_off press_first_switch || fail "the switch did not reach sbd: $result"
   tab_gone() { ! tabs_say "rail-tab-Escalations 1:"; }
@@ -2580,12 +2582,6 @@ check_operatorchat() {
     found=$(app anchors operator-) && [[ ",$found," == *",operator-help-button:in,"* && ",$found," != *",$1:"* ]]
   }
   # A rect is "minX minY maxX maxY" in window coordinates, whose y grows upward.
-  above() {
-    local upper lower
-    read -r _ upper _ _ <<<"$(app rect "$1")"
-    read -r _ _ _ lower <<<"$(app rect "$2")"
-    [ -n "$upper" ] && [ -n "$lower" ] && [ "$upper" -ge "$lower" ]
-  }
   # sb ls leaves the Operator chat out, so the chat's id comes from the app's selection.
   chat_id() {
     result=$(app where)
@@ -2640,6 +2636,11 @@ check_operatorchat() {
   [[ ",$result" == *,action-side-panel:* ]] || fail "the header holds no Side Panel button for the Operator chat: $result"
   [[ $result != *action-pause* && $result != *action-mark-* && $result != *action-remove* ]] ||
     fail "the header offers an action that sbd refuses for the Operator chat: $result"
+  wait_for 10 action_pressed action-more || fail "the app could not press ⋯ for the Operator chat: $result"
+  wait_for 10 actions_visible action-stop || fail "the ⋯ popover does not offer Stop for the Operator chat: $result"
+  [[ $result != *action-remove* && $result != *action-clean-up* ]] ||
+    fail "the ⋯ popover offers an action that sbd refuses for the Operator chat: $result"
+  wait_for 10 action_pressed action-more || fail "the app could not close the ⋯ popover: $result"
   # The answer for an item that the menu lacks lists the menu's items, and marks each one that is disabled. Any
   # other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")

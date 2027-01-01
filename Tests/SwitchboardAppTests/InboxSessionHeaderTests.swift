@@ -9,7 +9,7 @@ private let name = "Session header"
 private let reason = "Waiting for a choice of layout"
 private let mode = "auto"
 
-/// The Inbox detail's width in a 1024 pt window, a narrow width, and the detail's minimum.
+/// The detail's width in a 1024 pt window, a narrow width, and the detail's minimum.
 enum DetailWidth {
   private typealias Split = ListDetailSplit<EmptyView, EmptyView>
   static let regular =

@@ -20,8 +20,11 @@ extension BoardModel {
   /// back with the session that was selected there last, while the filter shows it.
   func open(_ view: MainView) {
     guard shownMainViews.contains(view) else { return }
-    if let list = SessionList(view), shownView == view || board.contains(where: { $0.id == lastSelection[list] }) {
-      let id = shownView == view ? selection : lastSelection[list]
+    if SessionList(view) != nil, shownView == view {
+      // Setting `selection`, even to its own value, would end a multi-selection.
+      navigate { mainView = view }
+    } else if let list = SessionList(view), board.contains(where: { $0.id == lastSelection[list] }) {
+      let id = lastSelection[list]
       navigate {
         mainView = view
         selection = id
@@ -85,7 +88,8 @@ extension BoardModel {
     boardJumps += 1
   }
 
-  /// Steps to the next or previous session, around the ends, in the list or on the Board that shows. Then the list that shows takes keyboard focus, so the arrow keys move from there.
+  /// Steps to the next or previous session, around the ends, in the list or on the Board, whichever shows. Then that
+  /// view takes keyboard focus, so the arrow keys move from there.
   func selectAdjacentSession(by step: Int) {
     switch visibleView {
     case nil, .sessions, .chats:
@@ -110,7 +114,8 @@ extension BoardModel {
   }
 
   /// The session whose Claude terminal ⌘T and Return go into: the selected session, else the current Inbox
-  /// item or Board card. Without a selection, Sessions and Chats show no terminal. The Issues, Loops, Self-driving, and source views draw no terminal.
+  /// item or Board card. Without a selection, Sessions and Chats show no terminal. The Issues, Loops, Self-driving, and
+  /// source views draw no terminal.
   var terminalTarget: SessionSummary? {
     switch visibleView {
     case nil: return selected

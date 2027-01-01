@@ -864,7 +864,7 @@ let everyGroupShape = [
     #expect(!model(GroupFilter(keys: ["g3"]), list, followups: nil).filterHidesAllWork)
   }
 
-  @Test func aFilterThatHidesEveryWorkSessionWithoutAManagerIsNotAnEmptySidebar() {
+  @Test func aFilterThatHidesEveryWorkSessionIsNotAnEmptySessionsList() {
     let list = Self.list.filter { $0.kind == .work }
     let model = model(GroupFilter(keys: ["g3"]), list, followups: nil)
 

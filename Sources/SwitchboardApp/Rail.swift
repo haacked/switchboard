@@ -35,18 +35,22 @@ struct Rail: View {
   private func tabs(now: Int64) -> some View {
     let shown = model.shownView
     return ScrollViewReader { proxy in
-      ScrollView(.vertical) {
-        VStack(spacing: 2) {
-          ForEach(model.tabs) { tab in
-            RailTab(tab: tab, isShown: tab.view == shown, mark: model.railMark(tab.view, now: now)).id(tab.view)
+      GeometryReader { geometry in
+        ScrollView(.vertical) {
+          VStack(spacing: 2) {
+            ForEach(model.tabs) { tab in
+              RailTab(tab: tab, isShown: tab.view == shown, mark: model.railMark(tab.view, now: now)).id(tab.view)
+            }
+            AddExtensionButton()
           }
-          AddExtensionButton()
+          // The scroll view covers the rail's own drag area, so its content has one that also fills the empty room.
+          .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+          .dragsWindow()
         }
-        .frame(maxWidth: .infinity)
+        .scrollIndicators(.never)
+        .onChange(of: shown, initial: true) { proxy.scrollTo(shown) }
       }
-      .scrollIndicators(.never)
       .clickAnchor(Self.tabsAnchor)
-      .onChange(of: shown, initial: true) { proxy.scrollTo(shown) }
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Views")
@@ -116,6 +120,7 @@ private struct RailTab: View {
     .accessibilityValue(mark.spoken)
     .accessibilityAddTraits(isShown ? .isSelected : [])
     .clickAnchor("rail-tab-\(tab.title)")
+    .background { if isShown { Color.clear.clickAnchor("rail-shown-\(tab.title)") } }
   }
 
   private var help: String {
@@ -151,15 +156,20 @@ struct RailLabel: View {
   /// The icon's color when it says something, such as a spent usage limit.
   var tint: Color?
 
+  static let width: CGFloat = 52
+  static let titleSize: CGFloat = 11
+  /// The title shrinks this far before it is cut off. "Self-driving" needs it.
+  static let minimumTitleScale: CGFloat = 0.75
+
   var body: some View {
     VStack(spacing: 3) {
       Image(systemName: symbol).font(.system(size: 17)).frame(height: 20)
         .foregroundStyle(tint ?? (isShown ? Ink.primary : Ink.secondary))
-      Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+      Text(title).font(.system(size: Self.titleSize, weight: .medium)).lineLimit(1)
+        .minimumScaleFactor(Self.minimumTitleScale)
         .foregroundStyle(isShown ? Ink.primary : Ink.secondary)
     }
-    .padding(.horizontal, 2)
-    .frame(width: 52, height: 44)
+    .frame(width: Self.width, height: 44)
     .background(RoundedRectangle(cornerRadius: 9).fill(isShown ? Surface.detail : .clear))
     .contentShape(RoundedRectangle(cornerRadius: 9))
   }

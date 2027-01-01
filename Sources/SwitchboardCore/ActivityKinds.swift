@@ -26,7 +26,8 @@ public enum ActivityKinds {
   public static let places = sessionPlaces.union([
     "inbox", "sessions", "board", "chats", "issues", "loops", "self-driving", "source",
   ])
-  /// How the user reached a place. `list` is a list, Inbox, or Board selection by mouse or arrow key.
+  /// How the user reached a place. `list` is a selection in Sessions, Chats, the Inbox, or the Board by mouse or
+  /// arrow key.
   /// `launch` is a launch hook such as SB_SELECT. `auto` is a place that the app showed on its own, as when the
   /// selected session goes away or the log turns on.
   public static let navVias: Set<String> = [

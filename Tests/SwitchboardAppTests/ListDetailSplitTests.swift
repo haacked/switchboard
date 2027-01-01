@@ -64,6 +64,21 @@ private let narrow: CGFloat = 724
   }
 }
 
+/// The main window's split has its own bounds.
+@MainActor
+@Suite struct MainWindowListWidth {
+  @Test(
+    arguments: [nil, 0, 264, 420, 500] as [CGFloat?], [ContentView.windowMinWidth - Rail.width, 1024 - Rail.width])
+  func theWindowsBoundsHold(_ stored: CGFloat?, _ available: CGFloat) {
+    let width = Split.listWidth(
+      stored: stored, available: available, listMin: WindowShell.listMinWidth,
+      listIdeal: WindowShell.listIdealWidth(isWideWindow: false), detailMin: WindowShell.detailMinWidth)
+
+    #expect(width >= WindowShell.listMinWidth)
+    #expect(available - Split.dividerWidth - width >= WindowShell.detailMinWidth)
+  }
+}
+
 /// A split in a window, with its list width stored in a private defaults suite.
 @MainActor
 @Suite struct ListDetailSplitStoredWidth {

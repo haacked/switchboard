@@ -137,8 +137,9 @@ extension FocusState<Bool>.Binding {
   /// Moves the keyboard focus to the view.
   @MainActor func take() {
     // A terminal is an AppKit first responder that SwiftUI's focus state does not track. The state can
-    // therefore still read true while the terminal has the keys, and setting it to true again does nothing.
-    NSApp.keyWindow?.makeFirstResponder(nil)
+    // therefore still read true while the terminal has the keys, and setting it to true again does nothing. A refresh
+    // can call this while the user types in a sheet, a popover, or Settings, so it leaves the key window alone.
+    NSApp.switchboardWindow?.makeFirstResponder(nil)
     wrappedValue = false
     DispatchQueue.main.async { wrappedValue = true }
   }

@@ -107,12 +107,12 @@ import Testing
   /// `action-press` clicks the middle of one control in a view that holds several.
   @MainActor
   @Suite struct ShellSelfTestAnchorMiddle {
-    @Test(arguments: [("view-picker", 250), ("tab-more", 422), ("tab-add", 466)] as [(String, CGFloat)])
+    @Test(arguments: [("nav-back", 250), ("nav-history", 422), ("tab-add", 466)] as [(String, CGFloat)])
     func theClickIsInTheMiddleOfTheNamedControl(_ name: String, _ x: CGFloat) throws {
       let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
       let item = NSView(frame: NSRect(x: 100, y: 560, width: 388, height: 30))
       root.addSubview(item)
-      for (anchor, minX, width) in [("view-picker", 0, 300), ("tab-more", 300, 44), ("tab-add", 344, 44)] {
+      for (anchor, minX, width) in [("nav-back", 0, 300), ("nav-history", 300, 44), ("tab-add", 344, 44)] {
         let view = ClickAnchorView(frame: NSRect(x: minX, y: 5, width: width, height: 20))
         view.name = anchor
         item.addSubview(view)

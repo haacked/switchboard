@@ -9,7 +9,7 @@ public enum Manager {
   public static let untitled = "New conversation"
   static let maxNameLength = 40
 
-  /// Orders conversations newest activity first, as `sb manager ls` and the Chats list list them.
+  /// Orders conversations newest activity first, as `sb manager ls` and the Chats list show them.
   public static func newestFirst(_ a: SessionSummary, _ b: SessionSummary) -> Bool {
     (a.lastActivity, a.created ?? 0) > (b.lastActivity, b.created ?? 0)
   }

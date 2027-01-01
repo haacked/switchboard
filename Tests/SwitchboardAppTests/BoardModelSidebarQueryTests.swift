@@ -172,7 +172,7 @@ private func work(
   }
 
   /// The sidebar shows its "No sessions match" row, not the empty sidebar.
-  @Test func aQueryThatMatchesNothingDoesNotMakeTheSidebarEmpty() {
+  @Test func aQueryThatMatchesNothingDoesNotMakeTheSessionsListEmpty() {
     #expect(!model(mixed, query: "zzz").sessionsListIsEmpty)
   }
 
@@ -184,7 +184,7 @@ private func work(
     #expect(!model([], query: "zzz").sidebarQueryHidesAll)
   }
 
-  @Test func withNoSessionsAQueryLeavesTheSidebarEmpty() {
+  @Test func withNoSessionsAQueryLeavesTheSessionsListEmpty() {
     #expect(model([], query: "zzz").sessionsListIsEmpty)
   }
 

@@ -28,7 +28,7 @@ See [Sessions](docs/sessions.md#the-board).
 
 Put related sessions in a project, and the project gets a chat: a Claude session that starts, follows, and messages only that project's sessions. The Manager is a conversation that does the same across every session. Both work through `sb`, so they can start sessions, set waits, and report back. A project chat and the Manager can each hold several conversations. The Chats view lists them, and a column beside a project chat lists the project's, where you start, switch between, rename, and delete them. `sb chat <project> --new`, `--ls`, and `--session` do the same for a project chat from a terminal, and `sb rename` renames a conversation. Only the app deletes a conversation.
 
-![A project chat for the Payments project: Claude reports the state of each session in the project and links to them](docs/images/group-chat.png)
+![The Chats view: the Operator and the conversations in the list, and the Payments project's chat with its own conversations beside Claude's terminal](docs/images/group-chat.png)
 
 See [Projects](docs/projects.md) and [The Manager](docs/manager.md).
 

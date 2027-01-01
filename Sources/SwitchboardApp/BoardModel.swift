@@ -134,8 +134,9 @@ final class BoardModel: ObservableObject {
     didSet {
       if !multiSelection.isEmpty { multiSelection = [] }
       // The old session is recorded too, because sbd can list a session only after its selection.
+      // The operator has no row in Chats, so Chats does not come back with its transcript.
       for id in [oldValue, selection].compactMap({ $0 }) {
-        if let session = summary(id) { lastSelection[SessionList(session)] = id }
+        if let session = summary(id), session.kind != .operator { lastSelection[SessionList(session)] = id }
       }
       navigate { if let selection, selection != oldValue { showHidden(selection) } }
     }

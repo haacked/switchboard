@@ -66,11 +66,9 @@ extension BoardModel {
   /// and rows that the search field hides, because the Board selects cards that the field hides.
   var multiSelected: [SessionSummary] { sidebarRows.filter { multiSelection.contains($0.id) } }
 
-  /// The number of multi-selected sessions that a work-scope plan can delete. sbd skips the others.
-  var removableSelectionCount: Int { multiSelected.filter(\.isRemovableWork).count }
-
-  /// `removableSelectionCount`, or 0 while fewer than two sessions are selected.
-  var multiSelectionRemovableCount: Int { showsMultiSelection ? removableSelectionCount : 0 }
+  /// The number of multi-selected sessions that a work-scope plan can delete, or 0 while fewer than two are selected.
+  /// sbd skips the others.
+  var removableSelectionCount: Int { showsMultiSelection ? multiSelected.filter(\.isRemovableWork).count : 0 }
 
   private var sidebarRows: [SessionSummary] {
     let c = conversations

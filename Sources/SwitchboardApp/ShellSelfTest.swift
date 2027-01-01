@@ -322,7 +322,8 @@ import SwitchboardCore
         guard let window else { return "no window" }
         return post(keyDown(rest, in: window))
       case "rail":
-        return model.tab(model.shownView).title
+        let shown = anchorNames(prefix: "rail-shown-").map { String($0.dropFirst("rail-shown-".count)) }
+        return shown.isEmpty ? "none" : shown.joined(separator: ",")
       case "list-scroll":
         return listScroll(rest)
       case "context-menu":

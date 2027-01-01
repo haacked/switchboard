@@ -50,10 +50,12 @@ extension View {
 }
 
 /// The icon in the middle of the button's target. A click beside a target that is only as large as the icon would drag
-/// the window.
+/// the window. The system's icon-only style keeps the title as the button's VoiceOver label, which
+/// `configuration.icon` alone drops.
 private struct HeaderIconStyle: LabelStyle {
   func makeBody(configuration: Configuration) -> some View {
-    configuration.icon
+    Label(configuration)
+      .labelStyle(.iconOnly)
       .frame(width: WindowShell.iconTarget.width, height: WindowShell.iconTarget.height)
       .contentShape(Rectangle())
   }

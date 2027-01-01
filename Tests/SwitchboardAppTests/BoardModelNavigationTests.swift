@@ -30,10 +30,13 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
   @MainActor
   @Suite struct RowOrder {
-    @Test func theManagerComesFirst() {
-      let model = appliedModel([needsItem("a", state: .working), needsItem("m", manager: true, state: .working)])
+    @Test func aConversationIsInChatsAndAWorkSessionInSessions() {
+      let model = appliedModel([
+        needsItem("a", state: .working), needsItem("m", manager: true, state: .working), chatItem("chat", group: "g1"),
+      ])
 
-      #expect(model.listedIDs == ["m", "a"])
+      #expect(Set(model.order(of: .chats)) == ["m", "chat"])
+      #expect(model.order(of: .sessions) == ["a"])
     }
 
     @Test func rowsFollowTheSidebarGroupsInStateOrder() {
@@ -72,12 +75,6 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
       model.collapsed = [.state(.working)]
 
       #expect(model.listedIDs == ["m"])
-    }
-
-    @Test func aGroupChatComesBeforeTheWorkRows() {
-      let model = appliedModel([chatItem("chat", group: "g1"), needsItem("a")])
-
-      #expect(model.listedIDs == ["chat", "a"])
     }
   }
 
@@ -431,26 +428,10 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
     }
   }
 
-  // MARK: listFocusTarget and requestListFocus
+  // MARK: requestListFocus
 
   @MainActor
   @Suite struct ListFocusRequests {
-    @Test func aSelectionTargetsTheSessionsList() {
-      let model = appliedModel([needsItem("a")])
-      model.show(.board)
-      model.selection = "a"
-
-      #expect(model.shownView == .sessions)
-    }
-
-    @Test(arguments: [(MainView.inbox, MainView.inbox), (.board, .board), (.issues, .issues), (.loops, .loops)])
-    func noSelectionTargetsTheMainView(_ view: MainView, _ target: MainView) {
-      let model = appliedModel([needsItem("a")])
-      model.show(view)
-
-      #expect(model.shownView == target)
-    }
-
     @Test func requestListFocusBumpsTheCount() {
       let model = offlineModel()
       let requests = model.listFocusRequests

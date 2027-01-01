@@ -43,10 +43,10 @@ import Testing
   }
 
   @Test func fitsEveryColumnInTheDefaultWindow() {
-    // The default 1,400 pt window leaves 1,332 pt for the Board beside the rail. A legacy vertical scroller takes its
-    // width out of them.
+    // The default window is 1,400 pt wide. A legacy vertical scroller takes its width out of the Board's.
+    let available = 1400 - Rail.width - WindowShell.sheetMargin
     #expect(BoardView.legacyScrollerWidth > 0)
-    #expect(drawnWidth(BoardView.fittedColumnWidth(available: 1332, columns: 5)) <= 1332 + 0.01)
+    #expect(drawnWidth(BoardView.fittedColumnWidth(available: available, columns: 5)) <= available + 0.01)
   }
 
   @Test func fiveMinimumColumnsFillTheirExactWidth() {

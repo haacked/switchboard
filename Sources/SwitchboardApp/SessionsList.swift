@@ -10,7 +10,7 @@ struct SessionsList: View {
 
   var body: some View {
     let activeAccount = model.activeAccountFolder
-    let removableSelection = model.multiSelectionRemovableCount
+    let removableSelection = model.removableSelectionCount
     let groups = model.sidebarGroups
     let selection = model.selection(in: .sessions)
     let selected = selection.wrappedValue
@@ -86,7 +86,7 @@ struct ChatsList: View {
   @FocusState private var focused: Bool
 
   var body: some View {
-    let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
+    let removableSelection = model.removableSelectionCount
     List(selection: model.selection(in: .chats)) {
       OperatorSection()
       ConversationsSection(activeAccount: model.activeAccountFolder, removableSelection: removableSelection)

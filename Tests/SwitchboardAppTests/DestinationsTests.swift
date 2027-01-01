@@ -134,6 +134,56 @@ struct ListPair: Sendable, CustomTestStringConvertible {
   }
 
   @Test(arguments: ListPair.all)
+  func openingTheShownListKeepsAMultiSelection(_ pair: ListPair) {
+    let model = bothListsModel()
+    model.open(pair.list.view)
+    model.selection(in: pair.list).wrappedValue = [pair.id, pair.otherID]
+
+    model.open(pair.list.view)
+
+    #expect(model.multiSelection == [pair.id, pair.otherID])
+    #expect(model.shownView == pair.list.view)
+  }
+
+  /// The operator's transcript opens from Loops and the menu bar, and Chats has no row for it.
+  @Test func chatsDoesNotComeBackWithTheOperatorsTranscript() {
+    let model = appliedModel(bothLists() + [operatorItem()])
+    model.selection = "m"
+    model.selection = "op"
+    model.open(.inbox)
+
+    model.open(.chats)
+
+    #expect(model.selection == "m")
+  }
+
+  /// sbd lists a session that the user creates only after the app selects it.
+  @Test func aListSelectsASessionAgainThatSbdListedAfterItsSelection() {
+    let model = bothListsModel()
+    model.selectUnlisted("new")
+    model.apply(.success(bothLists() + [needsItem("new")]), followups: nil)
+    model.open(.board)
+
+    model.open(.sessions)
+
+    #expect(model.selection == "new")
+  }
+
+  /// Selecting a session that the filter hides would widen the filter.
+  @Test func aSessionThatTheFilterHidesIsNotSelectedAgain() {
+    let model = twoOrgs()
+    model.selection = "hk"
+    model.open(.board)
+    model.orgFilter = posthogOnly
+
+    model.open(.sessions)
+
+    #expect(model.selection == nil)
+    #expect(model.shownView == .sessions)
+    #expect(model.orgFilter == posthogOnly)
+  }
+
+  @Test(arguments: ListPair.all)
   func aSessionThatLeftWhileAnotherViewShowedIsNotSelected(_ pair: ListPair) {
     let model = bothListsModel()
     model.open(pair.list.view)
@@ -175,19 +225,15 @@ struct ListPair: Sendable, CustomTestStringConvertible {
     #expect(model.shownView == view)
   }
 
-  @Test(
-    arguments: [
-      (.inbox, .inbox), (.sessions, .sessions), (.board, .board), (.chats, .chats), (.issues, .issues),
-      (.loops, .loops), (.selfDriving, .selfDriving), (.source("fixture"), .source("fixture")),
-    ] as [(MainView, MainView)])
-  func theOpenedListTakesKeyboardFocus(_ view: MainView, _ list: MainView) {
+  @Test(arguments: MainView.allCases + [.source("fixture")])
+  func theOpenedListTakesKeyboardFocus(_ view: MainView) {
     let model = everyViewModel()
     let requests = model.listFocusRequests
 
     model.open(view)
 
     #expect(model.listFocusRequests > requests)
-    #expect(model.shownView == list)
+    #expect(model.shownView == view)
   }
 
   @Test(arguments: ListPair.all)
@@ -201,7 +247,7 @@ struct ListPair: Sendable, CustomTestStringConvertible {
 
     try #require(model.selection == pair.id)
     #expect(model.listFocusRequests > requests)
-    #expect(model.shownView == (pair.list == .sessions ? .sessions : .chats))
+    #expect(model.shownView == pair.list.view)
   }
 }
 

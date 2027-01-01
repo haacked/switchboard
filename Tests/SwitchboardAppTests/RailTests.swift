@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import SwitchboardCore
 import Testing
 
@@ -123,6 +125,40 @@ private let conversationsWith: [Named<@Sendable (Int) -> SessionSummary>] = [
     let model = appliedModel([try needsItem("a", waitingOn: .permission)])
 
     #expect(model.railMark(.chats, now: 0) == .none)
+  }
+}
+
+@MainActor
+@Suite struct RailLayout {
+  @Test(arguments: MainView.allCases)
+  func aBuiltInTitleFits(_ view: MainView) {
+    let font = NSFont.systemFont(ofSize: RailLabel.titleSize * RailLabel.minimumTitleScale, weight: .medium)
+
+    #expect((view.title as NSString).size(withAttributes: [.font: font]).width <= RailLabel.width)
+  }
+
+  /// The tabs' scroll view covers the room between the last tab and the account.
+  @Test func theRoomUnderTheTabsDragsTheWindow() throws {
+    let hosted = HostedView(Rail().environmentObject(offlineModel()).frame(width: Rail.width, height: 900))
+    hosted.window.setContentSize(NSSize(width: Rail.width, height: 900))
+    let host = try #require(hosted.window.contentView)
+    host.layoutSubtreeIfNeeded()
+
+    #expect(host.hitTest(NSPoint(x: Rail.width / 2, y: 300)) is WindowDragView)
+  }
+}
+
+@MainActor
+@Suite struct TitleBarButtonNames {
+  @Test(arguments: ["Back", "Forward"])
+  func voiceOverReadsTheTitleOfAnIconButton(_ title: String) {
+    let buttons = HStack {
+      NavButton(direction: .back)
+      NavButton(direction: .forward)
+    }
+    let hosted = HostedView(buttons.headerButtons().environmentObject(offlineModel()))
+
+    #expect(hosted.buttons(naming: title).count == 1)
   }
 }
 

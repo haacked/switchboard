@@ -161,8 +161,7 @@ import Testing
   /// The Claude pane in a 1024 by 700 pt window, with the shell closed. The rail, the list and its
   /// divider of 1 pt, and the sheet's margin take the rest.
   @Test func theDefaultFontGivesThePaneItsGridIn1024Points() {
-    let width = 1024 - Rail.width - WindowShell.listIdealWidth(isWideWindow: false) - 1 - WindowShell.sheetMargin
-    let pane = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: width, height: 586))
+    let pane = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: DetailWidth.regular, height: 586))
 
     #expect(pane.terminal.terminalDimensions.cols == 81)
     #expect(pane.terminal.terminalDimensions.rows == 29)

@@ -89,17 +89,14 @@ import Testing
 @Suite struct ConversationsSectionTestsColumnFit {
   /// The two terminals' minimum widths with the shell open.
   static let terminals = SessionView.claudeMinWidth + SessionView.shellMinWidth
-  /// A 1024 pt window leaves this much for the detail beside the rail, the list, its divider, and the sheet's margin.
-  static let detailAt1024 =
-    1024 - Rail.width - WindowShell.listIdealWidth(isWideWindow: false) - 1 - WindowShell.sheetMargin
 
   @Test func theColumnIs200PointsWide() {
     #expect(GroupConversationsColumn.width == 200)
   }
 
   @Test func at1024TheColumnFitsBesideClaudeAlone() {
-    #expect(GroupConversationsColumn.fits(width: Self.detailAt1024, beside: SessionView.claudeMinWidth))
-    #expect(!GroupConversationsColumn.fits(width: Self.detailAt1024, beside: Self.terminals))
+    #expect(GroupConversationsColumn.fits(width: DetailWidth.regular, beside: SessionView.claudeMinWidth))
+    #expect(!GroupConversationsColumn.fits(width: DetailWidth.regular, beside: Self.terminals))
   }
 
   @Test func theColumnFitsAtExactlyItsWidthPlusTheTerminals() {
@@ -121,6 +118,6 @@ import Testing
   /// The column takes room before the side panel. At 1024 pt the side panel no longer fits beside the column and
   /// both terminals.
   @Test func theSidePanelDoesNotFitBesideTheColumnAndBothTerminalsAt1024() {
-    #expect(!SidePanel.fits(width: Self.detailAt1024 - GroupConversationsColumn.width, beside: Self.terminals))
+    #expect(!SidePanel.fits(width: DetailWidth.regular - GroupConversationsColumn.width, beside: Self.terminals))
   }
 }

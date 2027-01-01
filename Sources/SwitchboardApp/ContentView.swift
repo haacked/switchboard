@@ -457,7 +457,7 @@ struct BoardView: View {
   @ViewBuilder
   private func cards(_ layout: BoardLayout) -> some View {
     let ring = focused ? model.currentBoardCard : nil
-    let removableSelection = model.multiSelectionRemovableCount
+    let removableSelection = model.removableSelectionCount
     // A repo lane has no group, like the Ungrouped lane, so a drop there would ungroup the card.
     let drops = laneKind == .group
     let laneGroups: [String: String?] =
