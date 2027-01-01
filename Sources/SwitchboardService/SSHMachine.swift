@@ -72,7 +72,7 @@ struct SSHMachine: Machine {
   private let check: AnswerCheck?
 
   /// `shell` returns the host's open shell, and throws when the host is not connected. Without a `channel`, every
-  /// command runs in that shell. `check` gets the error of each command that got no answer from the host.
+  /// command runs in that shell. `check` gets the error of each command that was not sent or got no answer.
   init(
     shell: @escaping @Sendable () throws -> any HostShell, channel: Channel? = nil,
     deadlineSlack: Double = SSHMachine.defaultDeadlineSlack, check: AnswerCheck? = nil
@@ -106,8 +106,8 @@ struct SSHMachine: Machine {
     return (timeout, min(remaining, remaining + RemoteSite.commandSeconds - timeout))
   }
 
-  /// Sends one command. An error means that the host gave no answer. A command of a request with a
-  /// `HostReadLimit.request` is not sent once that limit passed.
+  /// Sends one command. An error means that the command was not sent, as `sentNothingToHost` says, or got no answer. A
+  /// command of a request with a `HostReadLimit.request` is not sent once that limit passed.
   private func send(
     _ command: [String], env: [String: String]?, input: Data?, timeout asked: Double?
   ) throws -> RemoteResult {

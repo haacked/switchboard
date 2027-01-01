@@ -45,6 +45,18 @@ private func write(_ text: String, to path: String) throws {
     #expect(t.events.closes.isEmpty)
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandOnAClosedShellIsNotSent() throws {
+    let t = try TestShell.start("/bin/sh")
+    t.shell.close()
+    let check = AnswerCheck()
+    let machine = SSHMachine(shell: { t.shell }, check: check)
+
+    #expect(throws: HostCommandNotSent.self) { try machine.run("/bin/echo", ["late"]) }
+
+    #expect(check.failure is HostCommandNotSent)
+  }
+
   /// Another command holds the shell past the limit.
   @Test(.timeLimit(.minutes(1)))
   func aCommandWaitsForTheShellOnlyUntilTheLimit() throws {

@@ -146,10 +146,13 @@ struct SitePath: Hashable {
   }
 }
 
-/// A remote host could not be read: its link is not connected, or a command got no answer.
+/// A remote host could not be read: its link is not connected, or a command was not sent or got no answer.
 struct HostUnread: Error, CustomStringConvertible {
   var hostName: String
   var why: String
+  /// True only when the command that failed was not sent and the host answered every other one. False when sbd can't
+  /// tell.
+  var unsent = false
   var description: String { "\(hostName) is not connected: \(why)" }
 }
 
@@ -318,7 +321,7 @@ final class UnlistedSite: SessionSite {
 
   init(hostName: String, why: String) {
     self.hostName = hostName
-    failure = HostUnread(hostName: hostName, why: why)
+    failure = HostUnread(hostName: hostName, why: why, unsent: true)
     machine = NoMachine(failure: failure)
   }
 
