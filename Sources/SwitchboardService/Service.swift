@@ -3103,10 +3103,9 @@ public final class Service {
       // A stopped session launches without a prompt when it is on a host, older
       // messages wait, the message has images, the live cap is full, or another
       // start is queued. Its messages arrive in order after SessionStart.
-      var tickStarts = false
-      if claudeState(id) == .stopped, holdsOwnStart(id, trigger: trigger, now: now) {
-        tickStarts = true
-      } else if claudeState(id) == .stopped {
+      let stopped = claudeState(id) == .stopped
+      var tickStarts = stopped && holdsOwnStart(id, trigger: trigger, now: now)
+      if stopped, !tickStarts {
         do { try launch(id, prompt: nil, trigger: trigger) } catch let error as HostUnread {
           // The limit also shortens each command's wait for the host's shell, so it can refuse one before it passes.
           guard HostReadLimit.request != nil else { throw error }

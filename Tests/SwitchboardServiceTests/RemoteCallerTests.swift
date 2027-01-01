@@ -2581,13 +2581,9 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   func aBusyShellKeepsBothStartsOfATickAndTriesOnlyTheFirst() throws {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
-      var second = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
-      second.session.started = false
-      second.queuedSince = 3_000
-      second.queuedTrigger = .send
-      hold(second, in: service, facts)
+      queueSecond(in: service, facts)
       #expect(service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()).starts } == ["s1", "s2"])
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      refuseNextStart(ssh)
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
@@ -2621,17 +2617,27 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     hold(second, in: service, facts)
   }
 
+  /// As `holdSecond`, with a queued first start.
+  private func queueSecond(in service: Service, _ facts: BoxFacts) {
+    holdSecond(in: service, facts) {
+      $0.session.started = false
+      $0.queuedSince = 3_000
+      $0.queuedTrigger = .send
+    }
+  }
+
+  /// Another command holds the host's shell for the next start of a session whose pane is missing.
+  private func refuseNextStart(_ ssh: AnswerHookSSH) {
+    ssh.beforeSend(where: { $0.contains(ClaudePane.missing.command) }) { try Unsent.shellBusy.refuse(on: $0) }
+  }
+
   /// s2 had no try of its own, so only the unsent start of s1 holds it.
   @Test(.timeLimit(.minutes(1)))
   func aRequestOfTheUserOrANewConnectionEndsTheHoldAfterAnUnsentStart() throws {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
-      holdSecond(in: service, facts) {
-        $0.session.started = false
-        $0.queuedSince = 3_000
-        $0.queuedTrigger = .send
-      }
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      queueSecond(in: service, facts)
+      refuseNextStart(ssh)
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
       try #require(ssh.ran)
       let unsent = try #require(service.queue.sync { service.siteStates[.host("mini")]?.unsentStart })
@@ -2663,7 +2669,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
         $0.pending = [Service.QueuedMessage(text: "next", sent: nil)]
         $0.resumeLaunch = .send
       }
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      refuseNextStart(ssh)
       service.queue.sync {
         service.runQueuedStarts(now: nowMs())
         // While s1's start is queued, a launch of s2 would only queue behind it.
@@ -2696,7 +2702,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
         service.queue.sync { service.entries.values.map { $0.session.waits?.count ?? 0 }.reduce(0, +) }
       }
       func queued() -> [Int] { service.queue.sync { ["s1", "s2"].map { service.entries[$0]?.pending.count ?? 0 } } }
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      refuseNextStart(ssh)
 
       try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
 
@@ -2726,7 +2732,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       try service.queue.sync {
         for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
       }
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      refuseNextStart(ssh)
 
       try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
 
@@ -2749,7 +2755,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
       holdSecond(in: service, facts) { $0.mcpRelaunch = .stopping }
-      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      refuseNextStart(ssh)
       service.queue.sync {
         service.runQueuedStarts(now: nowMs())
         // While s1's start is queued, a launch of s2 would only queue behind it.
@@ -2771,11 +2777,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   @Test(.timeLimit(.minutes(1)))
   func aRequestWhoseLimitPassedDelaysNoQueuedStart() throws {
     try withQueuedStart(.missing, script: "exit 0") { service, facts in
-      holdSecond(in: service, facts) {
-        $0.session.started = false
-        $0.queuedSince = 3_000
-        $0.queuedTrigger = .send
-      }
+      queueSecond(in: service, facts)
 
       service.queue.sync {
         HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { service.runQueuedStarts(now: nowMs()) }

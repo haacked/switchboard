@@ -227,9 +227,9 @@ extension Service {
           entries[id]?.queuedSince = since
           entries[id]?.queuedTrigger = trigger
           entries[id]?.jumpedAt = jumped
+          entries[id]?.unansweredStart = unanswered
           if error.unsent, HostReadLimit.request != nil {
             // The request's own limit can have refused the start, so the next tick tries this host's starts.
-            entries[id]?.unansweredStart = unanswered
             logLine("can't start queued \(id) in this request: \(error)")
             break
           }
