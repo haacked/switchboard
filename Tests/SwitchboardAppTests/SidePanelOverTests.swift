@@ -19,7 +19,7 @@ private func emptySession(_ id: String = "s1") -> SessionSummary {
   return s
 }
 
-private func sessionWithNote(_ id: String = "s1") -> SessionSummary {
+func sessionWithNote(_ id: String = "s1") -> SessionSummary {
   var s = emptySession(id)
   s.notes = [noteFixture("n1", "Ask about the coupon table")]
   return s
@@ -225,13 +225,13 @@ private struct StageView: View {
 }
 
 /// A view that takes the keyboard focus and is not a terminal.
-private final class FocusProbe: NSView {
+final class FocusProbe: NSView {
   override var acceptsFirstResponder: Bool { true }
 }
 
 /// A view with the panel in a window that is never shown, beside a focus probe and a terminal that runs nothing.
 @MainActor
-private final class Stage {
+final class Stage {
   static let size = CGSize(width: 800, height: 500)
 
   let model: BoardModel
@@ -291,10 +291,10 @@ private final class Stage {
   /// The fixtures give the session one note, whose header shows only in the panel.
   var showsPanel: Bool { elements.contains { $0.label == SidePanel.Section.notes.header } }
 
-  func panelFrame() throws -> CGRect {
+  func panelFrame(_ identifier: String = "session-side-panel") throws -> CGRect {
     let frames = elements.filter {
       $0.object.responds(to: NSSelectorFromString("accessibilityIdentifier"))
-        && $0.object.value(forKey: "accessibilityIdentifier") as? String == "session-side-panel"
+        && $0.object.value(forKey: "accessibilityIdentifier") as? String == identifier
     }.compactMap(\.frame)
     return try #require(frames.dropFirst().reduce(frames.first) { $0?.union($1) })
   }
@@ -315,6 +315,7 @@ private final class Stage {
   var button: HostedElement? {
     elements.first {
       $0.label.contains("Side Panel") || $0.label.hasSuffix("Brief, Waits, and Notes")
+        || $0.label == "Hide Reply"
     }
   }
 
@@ -386,12 +387,12 @@ private final class Stage {
 }
 
 @MainActor
-private func escape(isRepeat: Bool = false, in window: NSWindow) throws -> NSEvent {
+func escape(isRepeat: Bool = false, in window: NSWindow) throws -> NSEvent {
   try #require(NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, isRepeat: isRepeat, in: window))
 }
 
 @MainActor
-private func withStage(
+func withStage(
   _ place: SidePanelPlace, wide: Bool = false, session: SessionSummary = sessionWithNote(),
   stored: [String: Bool] = [:],
   _ body: (Stage) async throws -> Void

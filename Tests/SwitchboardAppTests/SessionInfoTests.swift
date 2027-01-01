@@ -430,7 +430,7 @@ private func shown(_ titled: SessionInfo.TitledPR) -> String {
   titled.label._resolveText(in: EnvironmentValues())
 }
 
-/// The PR as a card's Details shows it.
+/// The PR as the reply panel shows it.
 @Suite struct SessionInfoTitledPR {
   struct Row: CustomTestStringConvertible {
     var scheme = "https"

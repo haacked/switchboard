@@ -109,35 +109,6 @@ private func failed(_ askId: String, about number: Int) -> DecisionExchange {
   }
 }
 
-// MARK: Placement by width
-
-@Suite struct DecisionThreadPlacement {
-  /// The narrowest step that holds the options at their minimum width and the thread beside them.
-  static let threshold = DecisionThread.optionsMinWidth + DecisionThread.width
-
-  @Test func aStepExactlyWideEnoughShowsTheThreadBeside() {
-    #expect(DecisionThread.placement(width: Self.threshold) == .beside)
-  }
-
-  /// Beside would squeeze the options below their minimum, so the thread goes under them.
-  @Test func aStepOnePointTooNarrowShowsTheThreadUnder() {
-    #expect(DecisionThread.placement(width: Self.threshold - 1) == .under)
-  }
-
-  @Test func aWideStepShowsTheThreadBeside() {
-    #expect(DecisionThread.placement(width: Self.threshold + 400) == .beside)
-  }
-
-  /// The plan's narrow snapshot draws at 340 pt.
-  @Test func aStepAt340PointsShowsTheThreadUnder() {
-    #expect(DecisionThread.placement(width: 340) == .under)
-  }
-
-  @Test func aStepWithNoWidthShowsTheThreadUnder() {
-    #expect(DecisionThread.placement(width: 0) == .under)
-  }
-}
-
 // MARK: Exchanges per decision
 
 @Suite struct DecisionThreadExchanges {
@@ -167,7 +138,7 @@ private func failed(_ askId: String, about number: Int) -> DecisionExchange {
   }
 }
 
-// MARK: The dot strip
+// MARK: The strip of steps
 
 @Suite struct DecisionThreadDots {
   @Test func aDecisionWithoutQuestionsHasNoMark() throws {
@@ -388,7 +359,7 @@ private func acceptingModel() -> BoardModel {
 @MainActor
 @Suite struct DecisionThreadSubmit {
   private func submit(_ field: Field, to model: BoardModel) {
-    DecisionThread.submit(field.binding, session: "a", ref: "session:3", decision: 2, to: model)
+    DecisionAskField.submit(field.binding, session: "a", ref: "session:3", decision: 2, to: model)
   }
 
   @Test func aRefusedQuestionKeepsTheTypedText() async {

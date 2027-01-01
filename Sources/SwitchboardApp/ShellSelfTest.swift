@@ -188,7 +188,11 @@ import SwitchboardCore
         return responder is TerminalView ? "terminal" : "\(type(of: responder))"
       case "side-panel":
         guard let id = model.selection ?? model.currentInboxItem else { return "no session" }
-        if rest == "open" { model.openSidePanel = id }
+        if rest == "open" {
+          model.replyPanel = nil
+          model.openSidePanel = id
+        }
+        if model.replyPanel == id { return "reply" }
         return model.openSidePanel == id ? "open" : "closed"
       case "overlay":
         guard let request = model.shortcutsOverlay else { return "hidden" }

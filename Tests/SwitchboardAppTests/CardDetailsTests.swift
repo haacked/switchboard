@@ -19,8 +19,6 @@ private func itemContext(
   ItemContext(session: "s1", ref: ref, anchor: anchor, anchored: anchored, more: more, steps: steps)
 }
 
-private let bashCall = TriageDetails.ToolInput(tool: "Bash", text: "touch x")
-
 /// A session with an open PR and one wait, or without either.
 private func workSession(withPRAndWait has: Bool = true) -> SessionSummary {
   var s = needsItem("s1")
@@ -180,34 +178,31 @@ private func startedFollowup(_ id: String) -> SessionSummary {
   /// The transcript and the last reply never show together, so two lists pin the whole order.
   @Test func everyPartWithLoadedStepsKeepsTodaysOrder() {
     let parts = CardDetails.parts(
-      details: TriageDetails(toolInput: bashCall, targets: ["b (s2)"]), callouts: [Callout(kind: .info, title: "i")],
       context: itemContext(ref: "card:1"), reply: "Ship it?", session: workSession(), showsRecentEvents: true)
 
-    #expect(parts == [.toolInput, .targets, .callouts, .transcript, .pullRequest, .waits, .recentEvents])
+    #expect(parts == [.transcript, .recentEvents])
   }
 
   @Test func everyPartWithoutLoadedStepsKeepsTodaysOrder() {
     let parts = CardDetails.parts(
-      details: TriageDetails(toolInput: bashCall, targets: ["b (s2)"]), callouts: [Callout(kind: .info, title: "i")],
       context: nil, reply: "Ship it?", session: workSession(), showsRecentEvents: true)
 
-    #expect(parts == [.toolInput, .targets, .callouts, .pullRequest, .waits, .lastReply, .recentEvents])
+    #expect(parts == [.lastReply, .recentEvents])
   }
 
   @Test func aPermissionCardShowsItsCallThenItsTranscript() {
     let parts = CardDetails.parts(
-      details: TriageDetails(openByDefault: true, toolInput: bashCall), callouts: [],
       context: itemContext(ref: "card:1"), reply: "Ship it?", session: workSession(withPRAndWait: false),
       showsRecentEvents: false)
 
-    #expect(parts == [.toolInput, .transcript])
+    #expect(parts == [.transcript])
   }
 
   @Test func anAnchoredReplyShowsItsTranscriptAndNoLastReply() {
     let context = itemContext(ref: "stop:1", anchor: .reply)
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?",
+      context: context, reply: "Ship it?",
       session: workSession(withPRAndWait: false), showsRecentEvents: false)
 
     #expect(parts == [.transcript])
@@ -220,21 +215,10 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "rule:Wait for CI", anchor: .unanchored, anchored: false)
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?", session: workSession(),
+      context: context, reply: "Ship it?", session: workSession(),
       showsRecentEvents: false)
 
-    #expect(parts == [.pullRequest, .waits, .latestSteps])
-  }
-
-  @Test(arguments: ["rule:CI on #1: still open after 3h", "report:7", "rule:Delete failed"])
-  func everyUnanchoredItemCollapsesItsSteps(_ ref: String) {
-    let context = itemContext(ref: ref, anchor: .unanchored, anchored: false)
-
-    let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [Callout(kind: .info, title: "i")], context: context, reply: "Ship it?",
-      session: workSession(withPRAndWait: false), showsRecentEvents: false)
-
-    #expect(parts == [.callouts, .latestSteps])
+    #expect(parts == [.latestSteps])
   }
 
   /// "Last" is after every other part, the debug list of recent events included.
@@ -242,10 +226,10 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "rule:Wait for CI", anchor: .unanchored, anchored: false)
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?", session: workSession(),
+      context: context, reply: "Ship it?", session: workSession(),
       showsRecentEvents: true)
 
-    #expect(parts == [.pullRequest, .waits, .recentEvents, .latestSteps])
+    #expect(parts == [.recentEvents, .latestSteps])
   }
 
   /// A context whose anchor sbd could not find keeps its steps in today's place, open, with its own caption.
@@ -254,17 +238,17 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "card:1", anchor: anchor, anchored: false)
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?", session: workSession(),
+      context: context, reply: "Ship it?", session: workSession(),
       showsRecentEvents: false)
 
-    #expect(parts == [.transcript, .pullRequest, .waits])
+    #expect(parts == [.transcript])
   }
 
   @Test func anUnanchoredContextWithoutStepsShowsTheLastReply() {
     let context = itemContext(ref: "rule:Wait for CI", anchor: .unanchored, anchored: false, steps: [])
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?",
+      context: context, reply: "Ship it?",
       session: workSession(withPRAndWait: false), showsRecentEvents: false)
 
     #expect(parts == [.lastReply])
@@ -276,7 +260,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
 
   @Test func aMissingContextShowsTheLastReply() {
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: nil, reply: "Ship it?",
+      context: nil, reply: "Ship it?",
       session: workSession(withPRAndWait: false),
       showsRecentEvents: false)
 
@@ -287,7 +271,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "card:1", anchored: false, steps: [])
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: "Ship it?",
+      context: context, reply: "Ship it?",
       session: workSession(withPRAndWait: false), showsRecentEvents: false)
 
     #expect(parts == [.lastReply])
@@ -296,47 +280,42 @@ private func startedFollowup(_ id: String) -> SessionSummary {
   @Test(arguments: [nil, ""] as [String?])
   func anEmptyOrMissingReplyAddsNoLastReply(_ reply: String?) {
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: nil, reply: reply, session: workSession(withPRAndWait: false),
+      context: nil, reply: reply, session: workSession(withPRAndWait: false),
       showsRecentEvents: false)
 
     #expect(parts.isEmpty)
   }
 
-  /// A message to a group names its targets after the message, with no transcript of its own steps yet.
-  @Test func aGroupMessageShowsItsMessageThenItsTargets() {
-    let parts = CardDetails.parts(
-      details: TriageDetails(openByDefault: true, toolInput: bashCall, targets: ["b (s2)", "c (s3)"]), callouts: [],
-      context: nil, reply: nil, session: workSession(withPRAndWait: false), showsRecentEvents: false)
+  /// The header shows the PR. Only the panel says that sbd read it late.
+  @Test(arguments: [true, false])
+  func aPRShowsOnlyWhenItsFactsAreOld(_ old: Bool) {
+    var session = workSession()
+    session.pr?.lateRead = old ? 1 : nil
 
-    #expect(parts == [.toolInput, .targets])
+    let parts = CardDetails.parts(context: nil, reply: nil, session: session, showsRecentEvents: false)
+
+    #expect(parts == (old ? [.lateRead] : []))
   }
 
-  /// Core's `TriageDetails.parts` reads the item's own PR, waits, and notes. Details reads the session's.
-  @Test func thePRAndWaitsComeFromTheSessionNotTheItemsDetails() {
-    let details = TriageDetails(
-      pullRequest: TriageDetails.PR(line: "#1", title: "t", url: "https://github.com/acme/widgets/pull/1"),
-      waits: ["ci on #1"], notes: ["a note"])
+  /// The reply that the card cut short leads, and its own steps and the fallback don't repeat it.
+  @Test func aLeadingReplyComesFirstAndOnce() {
+    let context = itemContext(ref: "summary:1", anchor: .reply, steps: [toolStep, replyStep])
 
-    let parts = CardDetails.parts(
-      details: details, callouts: [], context: nil, reply: nil, session: workSession(withPRAndWait: false),
-      showsRecentEvents: false)
-
-    #expect(parts.isEmpty)
-  }
-
-  @Test func theSessionsPRAndWaitsShowWithEmptyDetails() {
-    let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: nil, reply: nil, session: workSession(),
-      showsRecentEvents: false)
-
-    #expect(parts == [.pullRequest, .waits])
+    for (context, expected) in [(context, [.reply, .transcript]), (nil, [.reply])]
+      as [(ItemContext?, [CardDetails.Part])]
+    {
+      let parts = CardDetails.parts(
+        context: context, reply: replyText, session: workSession(), showsRecentEvents: false,
+        leadingReply: replyText, shownReply: replyText)
+      #expect(parts == expected)
+    }
   }
 
   /// The caller passes true only when the setting is on and the events have loaded.
   @Test(arguments: [true, false])
   func recentEventsShowLastOnlyWhenAsked(_ shows: Bool) {
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: nil, reply: "Ship it?",
+      context: nil, reply: "Ship it?",
       session: workSession(withPRAndWait: false),
       showsRecentEvents: shows)
 
@@ -349,7 +328,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
   /// The parts of a card with no PR, waits, or recent events, whose Summary shows `replyText`.
   private func partsShowingTheReply(_ context: ItemContext) -> [CardDetails.Part] {
     CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: replyText,
+      context: context, reply: replyText,
       session: workSession(withPRAndWait: false), showsRecentEvents: false, shownReply: replyText)
   }
 
@@ -455,10 +434,9 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "summary:1", anchor: .reply, steps: [replyStep])
 
     let parts = CardDetails.parts(
-      details: TriageDetails(toolInput: bashCall, targets: ["b (s2)"]), callouts: [Callout(kind: .info, title: "i")],
       context: context, reply: replyText, session: workSession(), showsRecentEvents: true, shownReply: replyText)
 
-    #expect(parts == [.toolInput, .targets, .callouts, .pullRequest, .waits, .recentEvents])
+    #expect(parts == [.recentEvents])
   }
 
   @Test func stepsBeforeTheShownReplyKeepTheTranscript() {
@@ -490,7 +468,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "summary:1", anchor: .reply, steps: [replyStep])
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: replyText,
+      context: context, reply: replyText,
       session: workSession(withPRAndWait: false), showsRecentEvents: false, shownReply: "Something else.")
 
     #expect(parts == [.transcript])
@@ -501,7 +479,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     let context = itemContext(ref: "summary:1", anchor: .reply, steps: [replyStep])
 
     let parts = CardDetails.parts(
-      details: TriageDetails(), callouts: [], context: context, reply: replyText,
+      context: context, reply: replyText,
       session: workSession(withPRAndWait: false), showsRecentEvents: false)
 
     #expect(parts == [.transcript])
@@ -543,7 +521,7 @@ private let multiLineReply = "Done.\n\nShip it?"
       case .collapsed: true
       case .replacesSummary:
         DecisionCard.summaryLayout(
-          summary: DecisionCard.summaryText(item(source), reply: reply), callouts: [], listOpen: listOpen) != .firstLine
+          summary: DecisionCard.summaryText(item(source), reply: reply), callouts: [], listOpen: listOpen) != .compact
       case .none: false
       }
     #expect(kept.last == final || summaryShowsAll)
@@ -692,49 +670,42 @@ private func inDetailPane(_ view: some View) -> some View {
   ScrollViewReader { view.environment(\.detailScroll, $0) }
 }
 
-private let toolInputs: [TriageDetails.ToolInput?] = [nil, .init(tool: "Bash", text: "touch x")]
-
-/// Details takes the height its content needs, so the Inbox's own scroll view is the only one on the card.
+/// The details take the height their content needs, so the panel's own scroll view is the only one.
 @MainActor
 @Suite struct CardDetailsHeightTests {
   private let ref = "card:1"
 
-  /// The height of an open Details whose loaded context has `count` steps.
-  private func detailsHeight(steps count: Int, toolInput: TriageDetails.ToolInput? = nil) -> CGFloat {
+  /// The height of details whose loaded context has `count` steps.
+  private func detailsHeight(steps count: Int) -> CGFloat {
     let model = offlineModel()
     // The load that Details starts on appear fails. A failed read leaves the context below in place.
     model.send = { _, _ in throw Refusal(description: "unknown op item-context") }
     let session = needsItem("s1")
     model.itemContexts[session.id] = itemContext(ref: ref, steps: textSteps(count))
-    let details = TriageDetails(openByDefault: true, toolInput: toolInput)
     return fittingHeight(
-      inDetailPane(CardDetails(session: session, ref: ref, details: details, shownReply: nil)).environmentObject(model))
+      inDetailPane(CardDetails(session: session, ref: ref)).environmentObject(model))
   }
 
-  /// The steps list has no height cap. A cap of 260 pt without a tool input, or 160 pt under one, held 40 and 80
-  /// steps to one height. 1 against 40 is the control: when it fails, Details did not open or the steps did not show.
-  @Test(arguments: toolInputs)
-  func detailsGrowsWithEveryStep(_ toolInput: TriageDetails.ToolInput?) {
-    let heights = [1, 40, 80].map { detailsHeight(steps: $0, toolInput: toolInput) }
+  /// The steps list has no height cap. 1 against 40 is the control: when it fails, the steps did not show.
+  @Test func detailsGrowsWithEveryStep() {
+    let heights = [1, 40, 80].map { detailsHeight(steps: $0) }
 
     #expect(heights[0] < heights[1])
     #expect(heights[1] < heights[2])
   }
 
-  /// The tool call box in Details has no height cap either. It scrolled past 200 pt.
-  @Test func detailsGrowsWithTheToolInputsText() {
-    let short = TriageDetails.ToolInput(tool: "Bash", text: lines(100))
-    let long = TriageDetails.ToolInput(tool: "Bash", text: lines(200))
-
-    #expect(detailsHeight(steps: 1, toolInput: long) > detailsHeight(steps: 1, toolInput: short))
+  /// The height of an item's call in the card. The card never shows an approval's call in part.
+  private func callHeight(_ input: TriageDetails.ToolInput) -> CGFloat {
+    fittingHeight(inDetailPane(ItemCall(details: TriageDetails(toolInput: input))))
   }
 
-  /// A plan drawn as Markdown grows in Details the same way.
-  @Test func detailsGrowsWithThePlansMarkdown() {
-    let short = planInput(listItems(10))
-    let long = planInput(listItems(20))
+  @Test func anItemsCallGrowsWithItsText() {
+    let call = { callHeight(.init(tool: "Bash", text: lines($0))) }
+    #expect(call(200) > call(100))
+  }
 
-    #expect(detailsHeight(steps: 1, toolInput: long) > detailsHeight(steps: 1, toolInput: short))
+  @Test func anItemsCallGrowsWithThePlansMarkdown() {
+    #expect(callHeight(planInput(listItems(20))) > callHeight(planInput(listItems(10))))
   }
 
   // MARK: Text box

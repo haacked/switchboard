@@ -28,12 +28,12 @@ private func session(lastReply: String?) -> SessionSummary {
   return s
 }
 
-/// What the Summary shows: `text` with `presentation`.
+/// What the card shows: `text` with `presentation`.
 private func shown(_ presentation: ReplyPresentation, _ text: String) -> DecisionCard.SummaryReply {
   DecisionCard.SummaryReply(presentation: presentation, text: text)
 }
 
-/// What the Summary shows of the reply when the transcript read gave `reply`, or nothing was read.
+/// What the card shows of the reply when the transcript read gave `reply`, or nothing was read.
 private func summaryReply(
   _ item: TriageItem, lastReply: String?, reply: String? = nil, listOpen: Bool = false
 ) -> DecisionCard.SummaryReply {
@@ -49,7 +49,7 @@ private func summaryReply(
     #expect(summaryReply(item(source), lastReply: shortReply) == shown(.replacesSummary, shortReply))
   }
 
-  /// A rule item's reply asks nothing, or an earlier turn wrote it, so the reply stays in Details.
+  /// A rule item's reply asks nothing, or an earlier turn wrote it, so the reply stays in the side panel.
   @Test func aRuleItemShowsNoReplyEvenWhenTheReplyAsks() {
     let rule = item(.rule, callouts: [ruleCallout])
 
@@ -94,7 +94,7 @@ private func summaryReply(
     #expect(summaryReply(item(source), lastReply: shortReply).presentation == .none)
   }
 
-  /// The reply stays in Details.
+  /// The reply stays in the side panel.
   @Test func aRuleItemWhoseReplyAsksNothingShowsNoReply() {
     #expect(summaryReply(item(.rule), lastReply: shortReply).presentation == .none)
   }
@@ -105,7 +105,7 @@ private func summaryReply(
   }
 }
 
-// MARK: The Summary and Details read one reply
+// MARK: The card and the side panel read one reply
 
 @MainActor
 @Suite struct DecisionCardReplyParity {
@@ -144,7 +144,7 @@ private func summaryReply(
     #expect(summary == shown(.replacesSummary, shortReply))
   }
 
-  /// A read for an earlier reply must not put old text in the Summary or in Details.
+  /// A read for an earlier reply must not put old text on the card or in the side panel.
   @Test func theSummaryAndDetailsShowTheNewReplyWhenTheReadIsForAnEarlierOne() {
     let model = offlineModel()
     model.replies["s1"] = (hook: "Ship it?", text: "Done. Ship it?")
@@ -188,7 +188,7 @@ private func summaryReply(
 @Suite struct DecisionCardMissingSummaryReply {
   private let empty = TriageItem(title: "Read its last reply", kind: .info, summary: "", source: .fallback)
 
-  /// The Summary shows the reply, so the Action must not say that there is no summary.
+  /// The card shows the reply, so it must not say that there is no summary.
   @Test func aReplyThatReplacesTheSummaryHidesTheMissingSummaryLine() {
     #expect(!DecisionCard.showsMissingSummary(empty, reply: .replacesSummary))
   }

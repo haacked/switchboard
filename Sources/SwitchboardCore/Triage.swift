@@ -1361,7 +1361,7 @@ public enum Triage {
   }
 
   /// The title of a plan's approval, which names the plan's file when the call writes one.
-  static func planTitle(_ card: Card) -> String {
+  public static func planTitle(_ card: Card) -> String {
     title(planFile(card).map { "approve the plan in \($0)" } ?? "approve the plan")
   }
 

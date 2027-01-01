@@ -30,10 +30,11 @@ extension SidePanel {
 }
 
 extension BoardModel {
-  /// Closes the panel that is over a session's content, and moves the keyboard focus out of it.
+  /// Closes the reply, and the panel that is over a session's content, and moves the keyboard focus out of it.
   func closeSidePanel() {
     sidePanelKeys?.returnFocus()
     openSidePanel = nil
+    replyPanel = nil
   }
 }
 
@@ -44,11 +45,15 @@ struct SidePanelToggle: View {
   let placement: SidePanel.Placement
   @Binding var showsBeside: Bool
 
+  private var showsReply: Bool { model.replyPanel == session }
+
+  /// While the reply shows, the button closes it and leaves the stored setting alone.
   private var isShown: Binding<Bool> {
+    if showsReply { return Binding(get: { true }, set: { if !$0 { model.closeSidePanel() } }) }
     switch placement {
-    case .beside: $showsBeside
+    case .beside: return $showsBeside
     case .over:
-      Binding(
+      return Binding(
         get: { model.openSidePanel == session },
         set: { if $0 { model.openSidePanel = session } else { model.closeSidePanel() } })
     }
@@ -58,7 +63,9 @@ struct SidePanelToggle: View {
     Toggle(isOn: isShown) {
       Label("Side Panel", systemImage: "sidebar.right")
     }
-    .accessibilityLabel(isShown.wrappedValue ? "Hide Brief, Waits, and Notes" : "Show Brief, Waits, and Notes")
+    .accessibilityLabel(
+      showsReply ? "Hide Reply" : isShown.wrappedValue ? "Hide Brief, Waits, and Notes" : "Show Brief, Waits, and Notes"
+    )
     .help(
       "Show or hide the session's brief, waits, schedules, notes, artifacts, and links. In a narrow window, the panel covers part of the session, and Escape closes it."
     )
@@ -82,31 +89,43 @@ struct SidePanelSplit<Content: View>: View {
   /// The least width that the content is laid out in. A narrower view cuts off the content's trailing part, and the
   /// panel over it shows whole.
   var layoutMinWidth: CGFloat = 0
+  /// The reply that the panel can show in place of the brief, in the Inbox.
+  var reply: ReplyPanel?
   /// The content, which gets its width and whether the panel is beside it.
   @ViewBuilder let content: (_ width: CGFloat, _ besidePanel: Bool) -> Content
 
   var body: some View {
     let id = session.id
-    let isOpen = placement == .over && model.openSidePanel == id
+    let shownReply = model.replyPanel == id ? reply : nil
+    let isOpen = placement == .over && (model.openSidePanel == id || shownReply != nil)
+    let keys = SidePanelKeysView(model: model, session: id, focusContent: focusContent)
     GeometryReader { geometry in
       let width = geometry.size.width
-      let placement = SidePanel.placement(wideWindow: isWideWindow, width: width, beside: contentMinWidth(width))
-      let besidePanel = placement == .beside && showsBeside
+      let contentMinWidth = contentMinWidth(width)
+      let placement = SidePanel.placement(wideWindow: isWideWindow, width: width, beside: contentMinWidth)
+      let besidePanel = placement == .beside && (showsBeside || shownReply != nil)
+      let panelWidth =
+        shownReply == nil ? SidePanel.width : ReplyPanelView.besideWidth(width: width, content: contentMinWidth)
       HStack(spacing: 0) {
-        content(besidePanel ? width - SidePanel.width : width, besidePanel)
+        content(besidePanel ? width - panelWidth : width, besidePanel)
         if besidePanel {
           // The line is part of the panel's width, which is the room that the placement found beside the content.
           HStack(spacing: 0) {
             Divider()
-            SidePanelView(session: session)
+            // Escape doesn't close the brief beside the content.
+            panel(shownReply, keys: keys, briefKeys: nil)
           }
-          .frame(width: SidePanel.width)
+          .frame(width: panelWidth)
         }
       }
       .onChange(of: placement, initial: true) {
         if self.placement != placement { self.placement = placement }
         // The session still shows, so the keyboard focus moves out of the panel as it does on Escape.
-        if placement == .beside, model.openSidePanel == id { model.closeSidePanel() }
+        if model.replyPanel == id {
+          model.sidePanelKeys?.returnFocus()
+        } else if placement == .beside, model.openSidePanel == id {
+          model.closeSidePanel()
+        }
       }
     }
     .frame(minWidth: layoutMinWidth)
@@ -117,12 +136,12 @@ struct SidePanelSplit<Content: View>: View {
         if isOpen {
           HStack(spacing: 0) {
             Divider().surfaceLine()
-            SidePanelView(
-              session: session, keys: SidePanelKeysView(model: model, session: id, focusContent: focusContent))
+            panel(shownReply, keys: keys, briefKeys: keys)
           }
-          .frame(maxWidth: SidePanel.widthOver)
+          .frame(maxWidth: shownReply == nil ? SidePanel.widthOver : ReplyPanelView.widthOver)
           .contentShape(Rectangle())
-          .shadow(color: .black.opacity(0.16), radius: 12, x: -6)
+          // A shadow on the panel itself would also fall from its header onto its content.
+          .background { Surface.detail.shadow(color: .black.opacity(0.16), radius: 12, x: -6) }
           .transition(.move(edge: .trailing))
         }
       }
@@ -130,11 +149,22 @@ struct SidePanelSplit<Content: View>: View {
       .clipped()
       .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOpen)
     }
+    .onChange(of: reply == nil) { _, gone in if gone, model.replyPanel == id { model.closeSidePanel() } }
     .onDisappear { close() }
+  }
+
+  @ViewBuilder
+  private func panel(_ reply: ReplyPanel?, keys: SidePanelKeysView, briefKeys: SidePanelKeysView?) -> some View {
+    if let reply {
+      ReplyPanelView(session: session, panel: reply, keys: keys)
+    } else {
+      SidePanelView(session: session, keys: briefKeys)
+    }
   }
 
   private func close() {
     if model.openSidePanel == session.id { model.openSidePanel = nil }
+    if model.replyPanel == session.id { model.replyPanel = nil }
   }
 }
 
@@ -153,8 +183,9 @@ struct SidePanelKeysView: NSViewRepresentable {
   }
 }
 
-/// Closes the side panel that is over the content on Escape, and returns the keyboard focus. It lies in the panel's
-/// scrolled content, so its enclosing scroll view holds the panel's fields and none of the content's.
+/// Closes the side panel that is over the content, or the reply beside it, on Escape, and returns the keyboard focus.
+/// It lies in the panel's scrolled content, so its enclosing scroll view holds the panel's fields and none of the
+/// content's.
 final class SidePanelKeys: NSView {
   weak var model: BoardModel?
   var session = ""
@@ -163,7 +194,7 @@ final class SidePanelKeys: NSView {
   private weak var terminal: TerminalView?
   private var monitor: Any?
   private var focus: NSKeyValueObservation?
-  private var isOpen: Bool { model?.openSidePanel == session }
+  private var isOpen: Bool { model?.openSidePanel == session || model?.replyPanel == session }
   /// The window whose panel the last press of Escape closed. The repeats of that press in that window must not reach
   /// Claude.
   private static weak var closedByLastPress: NSWindow?
@@ -191,7 +222,7 @@ final class SidePanelKeys: NSView {
     }
   }
 
-  /// Closes the panel that is over the content of the event's window when `event` is Escape. Returns true when it
+  /// Closes the open panel of the event's window when `event` is Escape. Returns true when it
   /// did, and for each repeat of that press in the same window. The terminal can keep the keyboard focus beside an open
   /// panel, so the key would otherwise reach Claude and could interrupt its turn.
   static func closesPanel(_ event: NSEvent) -> Bool {

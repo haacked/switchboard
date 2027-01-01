@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What a decision's dot shows about the questions asked about it.
+/// What a decision's step shows about the questions asked about it.
 enum DecisionThreadMark: Equatable, Sendable {
   /// The user asked about the decision, and no question waits for its answer.
   case asked
@@ -28,58 +28,13 @@ extension DecisionList {
   }
 }
 
-/// One decision's questions to the session and its answers, with a field to ask another. sbd sends the question to
-/// the session, and the answer comes from the turn it starts.
+/// One decision's questions to the session and its answers, oldest first.
 struct DecisionThread: View {
-  enum Placement: Equatable, Sendable { case beside, under }
-
-  /// The thread's column beside the options, with the gap and the divider before it.
-  static let width: CGFloat = 300
-  /// The narrowest the options get with the thread beside them.
-  static let optionsMinWidth: CGFloat = 340
-  static let caption = "The session answers in its own conversation."
-
-  /// The thread goes beside the options when the step holds both at their widths, and under them otherwise.
-  static func placement(width: CGFloat) -> Placement {
-    width >= optionsMinWidth + Self.width ? .beside : .under
-  }
-
-  @EnvironmentObject var model: BoardModel
-  let session: String
-  let list: DecisionList
-  let decision: Int
-  @ObservedObject var draft: MessageField.Draft
-  var focus: FocusState<DecisionFocus?>.Binding
+  let exchanges: [DecisionExchange]
 
   var body: some View {
-    let reason = list.askOffReason
-    VStack(alignment: .leading, spacing: 10) {
-      Text("Ask about this decision").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-      ForEach(list.exchanges(about: decision), id: \.askId) { exchange($0) }
-      HStack(alignment: .bottom) {
-        TextField("Ask the session a question", text: $draft.text, axis: .vertical)
-          .textFieldStyle(.roundedBorder)
-          .focused(focus, equals: .ask)
-          .sendsOnReturn(send)
-          .onExitCommand { focus.wrappedValue = .steps }
-          .accessibilityLabel("Question about decision \(decision)")
-        Button("Ask", action: send)
-          .disabled(!canAsk)
-          .help(reason ?? "Sends the question to the session (Return)")
-          .accessibilityLabel("Ask the session about decision \(decision)")
-          .accessibilityHint(reason ?? "")
-      }
-      if let reason {
-        PendingAskNote(reason: reason, systemImage: list.pendingAsk == nil ? "info.circle" : "hourglass")
-      }
-      Text(Self.caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var canAsk: Bool {
-    !draft.text.isBlank && list.askOffReason == nil
-      && !model.deciding.contains("\(session)/ask")
+    VStack(alignment: .leading, spacing: 10) { ForEach(exchanges, id: \.askId) { exchange($0) } }
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func exchange(_ exchange: DecisionExchange) -> some View {
@@ -105,15 +60,91 @@ struct DecisionThread: View {
     .accessibilityElement(children: .contain)
   }
 
+}
+
+/// Asks the session about one decision, in place of the message field. sbd sends the question to the session, and the
+/// answer comes from the turn it starts.
+struct DecisionAskField: View {
+  static let caption = "The session answers in its own conversation."
+
+  @EnvironmentObject var model: BoardModel
+  let session: String
+  let list: DecisionList
+  let decision: PendingDecision
+  @ObservedObject var draft: MessageField.Draft
+  var focus: FocusState<DecisionFocus?>.Binding
+  /// Set when the user opened the field. A field that opens for its unsent text leaves the keyboard alone.
+  @Binding var takesFocus: Bool
+
+  var body: some View {
+    let reason = list.askOffReason
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        InlineText(plain: "Ask about \(decision.header)").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+        Spacer()
+        CardIconButton(systemImage: "xmark", label: "Close", help: "Close the question (Esc)", action: close)
+          .clickAnchor("card-ask-close")
+      }
+      HStack(alignment: .bottom) {
+        TextField("Ask the session a question", text: $draft.text, axis: .vertical)
+          .textFieldStyle(.roundedBorder)
+          .focused(focus, equals: .ask)
+          .sendsOnReturn(send)
+          .onExitCommand(perform: close)
+          .accessibilityLabel("Question about \(decision.header)")
+        Button("Ask", action: send)
+          .disabled(!canAsk)
+          .help(reason ?? "Sends the question to the session (Return)")
+          .accessibilityLabel("Ask the session about \(decision.header)")
+          .accessibilityHint(reason ?? "")
+      }
+      if let reason {
+        PendingAskNote(reason: reason, systemImage: list.pendingAsk == nil ? "info.circle" : "hourglass")
+      }
+      Text(Self.caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
+    }
+    .onAppear {
+      // The field stays open when the user deletes the text that opened it.
+      setOpen(true)
+      guard takesFocus else { return }
+      takesFocus = false
+      // The field can't take the focus until it is in the window.
+      DispatchQueue.main.async { focus.wrappedValue = .ask }
+    }
+  }
+
+  private var canAsk: Bool {
+    !draft.text.isBlank && list.askOffReason == nil
+      && !model.deciding.contains("\(session)/ask")
+  }
+
+  private func setOpen(_ open: Bool) {
+    model.setAsksDecision(open, session: session, ref: list.ref, decision: decision.number)
+  }
+
+  /// The steps take the focus first, because the field's removal would otherwise leave nothing focused.
+  private func close() {
+    focus.wrappedValue = .steps
+    setOpen(false)
+  }
+
   /// Return sends too, so the checks of the Ask button apply here as well.
   private func send() {
     guard canAsk else { return }
-    Self.submit($draft.text, session: session, ref: list.ref, decision: decision, to: model)
+    Self.submit($draft.text, session: session, ref: list.ref, decision: decision.number, to: model)
   }
 
-  /// Asks the trimmed text, as a reply option sends its text.
+  /// Asks the trimmed text, as a reply option sends its text. The field closes once sbd accepts the question, unless
+  /// the user typed more in the meantime.
   static func submit(_ text: Binding<String>, session: String, ref: String, decision: Int, to model: BoardModel) {
-    TextOption.submit(text) { model.askDecision(session, ref: ref, number: decision, text: $0, asked: $1) }
+    TextOption.submit(text) { question, clear in
+      model.askDecision(session, ref: ref, number: decision, text: question) {
+        clear()
+        if text.wrappedValue.isBlank {
+          model.setAsksDecision(false, session: session, ref: ref, decision: decision)
+        }
+      }
+    }
   }
 }
 

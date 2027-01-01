@@ -72,7 +72,12 @@ struct OptionCardLabel: View {
     case go
     case radio(Bool)
     case checkbox(Bool)
+    /// The key that picks a decision's option. A multi-select option has a checkbox too.
+    case number(Int, on: Bool, checkbox: Bool)
     case none
+
+    /// A decision's options use the card's type scale.
+    var isNumber: Bool { if case .number = self { true } else { false } }
   }
 
   let mark: Mark
@@ -84,22 +89,22 @@ struct OptionCardLabel: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      switch mark {
-      case .radio(let on): pickMark(on ? "largecircle.fill.circle" : "circle", on: on)
-      case .checkbox(let on): pickMark(on ? "checkmark.square.fill" : "square", on: on)
-      case .go, .none: EmptyView()
-      }
+      OptionMark(mark: mark)
       VStack(alignment: .leading, spacing: 2) {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-          InlineText(plain: title, links: false).fontWeight(.semibold)
-          if let tag {
+          InlineText(plain: title, links: false).font(mark.isNumber ? TypeScale.summary.font : nil).fontWeight(
+            .semibold)
+          if let tag, mark.isNumber {
+            Text(tag).secondaryCaption()
+          } else if let tag {
             Text(tag).captionFont(.smallBold).padding(.horizontal, 5).padding(.vertical, 1)
               .overlay(Capsule().strokeBorder(.secondary))
               .foregroundStyle(.secondary)
           }
         }
         if let description, !description.isEmpty {
-          InlineText(plain: description, links: false).font(.callout).foregroundStyle(.secondary)
+          InlineText(plain: description, links: false).font(mark.isNumber ? TypeScale.body.font : .callout)
+            .foregroundStyle(.secondary)
         }
         if let note { InlineText(plain: note, links: false).secondaryCaption() }
       }
@@ -115,12 +120,61 @@ struct OptionCardLabel: View {
       }
     }
   }
+}
+
+/// The checkbox, the radio button, or the number that leads an option's box.
+struct OptionMark: View {
+  let mark: OptionCardLabel.Mark
+
+  var body: some View {
+    Group {
+      switch mark {
+      case .radio(let on): pickMark(on ? "largecircle.fill.circle" : "circle", on: on)
+      case .checkbox(let on): pickMark(on ? "checkmark.square.fill" : "square", on: on)
+      case .number(let number, let on, let checkbox):
+        if checkbox { pickMark(on ? "checkmark.square.fill" : "square", on: on) }
+        Text("\(number)").font(TypeScale.secondary.font.weight(.semibold)).monospacedDigit()
+          .foregroundStyle(on ? Ink.onAccent : Ink.secondary)
+          .frame(width: 20, height: 20)
+          .background(RoundedRectangle(cornerRadius: 5).fill(on ? Surface.accent : Color.primary.opacity(0.1)))
+      case .go, .none: EmptyView()
+      }
+    }
+    .accessibilityHidden(true)
+  }
 
   private func pickMark(_ symbol: String, on: Bool) -> some View {
     Image(systemName: symbol).font(.body).foregroundStyle(
-      on ? AnyShapeStyle(Surface.accent) : AnyShapeStyle(.secondary)
-    )
-    .accessibilityHidden(true)
+      on ? AnyShapeStyle(Surface.accent) : AnyShapeStyle(.secondary))
+  }
+}
+
+enum TypedAnswer {
+  static let prompt = "Type another answer"
+}
+
+/// The last option of a question: a field for an answer in the user's own words, in an option's box. A click
+/// anywhere in the box focuses the field.
+struct TypedAnswerRow<Field: View>: View {
+  let mark: OptionCardLabel.Mark
+  let ticked: Bool
+  var note: String?
+  let focus: () -> Void
+  @ViewBuilder let field: Field
+
+  var body: some View {
+    OptionCardChrome(ticked: ticked) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        OptionMark(mark: mark)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(alignment: .firstTextBaseline) { field }
+            .textFieldStyle(.plain)
+            .font(mark.isNumber ? TypeScale.summary.font : nil)
+          if let note { InlineText(plain: note, links: false).secondaryCaption() }
+        }
+      }
+    }
+    .onTapGesture(perform: focus)
   }
 }
 

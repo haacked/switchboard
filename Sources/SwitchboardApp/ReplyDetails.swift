@@ -1,42 +1,115 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The tool call or group message, the callouts that the step view moves
-/// here, the transcript steps that lead up to the item, the PR and its
-/// checks, and waits. The last reply stands in for the steps when they don't
-/// load. The newest events show only with the `showsRecentEvents` setting.
-/// They stay collapsed until the user opens them, except for a permission
-/// call that the Summary shows in part.
+extension BoardModel {
+  /// Shows the session's last reply and steps in its side panel, in place of the brief.
+  func openReply(_ session: String) {
+    openSidePanel = nil
+    replyPanel = session
+  }
+}
+
+/// The reply of an Inbox item, for the side panel: the item it belongs to, and how the card shows the reply.
+struct ReplyPanel: Equatable {
+  let ref: String
+  let presentation: ReplyPresentation
+  /// The reply that the card names, or nil for an item that didn't come from a reply.
+  let reply: String?
+
+  init(ref: String, _ reply: DecisionCard.SummaryReply) {
+    self.ref = ref
+    presentation = reply.presentation
+    self.reply = DecisionCard.shownReply(reply)
+  }
+
+  private var leadsWithReply: Bool { presentation == .collapsed }
+
+  /// The reply that the panel starts with. The card already shows the whole of a short one.
+  var leadingReply: String? { leadsWithReply ? reply : nil }
+
+  /// The card's link that opens the panel.
+  var linkTitle: String { leadsWithReply ? "Read the full reply" : "See Claude's latest steps" }
+
+  var title: String { leadsWithReply ? "Reply" : "Latest steps" }
+}
+
+/// The side panel while it shows an Inbox item's reply and the steps that led to it.
+struct ReplyPanelView: View {
+  static let widthBeside: CGFloat = 360
+  static let widthOver: CGFloat = 480
+  static let identifier = "session-reply-panel"
+
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+  let panel: ReplyPanel
+  let keys: SidePanelKeysView
+
+  /// The panel's width beside content that needs `content` points.
+  static func besideWidth(width: CGFloat, content: CGFloat) -> CGFloat {
+    max(SidePanel.width, min(widthBeside, width - content))
+  }
+
+  private var header: some View {
+    VStack(spacing: 0) {
+      HStack {
+        SectionTitle(text: panel.title)
+        Spacer()
+        CardIconButton(systemImage: "xmark", label: "Close", help: "Close the reply (Esc)") { model.closeSidePanel() }
+          .clickAnchor("session-reply-close")
+      }
+      .padding(10)
+      Divider().surfaceLine()
+    }
+    .background(Surface.detail)
+  }
+
+  var body: some View {
+    DetailPane {
+      // A new item starts with its own steps.
+      CardDetails(session: session, ref: panel.ref, leadingReply: panel.leadingReply, shownReply: panel.reply)
+        .id(panel.ref)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(keys)
+        .environment(\.markdownLargestHeading, 3)
+    }
+    .safeAreaInset(edge: .top, spacing: 0) { header }
+    .frame(maxHeight: .infinity, alignment: .top)
+    .appSurface(Surface.detail)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier(Self.identifier)
+    .clickAnchor(Self.identifier)
+  }
+}
+
+/// The session's reply, and the transcript steps that lead up to the item. The last reply stands in for the steps when
+/// they don't load. The newest events show only with the `showsRecentEvents` setting.
 struct CardDetails: View {
   @EnvironmentObject var model: BoardModel
-  @Environment(\.sessionNames) private var names
   let session: SessionSummary
   /// The item's ref. Steps read for another item don't show.
   let ref: String
-  let details: TriageDetails
-  /// The item's callouts, when the step view takes their place on the card.
-  let callouts: [Callout]
-  /// The reply that the Summary shows. The transcript leaves out the final steps that make up the same text.
+  /// The reply that shows above the steps, or nil to start at the newest step.
+  let leadingReply: String?
+  /// The reply that shows here or on the card. The transcript leaves out the final steps that make up the same text.
   let shownReply: String?
-  @State private var open: Bool
-  @State private var latestStepsOpen = false
+  @State private var latestStepsOpen: Bool
   /// How many steps before the item to read.
   @State private var steps = ItemContext.defaultSteps
-  /// Set when the user opens Details, so the pane scrolls to the newest step once the steps show.
+  /// Set when the details start at the steps, so the pane scrolls to the newest one once they show.
   @State private var scrollsToNewestStep = false
   @Environment(\.detailScroll) private var detailScroll
   /// A debug setting with no menu item: `defaults write <bundle id> showsRecentEvents -bool true`.
   @AppStorage("showsRecentEvents") private var showsRecentEvents = false
 
-  init(
-    session: SessionSummary, ref: String, details: TriageDetails, callouts: [Callout] = [], shownReply: String?
-  ) {
+  static let empty = "No reply or steps to show."
+
+  init(session: SessionSummary, ref: String, leadingReply: String? = nil, shownReply: String? = nil) {
     self.session = session
     self.ref = ref
-    self.details = details
-    self.callouts = callouts
+    self.leadingReply = leadingReply
     self.shownReply = shownReply
-    _open = State(initialValue: details.openByDefault || Snapshot.opensDetails)
+    _latestStepsOpen = State(initialValue: leadingReply == nil)
   }
 
   /// The step count that "Show more" asks for next: 15, then 30, then 30 more each time, up to the most sbd reads.
@@ -51,11 +124,11 @@ struct CardDetails: View {
 
   /// The reply to show when the item's steps did not load or are empty.
   static func lastReply(context: ItemContext?, reply: String?) -> String? {
-    guard context?.steps.isEmpty ?? true, let reply, !reply.isEmpty else { return nil }
+    guard context?.steps.isEmpty ?? true, let reply, !reply.isBlank else { return nil }
     return reply
   }
 
-  /// The steps that the transcript shows: all of them, less the final text steps that make up the Summary's reply.
+  /// The steps that the transcript shows: all of them, less the final text steps that make up the reply that shows already.
   /// sbd keeps each text block of a line as its own trimmed step. The reply joins a line's blocks with a blank line,
   /// as `TranscriptLine.text` does.
   static func shownSteps(_ steps: [TranscriptStep], shownReply: String?) -> [TranscriptStep] {
@@ -72,32 +145,30 @@ struct CardDetails: View {
   }
 
   enum Part: Hashable {
-    /// `latestSteps` is the transcript of an unanchored context, last and in a closed group.
-    case toolInput, targets, callouts, transcript, pullRequest, waits, lastReply, recentEvents, latestSteps
+    /// `latestSteps` is the transcript of an unanchored context, last and in a closed group. `lateRead` says that the
+    /// PR's facts are old.
+    case reply, transcript, lateRead, lastReply, recentEvents, latestSteps
   }
 
   static let latestStepsTitle = "Latest steps in the conversation"
 
-  /// The parts that Details shows, in order. `context` must already belong to the item.
+  /// The parts to show, in order. `context` must already belong to the item.
   /// The steps of an item that didn't come from the conversation can be about anything, so they go last.
   /// `showsRecentEvents` is true only when the setting is on and the loaded events are not empty.
-  /// A transcript whose only step is the Summary's reply shows nothing. No last reply takes its place.
   static func parts(
-    details: TriageDetails, callouts: [Callout], context: ItemContext?, reply: String?, session: SessionSummary,
-    showsRecentEvents: Bool, shownReply: String? = nil
+    context: ItemContext?, reply: String?, session: SessionSummary, showsRecentEvents: Bool,
+    leadingReply: String? = nil, shownReply: String? = nil
   ) -> [Part] {
     var parts: [Part] = []
-    if details.toolInput != nil { parts.append(.toolInput) }
-    if !details.targets.isEmpty { parts.append(.targets) }
-    if !callouts.isEmpty { parts.append(.callouts) }
+    let leads = leadingReply?.isBlank == false
+    if leads { parts.append(.reply) }
     // A context with older steps keeps its transcript. Its "Show more" button can still load them.
     let steps =
       context.map { !$0.steps.isEmpty && ($0.more || !shownSteps($0.steps, shownReply: shownReply).isEmpty) } ?? false
     let unanchored = context?.anchor == .unanchored
     if steps, !unanchored { parts.append(.transcript) }
-    if session.pr != nil { parts.append(.pullRequest) }
-    if !session.waits.isEmpty { parts.append(.waits) }
-    if lastReply(context: context, reply: reply) != nil { parts.append(.lastReply) }
+    if session.pr?.lateReadText() != nil { parts.append(.lateRead) }
+    if !leads, lastReply(context: context, reply: reply) != nil { parts.append(.lastReply) }
     if showsRecentEvents { parts.append(.recentEvents) }
     if steps, unanchored { parts.append(.latestSteps) }
     return parts
@@ -108,71 +179,53 @@ struct CardDetails: View {
     let reply = model.reply(for: session)
     let events = showsRecentEvents ? model.recentEvents[session.id] ?? [] : []
     let parts = Self.parts(
-      details: details, callouts: callouts, context: context, reply: reply, session: session,
-      showsRecentEvents: !events.isEmpty, shownReply: shownReply)
-    DisclosureGroup(isExpanded: $open) {
-      VStack(alignment: .leading, spacing: 12) {
-        ForEach(parts, id: \.self) { part in
-          switch part {
-          case .toolInput:
-            if let input = details.toolInput {
-              CaptionedSection(caption: details.targets.isEmpty ? "Tool call: \(input.tool)" : "Message") {
-                ToolInputBox(text: input.text, markdown: input.markdown, maxHeight: 200)
-              }
+      context: context, reply: reply, session: session, showsRecentEvents: !events.isEmpty,
+      leadingReply: leadingReply, shownReply: shownReply)
+    VStack(alignment: .leading, spacing: 12) {
+      if parts.isEmpty { Text(Self.empty).secondaryText() }
+      ForEach(parts, id: \.self) { part in
+        switch part {
+        case .reply:
+          MarkdownView(text: leadingReply ?? "").environment(\.markdownQuoteCopy, true)
+        case .transcript:
+          if let context { transcript(context, title: context.anchored ? "Transcript" : "Latest steps") }
+        case .latestSteps:
+          if let context {
+            DisclosureGroup(isExpanded: $latestStepsOpen) {
+              transcript(context, title: nil).padding(.top, 4)
+            } label: {
+              Text(Self.latestStepsTitle).sectionLabel()
             }
-          case .targets:
-            CaptionedSection(caption: "Sends to") { ForEach(details.targets, id: \.self) { InlineText(plain: $0) } }
-          case .callouts:
-            CaptionedSection(caption: "Callouts") {
-              ForEach(Array(callouts.enumerated()), id: \.offset) { CalloutView(callout: $1) }
-            }
-          case .transcript:
-            if let context { transcript(context, title: context.anchored ? "Transcript" : "Latest steps") }
-          case .latestSteps:
-            if let context {
-              DisclosureGroup(isExpanded: $latestStepsOpen) {
-                transcript(context, title: nil).padding(.top, 4)
-              } label: {
-                Text(Self.latestStepsTitle).sectionLabel()
-              }
-            }
-          case .pullRequest:
-            if let pr = session.pr, let titled = SessionInfo(session: session).titledPR {
-              CaptionedSection(caption: "Pull request") {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  if let url = titled.url { Link(destination: url) { titled.label }.linkText() } else { titled.label }
-                  TimelineView(.everyMinute) { _ in
-                    if let late = pr.lateReadText() { Text(late).secondaryText() }
-                  }
+          }
+        case .lateRead:
+          if let pr = session.pr, let titled = SessionInfo(session: session).titledPR {
+            CaptionedSection(caption: "Pull request") {
+              HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let url = titled.url { Link(destination: url) { titled.label }.linkText() } else { titled.label }
+                TimelineView(.everyMinute) { _ in
+                  if let late = pr.lateReadText() { Text(late).secondaryText() }
                 }
               }
             }
-          case .waits:
-            CaptionedSection(caption: "Waits") {
-              ForEach(session.waits, id: \.id) { InlineText($0.lineText(names: names)) }
-            }
-          case .lastReply:
-            if let text = Self.lastReply(context: context, reply: reply) { LastReplySection(text: text) }
-          case .recentEvents:
-            CaptionedSection(caption: "Recent events") {
-              ForEach(events, id: \.id) { e in
-                Text("\(ago(e.t)) · \(e.kind)").captionFont(.monospaced).foregroundStyle(.secondary)
-              }
+          }
+        case .lastReply:
+          if let text = Self.lastReply(context: context, reply: reply) { LastReplySection(text: text) }
+        case .recentEvents:
+          CaptionedSection(caption: "Recent events") {
+            ForEach(events, id: \.id) { e in
+              Text("\(ago(e.t)) · \(e.kind)").captionFont(.monospaced).foregroundStyle(.secondary)
             }
           }
         }
       }
-      .padding(.top, 6)
-    } label: {
-      SectionTitle(text: "Details")
     }
-    .onAppear { if open { load() } }
-    .onChange(of: open) {
-      guard open else { return }
-      scrollsToNewestStep = true
-      // Steps loaded earlier can show before this runs, and then their onAppear has already passed.
-      if Self.context(for: ref, in: model.itemContexts[session.id])?.steps.isEmpty == false {
-        scrollToNewestStepIfAsked()
+    .onAppear {
+      if leadingReply == nil {
+        scrollsToNewestStep = true
+        // Steps loaded earlier can show before this runs, and then their onAppear has already passed.
+        if Self.context(for: ref, in: model.itemContexts[session.id])?.steps.isEmpty == false {
+          scrollToNewestStepIfAsked()
+        }
       }
       load()
     }
@@ -183,11 +236,9 @@ struct CardDetails: View {
     if showsRecentEvents { model.loadEvents(session.id) }
   }
 
-  /// The id of the steps' box in the Inbox's detail pane. Its bottom is the newest step.
+  /// The id of the steps' box in the scrolled pane. Its bottom is the newest step.
   private static let stepsBoxID = "CardDetails.steps"
 
-  /// Scrolls the pane to the newest step after the user opens Details. A Details that starts open leaves the pane
-  /// at the Summary.
   private func scrollToNewestStepIfAsked() {
     guard scrollsToNewestStep else { return }
     scrollsToNewestStep = false
@@ -230,7 +281,7 @@ struct CardDetails: View {
   }
 }
 
-/// Content under a caption, as Details shows each of its parts.
+/// Content under a caption.
 struct CaptionedSection<Content: View>: View {
   let caption: String
   let content: Content
@@ -257,23 +308,8 @@ struct LastReplySection: View {
   }
 }
 
-/// A "Read full reply" button that shows the session's last reply in place.
-struct ReplyDisclosure: View {
-  let text: String
-  @State private var open = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Button(open ? "Hide full reply" : "Read full reply") { open.toggle() }
-        .linkButton()
-        .accessibilityHint(open ? "Hides the session's last reply" : "Shows the session's last reply here")
-      if open { MarkdownView(text: text) }
-    }
-  }
-}
-
 extension EnvironmentValues {
-  /// The Inbox's detail pane, which scrolls the whole card. A text box in it drops its own height cap.
+  /// The pane that scrolls the whole content, such as the Inbox's card. A text box in it drops its own height cap.
   @Entry var detailScroll: ScrollViewProxy? = nil
 }
 

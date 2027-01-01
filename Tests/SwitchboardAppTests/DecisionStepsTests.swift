@@ -124,8 +124,13 @@ private func list(_ numbers: [Int], answered: [Int] = []) -> DecisionList {
     #expect(action(KeyEquivalent(Character(String(n))), options: 5) == .pick(n))
   }
 
+  /// The typed answer is the last option, and its digit sends nothing.
+  @Test func theDigitAfterTheLastOptionFocusesTheTypedAnswer() {
+    #expect(action("3", options: 2) == .focusOther)
+  }
+
   /// A digit with no option behind it does nothing rather than send an answer that sbd refuses.
-  @Test(arguments: ["0", "3", "9"])
+  @Test(arguments: ["0", "4", "9"])
   func aDigitWithoutThatOptionIsLeftAlone(_ digit: String) {
     #expect(action(KeyEquivalent(Character(digit)), options: 2) == nil)
   }

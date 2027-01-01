@@ -9,6 +9,8 @@ struct TriageDetail: View {
   @AppStorage(SidePanel.inboxKey) private var showsPanelBeside = false
   /// The step view, the step bar, and the ask field share one focus, because they are in different parts of the pane.
   @FocusState private var decisionFocus: DecisionFocus?
+  /// Set while the ask field opens because the user asked for it.
+  @State private var askTakesFocus = false
   @State private var panelPlacement = SidePanel.Placement.over
 
   enum Pane { case terminal, summary }
@@ -44,7 +46,7 @@ struct TriageDetail: View {
         SidePanelSplit(
           session: session, showsBeside: showsPanelBeside, placement: $panelPlacement,
           contentMinWidth: { _ in ListDetailSplit<EmptyView, EmptyView>.detailMinWidth },
-          focusContent: { model.requestListFocus() }
+          focusContent: { model.requestListFocus() }, reply: replyPanel
         ) { _, _ in
           VStack(spacing: 0) { card }
             .appSurface(Surface.detail)
@@ -53,6 +55,10 @@ struct TriageDetail: View {
     }
     .task(id: Self.replyKey(session)) { model.loadReply(session) }
     .referenceRepo(session)
+  }
+
+  private var replyPanel: ReplyPanel? {
+    session.shownItem.flatMap { DecisionCard.replyPanel(of: $0, on: session, model: model) }
   }
 
   /// The decision card, and under it the step bar and the message field.
@@ -74,22 +80,34 @@ struct TriageDetail: View {
               .secondaryCaption()
           }
           PauseBanner(session: session)
-          DecisionCard(session: session, item: item, step: step, decisionFocus: $decisionFocus)
+          DecisionCard(session: session, item: item, step: step, decisionFocus: $decisionFocus, openAsk: openAsk)
         case .noItem:
           working
           reply
         }
         KeptDraftsSection(session: session)
       }
-      .padding(16)
       .frame(maxWidth: .infinity, alignment: .leading)
+      .inboxColumn()
+      .padding(.vertical, 20)
     }
     if let list = session.stepList {
       Divider().surfaceLine()
-      DecisionStepBar(session: session, list: list, step: step)
+      DecisionStepBar(session: session, list: list, step: step, openAsk: openAsk).inboxColumn()
     }
     Divider().surfaceLine()
-    if session.waitsToStart {
+    if let list = session.stepList, let decision = decision(of: list),
+      model.asksDecision(session: session.id, ref: list.ref, decision: decision.number)
+    {
+      DecisionAskField(
+        session: session.id, list: list, decision: decision,
+        draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number, about: decision),
+        focus: $decisionFocus, takesFocus: $askTakesFocus
+      )
+      .id("\(list.ref)/\(decision.number)")
+      .inboxColumn()
+      .padding(.vertical, 8)
+    } else if session.waitsToStart {
       // A follow-up has no claude to message yet.
       StartButton(session: session).padding(8)
     } else if session.needsWorktreeResume {
@@ -97,7 +115,23 @@ struct TriageDetail: View {
       ResumeWorktreeButton(session: session).padding(8)
     } else if session.runsClaude {
       MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
-        .padding(8)
+        .inboxColumn()
+        .padding(.vertical, 8)
+    }
+  }
+
+  private func decision(of list: DecisionList) -> PendingDecision? {
+    DecisionActions(model: model, session: session.id, list: list, step: step).decision
+  }
+
+  /// Opens the field that asks about the current decision, or moves the keyboard to the open one.
+  private func openAsk() {
+    guard let list = session.stepList, let decision = decision(of: list) else { return }
+    if model.asksDecision(session: session.id, ref: list.ref, decision: decision.number) {
+      decisionFocus = .ask
+    } else {
+      askTakesFocus = true
+      model.setAsksDecision(true, session: session.id, ref: list.ref, decision: decision.number)
     }
   }
 
@@ -126,7 +160,14 @@ struct TriageDetail: View {
   }
 }
 
-/// The Inbox's detail pane, which scrolls the whole card. It puts its scroll proxy in the environment, so text boxes
+extension View {
+  /// Centers the Inbox's card, and the controls under it, in one column.
+  func inboxColumn() -> some View {
+    frame(maxWidth: 660).padding(.horizontal, 24).frame(maxWidth: .infinity)
+  }
+}
+
+/// A pane that scrolls its whole content, such as the Inbox's card. It puts its scroll proxy in the environment, so text boxes
 /// in it drop their own height caps.
 struct DetailPane<Content: View>: View {
   @ViewBuilder let content: Content

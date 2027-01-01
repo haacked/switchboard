@@ -4,7 +4,7 @@ import SwiftUI
 import SwitchboardCore
 
 /// Hooks for scripted checks of the GUI. SB_SELECT selects a session when the
-/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|terminal|issues|selfDriving|extensions|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens each card's Details, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `sessions`, `board`, `chats`, `issues`, `loops`, `selfdriving`, or `source:<id>`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. Only a debug build reads SB_SEARCH, SB_ACCOUNTS_CHOOSE, SB_ACCOUNTS_MOVE, SB_ACCOUNTS_CONFIRM, SB_ACCOUNT_MOVE, SB_GROUP_ACCOUNT, and the self-tests' variables, because each one acts as the user would. A session can start the installed app with any environment. SB_SNAPSHOT names a
+/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|terminal|issues|selfDriving|extensions|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens the reply of the SB_INBOX session in the side panel once sbd lists the sessions, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `sessions`, `board`, `chats`, `issues`, `loops`, `selfdriving`, or `source:<id>`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. Only a debug build reads SB_SEARCH, SB_ACCOUNTS_CHOOSE, SB_ACCOUNTS_MOVE, SB_ACCOUNTS_CONFIRM, SB_ACCOUNT_MOVE, SB_GROUP_ACCOUNT, and the self-tests' variables, because each one acts as the user would. A session can start the installed app with any environment. SB_SNAPSHOT names a
 /// PNG file that the app draws its windows into after SB_SNAPSHOT_DELAY
 /// seconds (default 3): the main window with its title bar, and any sheet or
 /// popover in front of it. The app draws the windows itself, so this needs no
@@ -20,7 +20,6 @@ import SwitchboardCore
 /// group. Like SB_ORG_FILTER, it never saves the filter. SB_ORGS=open opens the menu that holds both filters.
 @MainActor
 enum Snapshot {
-  static let opensDetails = ProcessInfo.processInfo.environment["SB_DETAILS"] != nil
   static let orgFilter = OrgFilter(list: ProcessInfo.processInfo.environment["SB_ORG_FILTER"] ?? "")
   static let groupFilter = GroupFilter(list: ProcessInfo.processInfo.environment["SB_GROUP_FILTER"] ?? "")
   static let opensRepoPicker = ProcessInfo.processInfo.environment["SB_REPO_PICKER"] == "open"
@@ -74,6 +73,7 @@ enum Snapshot {
         }
       }
     }
+    if env["SB_DETAILS"] != nil, let id = env["SB_INBOX"] { whenListed(model) { model.openReply(id) } }
     if env["SB_SHEET"] == "import" { model.showingImport = true }
     if env["SB_SHEET"] == "new" {
       if let name = env["SB_SHEET_GROUP"] {
@@ -520,7 +520,8 @@ enum Snapshot {
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSBezierPath(rect: unflipped(visible, in: view)).addClip()
-    for covered in over.map({ visibleRect(of: $0, in: view).intersection(visible) }) where !covered.isEmpty {
+    for covered in over.map({ visibleRect(of: $0, in: view, underInsets: true).intersection(visible) })
+    where !covered.isEmpty {
       let path = NSBezierPath(rect: unflipped(visible, in: view))
       path.appendRect(unflipped(covered, in: view))
       path.windingRule = .evenOdd
@@ -532,10 +533,12 @@ enum Snapshot {
     }
   }
 
-  /// The part of `view` that `clip` shows, in `view`'s coordinates.
-  private static func visibleRect(of clip: NSClipView, in view: NSView) -> NSRect {
+  /// The part of `view` that `clip` shows, in `view`'s coordinates. With `underInsets`, it includes what the scroll
+  /// view's inset bars cover.
+  private static func visibleRect(of clip: NSClipView, in view: NSView, underInsets: Bool = false) -> NSRect {
     let scroll = clip.enclosingScrollView ?? clip
-    var visible = scroll.convert(scroll.safeAreaRect, to: view).intersection(clip.convert(clip.bounds, to: view))
+    var visible = clip.convert(clip.bounds, to: view)
+    if !underInsets { visible = visible.intersection(scroll.convert(scroll.safeAreaRect, to: view)) }
     // A scroll view inside another one, such as a code block in a transcript, shows only what the outer one shows.
     var ancestor = clip.superview
     while let outer = ancestor, outer !== view {
