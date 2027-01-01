@@ -179,7 +179,8 @@ struct TriageRow: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           if session.hasNewReply { NewReplyMark() }
-          PRMark(session: session)
+          // The problem colors are not readable on the current row's background.
+          PRMark(session: session).environment(\.backgroundProminence, current ? .increased : .standard)
           if session.pr == nil { IssueBadge(session: session) }
           Text(ago(session.since)).secondaryCaption().monospacedDigit().fixedSize()
         }
@@ -191,6 +192,8 @@ struct TriageRow: View {
     .onTapGesture { model.inboxFocus = session.id }
     .contextMenu { SessionMenuItems(session: session) }
     .accessibilityElement(children: .combine)
+    // Otherwise a press in VoiceOver follows the first link in the row.
+    .accessibilityAction { model.inboxFocus = session.id }
     .accessibilityValue(session.state.title)
     .highlightAccessibility(session.isHighlighted)
     .accessibilityAddTraits(current ? .isSelected : [])

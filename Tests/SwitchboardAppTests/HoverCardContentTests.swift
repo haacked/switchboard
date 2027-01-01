@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -47,7 +48,7 @@ private func content(_ s: SessionSummary, activeAccount: String = ClaudeAccount.
 
 /// Every string the card shows.
 private func texts(_ c: HoverCardContent) -> [String] {
-  [c.title] + c.details + [c.pr, c.summary].compactMap { $0 }
+  [c.title] + c.details + c.notes + [c.pr, c.summary].compactMap { $0 }
 }
 
 /// A session with every fact the card can show.
@@ -324,18 +325,37 @@ private func everything() -> SessionSummary {
       #expect(content(s).problems.isEmpty)
     }
 
-    @Test func theCodeOwnersAndTheBlockedCleanupFollowTheActivity() {
+    @Test func theCodeOwnersAndTheBlockedCleanupAreNotes() {
       var s = bare()
       s.pr = pr()
       s.pr?.codeOwners = CodeOwnerStatus(
         satisfied: false, groups: [CodeOwnerGroup(owners: ["@acme/billing"], approved: false)])
       s.cleanup = CleanupStatus(state: .blocked, reason: "uncommitted files")
 
-      #expect(
-        content(s).details == [
-          "PostHog/posthog", "active 42s ago", "Code owner review required: @acme/billing",
-          "Cleanup blocked: uncommitted files",
-        ])
+      let c = content(s)
+      #expect(c.details == ["PostHog/posthog", "active 42s ago"])
+      #expect(c.notes == ["Code owner review required: @acme/billing", "Cleanup blocked: uncommitted files"])
+      #expect(c.accessibilityText.contains("Cleanup blocked: uncommitted files"))
+    }
+
+    @Test func aBlockedCleanupNamesTheOtherSessionInTheFolder() {
+      var s = bare()
+      s.cleanup = CleanupStatus(state: .blocked, reason: "\(mentionedID) also runs in /worktrees/posthog/fix.")
+
+      #expect(named(s).notes == ["Cleanup blocked: \(mentionedName) also runs in /worktrees/posthog/fix."])
+    }
+
+    /// The card has no tooltip, so a note that it shortens can't be read there.
+    @MainActor
+    @Test func aLongNoteWraps() {
+      func height(_ reason: String) -> CGFloat {
+        var s = bare()
+        s.cleanup = CleanupStatus(state: .blocked, reason: reason)
+        return fittedSize(of: HoverCardBody(content: content(s)), offered: HoverCardBody.width).height
+      }
+      let long = "/Users/me/dev/worktrees/posthog/fix has uncommitted files (2 changed). Commit or discard them first."
+
+      #expect(height(long) > height("short") + 10)
     }
 
     @Test func aFolderOffItsBranchSaysSo() {
@@ -343,7 +363,7 @@ private func everything() -> SessionSummary {
       s.branch = "other"
       s.startBranch = "fix"
 
-      #expect(content(s).details.last == "Switched from fix to other. Start follow-up work in a new session.")
+      #expect(content(s).notes == ["Switched from fix to other. Start follow-up work in a new session."])
     }
 
     /// A paused session's row has no reason.
@@ -1056,6 +1076,7 @@ extension HoverCardContentTests {
 
       #expect(link.title == tile.title)
       #expect(link.details == tile.details)
+      #expect(link.notes == tile.notes)
       #expect(link.pr == tile.pr)
       #expect(link.summary == tile.summary)
     }

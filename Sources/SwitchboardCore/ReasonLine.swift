@@ -8,8 +8,8 @@ extension SessionSummary {
     return line + wakeSuffix
   }
 
-  /// The line that the Inbox, the menu bar, and a notification show for the
-  /// session's item: its title, or the reason without an item, and the note
+  /// The line that the Inbox's card, the menu bar, and a notification show for
+  /// the session's item: its title, or the reason without an item, and the note
   /// of a pause that woke.
   public var inboxTitle: String {
     (triage?.title ?? reason) + wakeSuffix

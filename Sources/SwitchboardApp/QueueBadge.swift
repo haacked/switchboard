@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Where a merge queue holds the PR, on the session's tiles. Without the badge, an approved PR in the queue looks the
-/// same as one that nobody queued.
+/// Where a merge queue holds the PR, on the session's Board card. Without the badge, an approved PR in the queue looks
+/// the same as one that nobody queued.
 struct QueueBadge: View {
   let pr: PRSummary
   @Environment(\.backgroundProminence) private var prominence

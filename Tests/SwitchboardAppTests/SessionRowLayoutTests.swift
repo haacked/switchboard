@@ -183,7 +183,10 @@ private func expectFull(_ part: String, _ frame: CGRect, _ full: CGRect) {
     expectFull("repo", rowRepo, try full.frame(shortRepo))
     expectFull("PR number", rowNumber, try full.prNumber())
     expectFull("age", try row.frame(age), try full.frame(age))
-    let pauseEnd = try row.frame("Paused until \(Wait.formatTime(end))")
+    let endLabel = "Paused until \(Wait.formatTime(end))"
+    let pauseEnd = try row.frame(endLabel)
+    // The clock alone has the same label.
+    #expect(try full.frame(endLabel).width > 2 * idealWidth(Image(systemName: "clock")))
     try expectInOrder([("repo", rowRepo), ("pause's end", pauseEnd), ("PR number", rowNumber)], in: row)
   }
 
@@ -225,6 +228,17 @@ private func expectFull(_ part: String, _ frame: CGRect, _ full: CGRect) {
 
   private func shows(_ text: String, _ session: SessionSummary) -> Bool {
     !HostedView(row(session).frame(width: Self.width)).elements(showing: text).isEmpty
+  }
+
+  @Test func aVoiceOverPressSelectsTheItemAndNotItsPR() throws {
+    let model = offlineModel()
+    let session = baseSession()
+    let hosted = HostedView(TriageRow(session: session, repo: shortRepo, current: false).environmentObject(model))
+
+    let row = try #require(hosted.elements.first { $0.label.contains(question) })
+
+    #expect(row.press())
+    #expect(model.inboxFocus == session.id)
   }
 
   @Test func aNarrowRowKeepsItsWidth() {

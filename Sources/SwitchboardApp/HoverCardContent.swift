@@ -6,10 +6,12 @@ import SwitchboardCore
 /// plainly, such as the state. A session link's card adds the state and the id.
 struct HoverCardContent: Equatable {
   var title: String
-  /// Muted lines under the title: the repo and branch, the issues, the group, account, and last activity, then the PR's
-  /// code owners, a blocked cleanup, and a folder off its branch, then the artifacts that no delete removed, then the
-  /// number of links.
+  /// Muted lines under the title: the repo and branch, the issues, the group, account, and last activity, then the
+  /// artifacts that no delete removed, then the number of links.
   var details: [String]
+  /// Muted sentences under `details`: the PR's code owners, a blocked cleanup, and a folder off its branch. Each can
+  /// take several lines, because the card has no tooltip for a shortened text.
+  var notes: [String]
   /// The PR's number and status.
   var pr: String?
   var problems: [SessionProblem]
@@ -49,13 +51,12 @@ struct HoverCardContent: Equatable {
         : (issues.count == 1 ? "Issue " : "Issues ")
           + issues.map(s.issueLabel).joined(separator: ", "),
     ].compactMap { $0 }
-    let notes = [
-      s.pr?.codeOwners?.text(separator: "; "), CleanupOffer.blockedNote(s),
-      s.branchSwitchNote.map(names.replacingIDs(in:)),
-    ]
     details =
-      head
-      + ([Self.joined(meta)] + notes + [Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])]).compactMap { $0 }
+      head + [Self.joined(meta), Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])].compactMap { $0 }
+    notes = [
+      s.pr?.codeOwners?.text(separator: "; "), CleanupOffer.blockedNote(s).map(names.replacingIDs(in:)),
+      s.branchSwitchNote.map(names.replacingIDs(in:)),
+    ].compactMap { $0 }
     agentLine = s.runningAgent == .claude ? nil : head.count
     pr = s.pr?.line
     problems = SessionInfo(session: s).problems(now: now, holder: holder)
@@ -77,7 +78,7 @@ struct HoverCardContent: Equatable {
 
   /// Every fact in one string, for VoiceOver, which reads no hover card.
   var accessibilityText: String {
-    ([title] + details + ([pr] + problems.map(\.title) + [summary]).compactMap { $0 }).joined(separator: ". ")
+    ([title] + details + notes + ([pr] + problems.map(\.title) + [summary]).compactMap { $0 }).joined(separator: ". ")
   }
 
   private static func artifacts(_ artifacts: [SessionArtifact]) -> String? {

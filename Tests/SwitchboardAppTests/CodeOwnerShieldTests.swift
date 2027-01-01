@@ -46,7 +46,7 @@ private func ownedPR(_ owners: [[String]], verdicts: [Review] = []) -> PullReque
   }
 
   @Test(arguments: [waiting, partlyApproved])
-  func colorsAWaitingStatusInTheReviewRequiredColor(_ status: CodeOwnerStatus) {
+  func colorsAWaitingStatusBlue(_ status: CodeOwnerStatus) {
     #expect(CodeOwnerShield.color(for: status) == Hue.blue)
   }
 

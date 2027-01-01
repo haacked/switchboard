@@ -342,6 +342,10 @@ struct HoverCardBody: View {
           }
         }
         .secondaryCaption()
+        ForEach(Array(content.notes.enumerated()), id: \.offset) { _, note in
+          Text(verbatim: note).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+        }
+        .secondaryCaption()
       }
       if content.pr != nil || !content.problems.isEmpty {
         HStack(alignment: .firstTextBaseline, spacing: 5) {

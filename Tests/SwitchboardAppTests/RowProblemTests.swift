@@ -85,6 +85,27 @@ private func session(_ faults: [Fault]) -> SessionSummary {
     #expect(mark.help == problem.detail)
   }
 
+  /// The mark reads the Operator from the environment, which `inlineLinks` sets.
+  @Test func theMarkShowsAWaitThatTheOperatorHolds() {
+    let sessions = HeldWaitCase.held.sessions
+    let mark = HostedView(ProblemMark(session: sessions[0]).inlineLinks(appliedModel(sessions)))
+
+    #expect(!mark.elements(showing: "Wait overdue by").isEmpty)
+  }
+
+  @Test func aBoardCardMarksTheProblem() {
+    let card = HostedView(BoardCard(session: session([.failedChecks])).environmentObject(offlineModel()))
+
+    #expect(!card.elements(showing: "Checks failed").isEmpty)
+  }
+
+  @Test func aSearchResultMarksTheProblem() throws {
+    let result = try #require(SessionSearch.rank([session([.failedChecks])], query: "").first)
+    let row = HostedView(SearchResultRow(result: result, highlighted: false))
+
+    #expect(!row.elements(showing: "Checks failed").isEmpty)
+  }
+
   @Test func aRowMarksOnlyItsWorstProblem() throws {
     let s = session([.conflict, .removedFromQueue])
     let labels = row(s).elements.map(\.label)
