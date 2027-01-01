@@ -678,14 +678,17 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(
       !SkillListing.read(
         path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 70_000 }), saved: saved))
+    #expect(
+      !SkillListing.read(
+        path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 140_000 }), saved: saved))
     #expect(state == SkillListing.State())
     let added =
       #"{"type":"user"}"# + "\n" + joined([listingLine(attachment(["late"], "- late: Added", initial: false))])
     try append((tail.isEmpty ? "" : "}\n") + added, to: path)
 
-    // This machine refuses each read of the part that the first attempt got.
+    // This machine refuses each read of the part that the first two attempts got.
     let rest = FailingMachine(failsRead: { offset, count in
-      offset < size - 1_200 && offset + UInt64(count ?? 0) > size - 60_000
+      offset < size - 1_200 && offset + UInt64(count ?? 0) > size - 120_000
     })
     #expect(SkillListing.read(path, into: &state, on: rest, saved: saved))
 
@@ -725,20 +728,72 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(names(state.commands) == ["other"])
   }
 
-  /// A machine that answers no read of more than `maxGap` bytes still gets to the end, from an offset and from a walk.
+  /// The machine refuses each read of more than 1 MB and each read of the part that the first read got.
   @Test(arguments: [true, false])
-  func aLongStretchOfNewLinesIsNotReadAtOnce(fromTheOffset: Bool) throws {
+  func aLongStretchOfNewLinesIsReadInPiecesFromTheEarlierEnd(fromTheOffset: Bool) throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
-    let (path, _) = try farListing(in: dir)
+    let (path, size) = try farListing(in: dir)
     let saved = SkillListing.SavedWalk()
     var state = SkillListing.State()
     #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
-    let filler = Array(repeating: Self.filler, count: Int(SkillListing.maxGap) / Self.filler.utf8.count + 1)
+    let filler = Array(repeating: Self.filler, count: 5_000)
     try append(joined(filler + [listingLine(attachment(["late"], "- late: Added", initial: false))]), to: path)
-    let slow = FailingMachine(failsRead: { _, count in UInt64(count ?? .max) > SkillListing.maxGap })
+    let slow = FailingMachine(failsRead: { offset, count in offset < size || count ?? .max > 1 << 20 })
 
-    #expect(SkillListing.read(path, from: fromTheOffset ? state.offset : nil, into: &state, on: slow, saved: saved))
+    #expect(
+      SkillListing.read(
+        path, from: fromTheOffset ? state.offset : nil, into: &state, on: slow,
+        saved: fromTheOffset ? SkillListing.SavedWalk() : saved))
+
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).isSuperset(of: ["commit", "probe-default", "late"]))
+  }
+
+  @Test func aFailedReadOfNewLinesGoesOnWhereItEnded() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    var state = freshRead(path)
+    let before = state
+    func delta(_ name: String) -> String {
+      listingLine(attachment([name], "- \(name): Added", initial: false))
+    }
+    let filler = Array(repeating: Self.filler, count: 3_000)
+    try append(joined([delta("early")] + filler + [delta("late")]), to: path)
+    let saved = SkillListing.SavedWalk()
+    #expect(
+      !SkillListing.read(
+        path, from: state.offset, into: &state,
+        on: FailingMachine(failsRead: { offset, _ in offset >= size + 1_000_000 }), saved: saved))
+    #expect(state == before)
+
+    #expect(
+      SkillListing.read(
+        path, from: state.offset, into: &state,
+        on: FailingMachine(failsRead: { offset, _ in offset < size + 900_000 }), saved: saved))
+
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).isSuperset(of: ["commit", "early", "late"]))
+  }
+
+  /// The walk of the first attempt ends inside the half-written line, so the second attempt must not go on from it.
+  @Test func aWalkThatEndsInsideAHalfWrittenListingIsNotSaved() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let line = listingLine(attachment(["late"], "- late: Added", initial: false))
+    let half = line.count / 2
+    let (path, size) = try farListing(in: dir, tail: String(line.prefix(half)))
+    let machine = FailingMachine(failsRead: { offset, count in
+      count != 1 && offset + UInt64(count ?? 0) == size
+    })
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(!SkillListing.read(path, into: &state, on: machine, saved: saved))
+    machine.heal()
+    try append(String(line.dropFirst(half)) + "\n", to: path)
+
+    #expect(SkillListing.read(path, into: &state, on: machine, saved: saved))
 
     #expect(state == freshRead(path))
     #expect(names(state.commands).contains("late"))

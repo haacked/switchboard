@@ -79,7 +79,7 @@ extension Service {
   /// because a later read from that offset would skip the new file's first listing. Any other failed read keeps
   /// the entry.
   ///
-  /// A read without a usable entry goes on from the walk in `saved`, as `SkillListing.read` says.
+  /// A read can go on from the walk in `saved`, as `SkillListing.read` says.
   func skillListing(
     _ id: String, findTranscript: () -> (any Conversation)?, cached: (path: String, state: SkillListing.State)?,
     within limit: HostReadLimit? = nil, saved walk: SkillListing.SavedWalk? = nil

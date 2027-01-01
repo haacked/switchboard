@@ -63,7 +63,7 @@ public enum SkillListing {
     public init() {}
   }
 
-  /// How far back from the end of one transcript a read got before it ended, so that a later read goes on from there.
+  /// How much of one transcript a read got before it ended, so that a later read goes on from there.
   /// Requests that read the same transcript at the same time can share it.
   public final class SavedWalk: @unchecked Sendable {
     private let lock = NSLock()
@@ -79,7 +79,9 @@ public enum SkillListing {
 
   fileprivate struct Walk {
     var path: String
-    /// The byte just past the last whole line when the walk began.
+    /// The listing that an earlier read folded from the lines before the ones in `found`.
+    var base: [SlashCommand]?
+    /// The byte just past the last whole line that the walk covers.
     var end: UInt64
     /// Where the earliest line that the walk read starts. It is 0 when the walk needs no earlier line.
     var before: UInt64
@@ -88,9 +90,8 @@ public enum SkillListing {
   }
 
   private static let marker = Data(#""skill_listing""#.utf8)
-  /// The most new bytes that a read with a `SavedWalk` asks a machine for at once. It is the largest read of
-  /// `Transcript.eachLineFromEnd`, so a slow host can answer it when it can answer the walk.
-  static let maxGap: UInt64 = 1 << 22
+  /// The most bytes that a read of new lines asks a machine for at once.
+  private static let maxForwardRead: UInt64 = 1 << 20
   private static let newline = UInt8(ascii: "\n")
 
   /// The listing's items, one per entry of `names`, in that order. A name's
@@ -134,12 +135,9 @@ public enum SkillListing {
   /// than `offset`. The caller must not keep the state of a failed read for
   /// a later read from its offset.
   ///
-  /// With `saved`, it also starts over when more than `maxGap` bytes follow `offset`, because one read of them can take
-  /// longer than a host gets, and a repeat would only ask for more.
-  ///
-  /// A read that starts over goes on from the walk in `saved` when that walk read `path`, the file still reaches its
-  /// end, and at most `maxGap` bytes follow it. It then also folds the lines after that walk. It saves its own walk in
-  /// `saved`, also when a read failed.
+  /// A read goes on from the walk in `saved` when that walk read `path` and the file still reaches its end. With a
+  /// usable `offset`, it does so only when the walk needs no earlier line and ends at `offset` or later. It saves its
+  /// own walk in `saved`, also when a read failed.
   public static func read(
     _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine,
     saved: SavedWalk? = nil
@@ -148,30 +146,51 @@ public enum SkillListing {
       if offset == nil { state = State() }
       return false
     }
-    if let offset, offset <= size, saved == nil || size - offset <= maxGap {
-      return readForward(path, from: offset, to: size, into: &state, on: machine)
-    }
-    guard let read = readFromEnd(path, size: size, on: machine, saved: saved) else {
-      state = State()
+    let known = offset.flatMap { $0 <= size ? Walk(path: path, base: state.commands, end: $0, before: 0) : nil }
+    guard let read = resume(path, size: size, known: known, on: machine, saved: saved) else {
+      if known == nil { state = State() }
       return false
     }
     state = read
     return true
   }
 
-  /// Nil when a read of the machine failed.
-  private static func readFromEnd(_ path: String, size: UInt64, on machine: any Machine, saved: SavedWalk?) -> State? {
+  /// Goes on from `known`, which stands for the caller's state, or from the walk in `saved`. It begins a new walk when
+  /// neither can be used. It returns nil when a read of the machine failed.
+  private static func resume(
+    _ path: String, size: UInt64, known: Walk?, on machine: any Machine, saved: SavedWalk?
+  ) -> State? {
     guard size > 0 else { return State() }
-    var walk = Walk(path: path, end: size, before: size)
-    var partial = false
-    let earlier = saved?.value.flatMap { $0.path == path && $0.end <= size && size - $0.end <= maxGap ? $0 : nil }
-    if let earlier {
-      walk = earlier
+    let earlier = saved?.value.flatMap { walk -> Walk? in
+      guard walk.path == path, walk.end <= size else { return nil }
+      guard let known else { return walk }
+      return walk.before == 0 && walk.end >= known.end ? walk : nil
+    }
+    var walk: Walk
+    if let start = earlier ?? known {
+      walk = start
+      guard readBack(&walk, partial: false, on: machine, saved: saved),
+        readForward(&walk, to: size, on: machine, saved: saved)
+      else { return nil }
     } else {
       guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
-      partial = last.first != newline
+      walk = Walk(path: path, end: size, before: size)
+      guard readBack(&walk, partial: last.first != newline, on: machine, saved: saved) else { return nil }
     }
-    let complete = Transcript.eachLineFromEnd(path, before: walk.before, on: machine) { line, start in
+    var state = State()
+    state.commands = walk.base
+    for attachment in walk.found.reversed() { apply(attachment, to: &state.commands) }
+    state.offset = walk.end
+    return state
+  }
+
+  /// Reads back from `walk.before` to the last initial listing. With `partial`, the last line has no new line yet, so
+  /// the walk ends where that line starts. It returns false when a read of the machine failed.
+  private static func readBack(
+    _ walk: inout Walk, partial: Bool, on machine: any Machine, saved: SavedWalk?
+  ) -> Bool {
+    var partial = partial
+    let complete = Transcript.eachLineFromEnd(walk.path, before: walk.before, on: machine) { line, start in
       walk.before = start
       if partial {
         partial = false
@@ -185,25 +204,37 @@ public enum SkillListing {
     if complete { walk.before = 0 }
     // Until the walk has passed a half-written last line, `end` is not the end of a whole line.
     if !partial { saved?.value = walk }
-    guard complete else { return nil }
-    var state = State()
-    for attachment in walk.found.reversed() { apply(attachment, to: &state.commands) }
-    state.offset = walk.end
-    if earlier != nil, !readForward(path, from: walk.end, to: size, into: &state, on: machine) { return nil }
-    return state
+    return complete
   }
 
-  /// False when the read of the machine failed.
+  /// Folds the whole lines from `walk.end` to `size` into `walk`. Each read is twice the size of the one before, up to
+  /// `maxForwardRead`, and the walk is saved after each one, so a slow host gets further on each attempt. It returns
+  /// false when a read of the machine failed.
   private static func readForward(
-    _ path: String, from offset: UInt64, to size: UInt64, into state: inout State, on machine: any Machine
+    _ walk: inout Walk, to size: UInt64, on machine: any Machine, saved: SavedWalk?
   ) -> Bool {
-    guard size > offset else { return true }
-    guard let data = machine.read(path, from: offset, count: Int(size - offset)) else { return false }
-    guard let last = data.lastIndex(of: newline) else { return true }
-    for line in data[..<last].split(separator: newline) {
-      if let attachment = listing(Data(line)) { apply(attachment, to: &state.commands) }
+    var position = walk.end
+    var count: UInt64 = 1 << 16
+    // The start of a line whose end the reads have not reached.
+    var rest = Data()
+    while position < size {
+      guard let chunk = machine.read(walk.path, from: position, count: Int(min(count, size - position))) else {
+        return false
+      }
+      // The file became shorter after its size was read.
+      guard !chunk.isEmpty else { return true }
+      position += UInt64(chunk.count)
+      count = min(count * 2, maxForwardRead)
+      guard let last = chunk.lastIndex(of: newline) else {
+        rest += chunk
+        continue
+      }
+      let lines = (rest + chunk[..<last]).split(separator: newline)
+      walk.found.insert(contentsOf: lines.compactMap { listing(Data($0)) }.reversed(), at: 0)
+      rest = Data(chunk[chunk.index(after: last)...])
+      walk.end = position - UInt64(rest.count)
+      saved?.value = walk
     }
-    state.offset = offset + UInt64(data.distance(from: data.startIndex, to: last) + 1)
     return true
   }
 

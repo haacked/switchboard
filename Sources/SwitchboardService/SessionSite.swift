@@ -338,7 +338,8 @@ final class UnlistedSite: SessionSite {
   func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws { throw failure }
 }
 
-/// A machine that changes how `base` runs a program. It does everything else as `base` does.
+/// A machine that changes some of `base`'s members, such as how it runs a program. It does everything else as `base`
+/// does.
 protocol WrappingMachine: Machine {
   var base: any Machine { get }
 }
