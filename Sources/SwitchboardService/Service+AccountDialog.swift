@@ -2,7 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// Claude Code's dialog that asks which account continues a session that started under another. Claude Code
-/// 2.1.345 shows it as it resumes a session that sbd moved to another account, after its SessionStart.
+/// 2.1.345 shows it as it resumes a session that sbd moved to another account, after its SessionStart. It can also
+/// show on a host, where sbd moves no session and doesn't know the login, so sbd looks for it after each resume there.
 extension Service {
   /// Reads the Claude pane of each session whose launch may show the account dialog, as
   /// `SessionFacts.accountDialogDue` decides, and of each live session with an open account card. A dialog opens a card
@@ -13,7 +14,7 @@ extension Service {
   /// dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
   func noteAccountDialogs() {
     let screens = claudeScreens { e in
-      (e.facts.accountCard == nil ? e.facts.accountDialogDue(passed: e.accountDialogPassed.passed) : e.facts.live)
+      (e.facts.accountCard == nil ? accountDialogDue(e) : e.facts.live)
         && supports(.dialogTyping, e.session)
     }
     guard !screens.isEmpty else { return }
@@ -41,7 +42,7 @@ extension Service {
       } else if let choice, choice.loggedInAs == card.summary, choice.items != card.accountDialog?.items {
         record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
       }
-    } else if f.accountDialogDue(passed: e.accountDialogPassed.passed) {
+    } else if accountDialogDue(e) {
       if let choice {
         record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
       } else {
@@ -52,6 +53,11 @@ extension Service {
         }
       }
     }
+  }
+
+  /// Whether sbd reads the session's pane for the account dialog, as `SessionFacts.accountDialogDue` decides.
+  private func accountDialogDue(_ e: Entry) -> Bool {
+    e.facts.accountDialogDue(passed: e.accountDialogPassed.passed, onHost: e.session.host != nil)
   }
 
   /// Whether a paste to the session must wait for the account dialog, as `SessionFacts.accountDialogHoldsPaste`
