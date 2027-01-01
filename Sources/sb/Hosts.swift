@@ -14,6 +14,10 @@ func host(_ a: Args) {
       return
     }
     printHosts(hosts)
+    // sbd fills every row from the same read.
+    if let readAt = hosts.lazy.compactMap(\.boxReadAt).first {
+      print("The box states are \(ago(readAt)) old. sbd is reading them again, so run `sb host ls` again to see them.")
+    }
   case "connect", "disconnect":
     guard a.positional.count > 1 else { die("host \(verb) needs a host") }
     guard let result = resultUnlessJSON(a, "host-\(verb)", ["host": .string(a.positional[1])]) else { return }

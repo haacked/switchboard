@@ -77,6 +77,8 @@ private func withoutSince(_ value: JSON) -> JSON {
 
   @Test func theHostsRequestAnswersTheSameRowsAsTheCommand() throws {
     let sbd = try Instance(config: Instance.hostsConfig(everySortOfHost))
+    // The devbox row gains its box once sbd's first read of coder list ends, which can fall between the two answers.
+    try sbd.waitForHost("devbox", "the devbox row's box") { $0.box != nil }
 
     let hosts = try sbd.hosts()
 

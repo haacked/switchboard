@@ -848,7 +848,7 @@ private let notRunning = [
     #expect(sbd.hogliLog().isEmpty)
   }
 
-  /// `sb host ls` reads `coder list` again once its last read is older than 30 s, though nothing wants the box.
+  /// `sb host ls` starts another read of `coder list` once the last one is 30 s old, though nothing wants the box.
   @Test func hostLsRereadsAStaleCoderList() throws {
     let sbd = try Instance.remoteHogli()
     try waitForBox(sbd, "running")
@@ -856,7 +856,7 @@ private let notRunning = [
     try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("stopped", build: 2))
     try sbd.advanceClock(31_000)
 
-    #expect(try hostRow(sbd)["box"] == "stopped")
+    try waitForBox(sbd, "stopped")
     #expect(sbd.sshStubMasters().isEmpty)
   }
 

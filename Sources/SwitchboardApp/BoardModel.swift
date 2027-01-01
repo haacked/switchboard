@@ -621,7 +621,7 @@ final class BoardModel: ObservableObject {
   let worker = DispatchQueue(label: "switchboard.actions")
   /// Keeps the order of the actions on `worker` while a slow one, such as a Resume, runs apart from it.
   private lazy var actionOrder = ActionOrder(worker: worker)
-  /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
+  /// Host reads run apart from `worker`, so a slow action doesn't delay the New Session sheet's hosts.
   private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
   let youWork = DispatchQueue(label: "switchboard.you")

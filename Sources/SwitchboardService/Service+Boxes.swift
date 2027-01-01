@@ -81,8 +81,9 @@ extension Service {
     for (key, site) in boxes { superviseBox(key, site, now: now) }
   }
 
-  /// Runs one background read of `coder list` and then decides each hogli site's box with it.
-  private func refreshCoderList() {
+  /// Runs one background read of `coder list` and then decides each hogli site's box with it. It does nothing while
+  /// another background read runs.
+  func refreshCoderList() {
     guard coderList.claim() else { return }
     DispatchQueue.global().async { [self] in
       readCoderList()
@@ -365,11 +366,6 @@ extension Service {
   func userAsksForBox(_ key: SiteKey) {
     siteStates[key, default: SiteState()].boxStart = BoxStart(
       running: siteStates[key]?.boxStart.running ?? false, asked: .user)
-  }
-
-  /// The box's error that `sb host ls` shows: why `coder list` failed, else why the last start failed.
-  func boxError(_ key: SiteKey) -> String? {
-    coderList.read?.error ?? siteStates[key]?.boxStart.error
   }
 
   /// Waits for the site of a new session, or of the checks before one. On a hogli site whose box is not running, it

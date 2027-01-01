@@ -95,6 +95,16 @@ final class CoderList: @unchecked Sendable {
     var ended: Int64?
 
     func workspace(_ name: String) -> CoderWorkspace? { workspaces?.first { $0.name == name } }
+
+    /// The workspace's status as `HostStatus.box` shows it.
+    func status(of workspace: String) -> String {
+      error != nil ? "unread" : self.workspace(workspace)?.status ?? "absent"
+    }
+
+    /// Whether the read is fresh: `freshMs` from its start, or with `forBox` `boxConnectMs` from its end.
+    func isFresh(now: Int64, forBox: Bool = false) -> Bool {
+      forBox ? now - (ended ?? at) < CoderList.boxConnectMs : now - at < CoderList.freshMs
+    }
   }
 
   static let freshMs: Int64 = 30_000
@@ -115,18 +125,11 @@ final class CoderList: @unchecked Sendable {
     lock.withLock { if read.at >= last?.at ?? .min { last = read } }
   }
 
-  /// Whether the read is fresh: `freshMs` from its start, or with `forBox` `boxConnectMs` from its end.
-  func isFresh(now: Int64, forBox: Bool = false) -> Bool {
-    guard let read else { return false }
-    return forBox ? now - (read.ended ?? read.at) < Self.boxConnectMs : now - read.at < Self.freshMs
-  }
+  /// Whether the list holds a read that is fresh, as `Read.isFresh` says.
+  func isFresh(now: Int64, forBox: Bool = false) -> Bool { read?.isFresh(now: now, forBox: forBox) ?? false }
 
   /// The workspace's status as `HostStatus.box` shows it, or nil before the first read.
-  func status(of workspace: String) -> String? {
-    guard let read else { return nil }
-    if read.error != nil { return "unread" }
-    return read.workspace(workspace)?.status ?? "absent"
-  }
+  func status(of workspace: String) -> String? { read?.status(of: workspace) }
 
   /// The workspace as a fresh read lists it, or nil when the read is not fresh, as `isFresh` says, or lacks it.
   func freshWorkspace(_ workspace: String, now: Int64, forBox: Bool = false) -> CoderWorkspace? {

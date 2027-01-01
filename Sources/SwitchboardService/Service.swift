@@ -1250,13 +1250,6 @@ public final class Service {
           try sessionsToStopForMove(request.args)
         }
       }
-    case "hosts":
-      // The tick reads `coder list` only while something wants a box, so `sb host ls` reads a stale list itself.
-      if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }),
-        !coderList.isFresh(now: nowMs())
-      {
-        readCoderList()
-      }
     case "stop":
       let id = try stopAndWait(request, origin: origin, reason: "asked") { [try lookup(request.args)] }[0]
       let fresh = buildSnapshot()
