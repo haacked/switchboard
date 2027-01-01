@@ -53,7 +53,9 @@ extension Service {
 
   /// Holds a hook for the session's card. It returns nil when the card is not open. It runs on the state queue.
   func hold(_ card: Int64, of session: String, hookGone: @escaping () -> Bool) -> (card: Int64, request: HeldRequest)? {
-    guard isOpen(card, of: session) else { return nil }
+    guard let i = entries[session]?.facts.cards.firstIndex(where: { $0.id == card }) else { return nil }
+    // A restart of sbd marks every card's hook closed, and a host's hook can arrive after it.
+    entries[session]?.facts.cards[i].hookClosed = false
     let request = HeldRequest(session: session, hookGone: hookGone)
     held[card] = request
     return (card, request)
