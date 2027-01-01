@@ -687,6 +687,41 @@ private let id = "s1"
     }
   }
 
+  /// The id of the running call, the id that the finished call's hook names, and whether the hook ends the running
+  /// call.
+  private static let runningCalls: [Named<(running: String?, finished: String?, ends: Bool)>] = [
+    Named("the running call's id (#1424 finding 5)", ("t1", "t1", true)),
+    Named("another call's id", ("t1", "t0", false)),
+    Named("no id", ("t1", nil, false)),
+    Named("an id, while the running call has none", (nil, "t1", false)),
+  ]
+
+  /// Someone set the host's clock back during the call, and an older claude sends no `prompt_id`. So the call's end
+  /// has a lower id than its own prompt.
+  @Test(arguments: finished, runningCalls)
+  func aLateFinishedCallEndsTheRunningToolWithItsId(
+    _ kind: String, _ row: Named<(running: String?, finished: String?, ends: Bool)>
+  ) throws {
+    try withSession { b in
+      let call = { (id: String?) in
+        var fields: [String: JSON] = ["tool_name": "Bash", "tool_input": ["command": "make"]]
+        fields["tool_use_id"] = id.map(JSON.string)
+        return fields
+      }
+      try b.prompt("Fix it.", nil, clock: 10_000)
+      try b.hook("PreToolUse", call(row.value.running), clock: 11_000)
+      try #require(try b.facts().runningTool?.tool == "Bash")
+
+      try b.hook(kind, call(row.value.finished), clock: 5_000)
+
+      #expect(try b.events(Event.lateHook).count == 1)
+      for facts in [try b.facts(), try b.replayed()] {
+        #expect((facts.runningTool == nil) == row.value.ends)
+        #expect(facts.turnRunning)
+      }
+    }
+  }
+
   @Test func theSlimmedEventLeavesOutALateCallsOutput() throws {
     try withSession { b in
       try b.askThenReportThenFollowUp()

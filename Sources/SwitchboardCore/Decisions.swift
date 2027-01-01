@@ -208,9 +208,9 @@ public struct DecisionExchange: Codable, Equatable, Sendable {
   public var error: String?
   /// True until the reply or an error arrives.
   public var pending: Bool
-  /// When sbd recorded the question. It is not in `Clarifying`, because `SessionFacts` holds that one inline and has
-  /// a size limit.
-  public var askedAt: Int64?
+  /// When sbd last began to paste the question, or nil before the first paste. It is not in `Clarifying`, because
+  /// `SessionFacts` holds that one inline and has a size limit.
+  public var pastedAt: Int64?
 }
 
 /// The turn that a question about a decision starts: the turn of the next prompt that is the message sbd sent
@@ -358,7 +358,11 @@ extension SessionFacts {
       }
       // A failed paste puts the message back in the queue, so a prompt during it did not hold the message.
       switch event.kind {
-      case "pasting": ask.paste = .running
+      case "pasting":
+        ask.paste = .running
+        if let index = decisionList?.exchanges.lastIndex(where: { $0.askId == ask.askId }) {
+          decisionList?.exchanges[index].pastedAt = event.t
+        }
       case "delivered": ask.paste = .landed
       default: ask.paste = .waiting
       }
@@ -455,7 +459,7 @@ extension SessionFacts {
     else { return }
     if heldAsk == nil { heldAsk = Box(ask) }
     decisionList?.exchanges.append(
-      DecisionExchange(askId: ask.askId, number: ask.number, text: ask.text, pending: true, askedAt: event.t))
+      DecisionExchange(askId: ask.askId, number: ask.number, text: ask.text, pending: true))
     clarifying = Clarifying(
       askId: ask.askId, number: ask.number, message: ask.message, started: false, paste: .waiting,
       otherPromptDuringPaste: false, endedBeforeLanding: false)
@@ -491,10 +495,11 @@ extension SessionFacts {
   }
 
   /// Ends the unstarted ask whose message is `prompt`, which ran at `ranAt`, before the newest prompt. The newer prompt
-  /// ended the ask's turn. An ask from after `ranAt` can have the same message, and it stays.
+  /// ended the ask's turn. An earlier ask can have the same message, so the ask stays unless sbd began to paste
+  /// its message by `ranAt`. A failed paste counts too, because the user can submit text that it left in the prompt box.
   mutating func endClarifying(byLatePrompt prompt: String, ranAt: Int64) {
     guard let ask = clarifying, !ask.started, InboxRequest.isPrompt(prompt, of: ask.message),
-      let askedAt = decisionList?.exchanges.last(where: { $0.askId == ask.askId })?.askedAt, askedAt <= ranAt
+      let pastedAt = decisionList?.exchanges.last(where: { $0.askId == ask.askId })?.pastedAt, pastedAt <= ranAt
     else { return }
     endClarifying(error: Self.unansweredAsk)
   }

@@ -133,6 +133,42 @@ private func promptEvent(_ id: Int64, t: Int64, _ text: String) -> Event {
   Event(id: id, session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": .string(text)])
 }
 
+/// What sbd did with the message of an ask from time 300, a late prompt that claude ran at `ranAt`, and whether that
+/// prompt ends the ask. Each step of `given` takes its event id.
+struct LatePromptAskRow: Sendable, CustomTestStringConvertible {
+  var testDescription: String
+  var given: [@Sendable (Int64) -> Event]
+  var ranAt: Int64
+  var prompt: String?
+  var ends: Bool
+}
+
+private let pasted: [@Sendable (Int64) -> Event] = [{ sentQuestion($0, t: 301) }, { pasting($0, t: 302) }]
+private let requeued = pasted + [{ requeuedQuestion($0, t: 303) }]
+
+private let latePromptAsks = [
+  LatePromptAskRow(
+    testDescription: "the message waits in the queue (#1424 finding 6)", given: [{ sentQuestion($0, t: 301) }],
+    ranAt: 301, ends: false),
+  LatePromptAskRow(testDescription: "the prompt ran before the paste started", given: pasted, ranAt: 301, ends: false),
+  LatePromptAskRow(testDescription: "the prompt ran when the paste started", given: pasted, ranAt: 302, ends: true),
+  LatePromptAskRow(testDescription: "the prompt ran after the paste started", given: pasted, ranAt: 310, ends: true),
+  LatePromptAskRow(
+    testDescription: "the prompt ran after the paste landed", given: pasted + [{ delivered($0, t: 303) }], ranAt: 310,
+    ends: true),
+  LatePromptAskRow(
+    testDescription: "another prompt ran after the paste started", given: pasted, ranAt: 310,
+    prompt: "Another old prompt", ends: false),
+  LatePromptAskRow(
+    testDescription: "the user submitted the text that a failed paste left", given: requeued, ranAt: 310, ends: true),
+  LatePromptAskRow(
+    testDescription: "the prompt ran before the second paste started", given: requeued + [{ pasting($0, t: 305) }],
+    ranAt: 304, ends: false),
+  LatePromptAskRow(
+    testDescription: "the prompt ran when the second paste started", given: requeued + [{ pasting($0, t: 305) }],
+    ranAt: 305, ends: true),
+]
+
 /// A list opened from `start`, then an ask about decision 2 with the
 /// verdict and item that sbd would save. Event ids continue from 6.
 private struct Asked {
@@ -1051,7 +1087,7 @@ extension DecisionClarifyListTests {
   @Test func aLatePromptOfTheQuestionEndsTheAsk() throws {
     var a = try Asked(.needsYou)
     a.send()
-    track(&a.facts, [requeuedQuestion(8, t: 303), promptEvent(9, t: 320, "Something else")])
+    track(&a.facts, [promptEvent(8, t: 320, "Something else")])
     try #require(a.facts.clarifying?.started == false)
     let late = { (id: Int64, text: String) in
       Event(
@@ -1068,25 +1104,29 @@ extension DecisionClarifyListTests {
     #expect(a.facts.turnRunning)
   }
 
-  /// The same question about an earlier list has the same message.
-  @Test func aLatePromptFromBeforeTheAskLeavesIt() throws {
+  /// An earlier question about the same decision has the same message, and claude can submit it after the new ask. So
+  /// a late prompt ends the ask only when sbd began to paste the ask's message before the prompt ran.
+  @Test(arguments: latePromptAsks) func aLatePromptEndsOnlyAnAskThatSbdPastedFirst(_ row: LatePromptAskRow)
+    throws
+  {
     var a = try Asked(.needsYou)
-    a.send()
-    let late = { (id: Int64, ranAt: Double) in
-      Event(
-        id: id, session: "s1", t: 330, kind: Event.lateHook,
-        data: [
-          "hook": ["hook_event_name": "UserPromptSubmit", "prompt": .string(askMessage)],
-          Event.raisedFromKey: .number(ranAt),
-        ])
-    }
+    track(&a.facts, row.given.enumerated().map { $1(Int64(6 + $0)) })
+    try #require(a.facts.clarifying?.started == false)
 
-    track(&a.facts, [late(8, 299)])
-    #expect(a.facts.clarifying?.started == false)
-    #expect(a.facts.decisionList?.exchanges.first?.pending == true)
+    track(
+      &a.facts,
+      [
+        Event(
+          id: 20, session: "s1", t: 330, kind: Event.lateHook,
+          data: [
+            "hook": ["hook_event_name": "UserPromptSubmit", "prompt": .string(row.prompt ?? askMessage)],
+            Event.raisedFromKey: .number(Double(row.ranAt)),
+          ])
+      ])
 
-    track(&a.facts, [late(9, 300)])
-    #expect(a.facts.clarifying == nil)
+    #expect((a.facts.clarifying == nil) == row.ends)
+    #expect(a.facts.decisionList?.exchanges.first?.pending == !row.ends)
+    if row.ends { #expect(a.facts.decisionList?.exchanges.first?.error == SessionFacts.unansweredAsk) }
   }
 
   /// The one test that pins the message's text. The other tests build it with `DecisionAsk.message`.

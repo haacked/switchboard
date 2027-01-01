@@ -38,6 +38,8 @@ extension SessionFacts {
       applyArtifact(hook)
       applyLinks(hook)
       applyOpenCalls(hook)
+      // The hook names its own call, so only the running tool with that id ended.
+      if let id = hook.data["tool_use_id"]?.string, runningTool?.id == id { runningTool = nil }
     default:
       break
     }

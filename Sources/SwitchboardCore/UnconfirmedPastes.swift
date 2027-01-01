@@ -24,6 +24,12 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     public var ended = false
     /// Whether the agent ended after the paste started.
     public var agentEnded = false
+    /// The start of an older paste with the same text, or nil. A prompt that can be this paste's confirmed the older
+    /// paste instead. A prompt that arrives later can then be the older paste's.
+    public var olderStart: Int64?
+
+    /// The earliest start of a paste that this record can stand for.
+    var earliestStart: Int64 { olderStart ?? at }
 
     func counts(now: Int64) -> Bool { now - since < UnconfirmedPastes.windowMs }
 
@@ -102,10 +108,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       if let index = pastes.lastIndex(where: { $0.text == text }) { pastes.remove(at: index) }
     case "UserPromptSubmit" where !event.fromSubagent:
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
-      if let prompt = event.data["prompt"]?.string { confirm(prompt) }
+      if let prompt = event.data["prompt"]?.string { confirm(prompt, ranAt: event.ranAt) }
     case Event.lateHook:
-      // A paste that started after the prompt ran can have the same text.
-      if let prompt = event.latePrompt { confirm(prompt, startedBy: event.ranAt) }
+      if let prompt = event.latePrompt { confirm(prompt, ranAt: event.ranAt, late: true) }
     case Self.takenEvent:
       confirm(text, at: Int64(event.data["at"]?.int ?? 0), readTo: Self.bytes(event, "read_to"))
     default:
@@ -117,8 +122,21 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// removes none. A paste types its text unchanged, so a prompt with `/plan ` or white space before that text is
   /// another prompt. No prompt confirms a paste with images, because claude shows `[Image #n]` where the paste's text
   /// holds a path.
-  private mutating func confirm(_ prompt: String, startedBy latest: Int64 = .max) {
-    removeThrough { $0.at <= latest && InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
+  ///
+  /// `late` is true for a prompt of an older turn than the newest one, which ran at `ranAt`. A paste that started after
+  /// `ranAt` can have the same text, so a late prompt confirms only a paste whose `earliestStart` is no later.
+  private mutating func confirm(_ prompt: String, ranAt: Int64, late: Bool = false) {
+    let typed = { (paste: Paste) in InboxRequest.isPrompt(prompt, ofPaste: paste.text) }
+    guard let index = pastes.firstIndex(where: { (!late || $0.earliestStart <= ranAt) && typed($0) }) else { return }
+    var older = pastes[index].earliestStart
+    pastes.removeSubrange(...index)
+    // The prompt can be that of any such paste that started before it ran. So each one takes the start of the paste
+    // before it, and the prompts that are left can confirm them.
+    for next in pastes.indices where typed(pastes[next]) && pastes[next].earliestStart <= ranAt {
+      let start = pastes[next].earliestStart
+      pastes[next].olderStart = older
+      older = start
+    }
   }
 
   /// Removes the paste that a read of the rollout confirmed, and the ones before it. The read gave every user message
