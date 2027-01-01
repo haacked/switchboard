@@ -16,11 +16,13 @@ public struct RunningCommand: Codable, Equatable, Sendable {
   }
 
   /// Nil when `call` is not a shell command.
-  public init?(_ call: ToolCall) {
-    guard call.tool == "Bash", let command = call.input?["command"]?.string else { return nil }
+  public init?(_ call: ToolCall) { self.init(tool: call.tool, input: call.input) }
+
+  init?(tool: String, input: JSON?) {
+    guard tool == "Bash", let command = input?["command"]?.string else { return nil }
     // Counting the characters of a long command reads all of it.
     self.command = truncated(String(command.prefix(Self.commandMax + 1)), max: Self.commandMax)
-    let line = oneLine(call.input?["description"]?.string ?? "", max: Self.descriptionMax)
+    let line = oneLine(input?["description"]?.string ?? "", max: Self.descriptionMax)
     description = line.isEmpty ? nil : line
   }
 }

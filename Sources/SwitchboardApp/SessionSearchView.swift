@@ -32,6 +32,10 @@ struct SessionSearchView: View {
   final class Search: ObservableObject {
     /// The sessions as the panel opened, so the list does not reorder under the arrows while the model refreshes.
     @Published var sessions: [SessionSummary] = []
+    /// When the panel read `sessions`.
+    var opened: Int64 = 0
+    /// The Operator as the panel read `sessions`. A result's mark reads the waits that it held then.
+    var holder: SessionSummary?
     @Published var query = ""
     /// The archived Manager conversations' recent messages, which arrive after the panel opens.
     @Published var transcripts: [String: SessionSearch.Transcript] = [:]
@@ -59,9 +63,12 @@ struct SessionSearchView: View {
       }
     }
     .frame(width: 600)
+    .environment(\.waitHolder, search.holder)
     .onAppear {
       let sessions = model.board
       search.sessions = sessions
+      search.opened = nowMs()
+      search.holder = model.operatorSession
       search.query = Snapshot.searchQuery ?? ""
       fieldFocused = true
       // The panel can close before the reads finish. The weak reference then drops the answer.
@@ -121,7 +128,7 @@ struct SessionSearchView: View {
       ScrollView {
         LazyVStack(spacing: 2) {
           ForEach(results) { result in
-            SearchResultRow(result: result, highlighted: result.id == current)
+            SearchResultRow(result: result, highlighted: result.id == current, asOf: search.opened)
               .id(result.id)
               .contentShape(Rectangle())
               .onTapGesture { model.openFromSearch(result.id) }
@@ -144,6 +151,8 @@ struct SessionSearchView: View {
 struct SearchResultRow: View {
   let result: SessionSearch.Result
   let highlighted: Bool
+  /// When the panel read the result's session.
+  let asOf: Int64
 
   var body: some View {
     let session = result.session
@@ -154,9 +163,7 @@ struct SearchResultRow: View {
         HostBadge(session: session)
         Spacer()
         IssueBadge(session: session, linked: false)
-        if let pr = session.pr {
-          Text(verbatim: pr.numberLabel).font(.caption).foregroundStyle(pr.status.color)
-        }
+        PRMark(session: session, linked: false, asOf: asOf)
         StateBadge(state: session.state)
       }
       let place = [result.repo, session.branch].compactMap { $0 }.joined(separator: " · ")

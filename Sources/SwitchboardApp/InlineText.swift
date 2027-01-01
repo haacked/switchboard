@@ -175,10 +175,11 @@ extension EnvironmentValues {
 }
 
 extension View {
-  /// Gives `InlineText` the model's session names and reference card, and
+  /// Gives `InlineText` the model's session names and reference card, gives `ProblemMark` the Operator, and
   /// opens a session link through `reveal`. Every other URL goes to the system.
   func inlineLinks(_ model: BoardModel) -> some View {
     environment(\.sessionNames, model.sessionNames)
+      .environment(\.waitHolder, model.operatorSession)
       .environment(\.referenceCard, model.referenceCard)
       .environment(\.openURL, OpenURLAction { model.openSessionLink($0) ? .handled : .systemAction })
   }

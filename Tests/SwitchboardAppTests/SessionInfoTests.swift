@@ -121,7 +121,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   @Test func showsTheIssueAsTheIssueBadgeDoes() throws {
     let s = try linkedWork()
 
-    #expect(item(.issue, of: s)?.text == IssueBadge.label(for: [bodyIssue(394)], prRepo: posthog))
+    #expect(item(.issue, of: s)?.text == IssueBadge.label(for: s))
   }
 
   @Test func showsTheFirstIssueAndHowManyMore() throws {
@@ -135,7 +135,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     var s = try linkedWork()
     s.issues = [bodyIssue(394), bodyIssue(9, "PostHog/charts")]
 
-    #expect(item(.issue, of: s)?.help == IssueBadge.tooltip(for: s.issues ?? [], prRepo: posthog))
+    #expect(item(.issue, of: s)?.help == IssueBadge.tooltip(for: s))
   }
 
   @Test(arguments: [[SessionIssue]?.none, []])

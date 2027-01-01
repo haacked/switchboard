@@ -805,6 +805,34 @@ public func oneLine(_ text: String, max: Int = 70) -> String {
   return truncated(line, max: max)
 }
 
+/// The start of `text` on one line of at most `max` characters. Each run of whitespace and line breaks becomes one
+/// space, and none starts the line, so whitespace never takes the room of the text after it. It reads `text` only
+/// until the line is full.
+func startOnOneLine(_ text: String, max: Int) -> String {
+  var line = ""
+  // At least `line.count`. A combining mark after a whitespace run joins the space into one character.
+  var count = 0
+  var gap = false
+  for character in text {
+    if character.isWhitespace {
+      gap = count > 0
+      continue
+    }
+    if gap {
+      line.append(" ")
+      count += 1
+      gap = false
+    }
+    line.append(character)
+    count += 1
+    if count > max {
+      count = line.count
+      if count > max { break }
+    }
+  }
+  return truncated(line, max: max)
+}
+
 /// The text without terminal escape sequences and without control characters other than line breaks, with each tab as
 /// a space. A terminal would act on them where `sb` prints the text.
 func stripTerminalCodes(_ text: String) -> String {

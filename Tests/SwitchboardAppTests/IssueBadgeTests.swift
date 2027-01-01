@@ -6,60 +6,89 @@ import Testing
 
 private let posthog = "PostHog/posthog"
 
+private func session(_ issues: [SessionIssue], prRepo: String?, prHost: String? = nil) -> SessionSummary {
+  var s = needsItem("a")
+  s.issues = issues
+  s.pr = prRepo.map {
+    PRSummary(
+      PullRequest(
+        id: "PR_1", number: 1,
+        url: "https://\(prHost ?? "github.com")/\($0)/\(prHost == nil ? "pull" : "-/merge_requests")/1",
+        repo: $0))
+  }
+  return s
+}
+
+private func label(_ issues: [SessionIssue], prRepo: String?, prHost: String? = nil) -> String {
+  IssueBadge.label(for: session(issues, prRepo: prRepo, prHost: prHost))
+}
+
+private func tooltip(_ issues: [SessionIssue], prRepo: String?) -> String {
+  IssueBadge.tooltip(for: session(issues, prRepo: prRepo))
+}
+
 @Suite struct IssueBadgeTests {
   @Suite struct Label {
     @Test func oneIssueShowsItsNumber() {
-      #expect(IssueBadge.label(for: [bodyIssue(174)], prRepo: posthog) == "#174")
+      #expect(label([bodyIssue(174)], prRepo: posthog) == "#174")
     }
 
     @Test func moreIssuesShowTheFirstAndHowManyMore() {
-      #expect(IssueBadge.label(for: [bodyIssue(174), bodyIssue(9, "PostHog/charts")], prRepo: posthog) == "#174 +1")
-      #expect(IssueBadge.label(for: [bodyIssue(1), bodyIssue(2), bodyIssue(3)], prRepo: posthog) == "#1 +2")
+      #expect(label([bodyIssue(174), bodyIssue(9, "PostHog/charts")], prRepo: posthog) == "#174 +1")
+      #expect(label([bodyIssue(1), bodyIssue(2), bodyIssue(3)], prRepo: posthog) == "#1 +2")
     }
 
     @Test func firstIssueInAnotherRepoShowsItsRepo() {
-      #expect(IssueBadge.label(for: [bodyIssue(9, "PostHog/charts")], prRepo: posthog) == "PostHog/charts#9")
+      #expect(label([bodyIssue(9, "PostHog/charts")], prRepo: posthog) == "PostHog/charts#9")
     }
 
     @Test func aGitLabIssueBesideAGitHubPRShowsItsHost() {
       let gitlab = SessionIssue(repo: posthog, number: 174, via: .set, host: "gitlab.com")
-      #expect(IssueBadge.label(for: [gitlab], prRepo: posthog) == "gitlab.com/PostHog/posthog#174")
-      #expect(IssueBadge.label(for: [gitlab], prRepo: posthog, prHost: "gitlab.com") == "#174")
+      #expect(label([gitlab], prRepo: posthog) == "gitlab.com/PostHog/posthog#174")
+      #expect(label([gitlab], prRepo: posthog, prHost: "gitlab.com") == "#174")
     }
 
     @Test(arguments: ["posthog/posthog", "POSTHOG/POSTHOG", "PostHog/PostHog"])
     func firstIssueInThePRsRepoMatchesWithoutRegardToCase(_ prRepo: String) {
-      #expect(IssueBadge.label(for: [bodyIssue(174)], prRepo: prRepo) == "#174")
+      #expect(label([bodyIssue(174)], prRepo: prRepo) == "#174")
     }
 
     @Test func branchIssueWithoutAPRShowsItsNumber() {
-      #expect(IssueBadge.label(for: [branchIssue], prRepo: nil) == "#123")
+      #expect(label([branchIssue], prRepo: nil) == "#123")
+    }
+
+    @Test func anIssueInTheRepoOfASessionWithoutAPRShowsItsNumber() {
+      var s = session([bodyIssue(174)], prRepo: nil)
+      #expect(IssueBadge.label(for: s) == "PostHog/posthog#174")
+
+      s.repository = posthog
+      #expect(IssueBadge.label(for: s) == "#174")
     }
 
     @Test func noIssuesGiveAnEmptyLabel() {
-      #expect(IssueBadge.label(for: [], prRepo: posthog) == "")
+      #expect(label([], prRepo: posthog) == "")
     }
   }
 
   @Suite struct Tooltip {
     @Test func namesTheIssueAndThePRBody() {
-      #expect(IssueBadge.tooltip(for: [bodyIssue(174)], prRepo: posthog) == "Issue #174 (PR body)")
+      #expect(tooltip([bodyIssue(174)], prRepo: posthog) == "Issue #174 (PR body)")
     }
 
     @Test func namesTheBranchName() {
-      #expect(IssueBadge.tooltip(for: [branchIssue], prRepo: nil) == "Issue #123 (branch name)")
+      #expect(tooltip([branchIssue], prRepo: nil) == "Issue #123 (branch name)")
     }
 
     @Test func namesAnIssueSetByHand() {
       let set = SessionIssue(repo: posthog, number: 5, via: .set, url: "https://github.com/PostHog/posthog/issues/5")
 
-      #expect(IssueBadge.tooltip(for: [set], prRepo: posthog).hasPrefix("Issue #5 ("))
+      #expect(tooltip([set], prRepo: posthog).hasPrefix("Issue #5 ("))
     }
 
     @Test func listsEveryIssueOnePerLine() {
-      let tooltip = IssueBadge.tooltip(for: [bodyIssue(174), bodyIssue(9, "PostHog/charts")], prRepo: posthog)
+      let text = tooltip([bodyIssue(174), bodyIssue(9, "PostHog/charts")], prRepo: posthog)
 
-      #expect(tooltip == "Issue #174 (PR body)\nIssue PostHog/charts#9 (PR body)")
+      #expect(text == "Issue #174 (PR body)\nIssue PostHog/charts#9 (PR body)")
     }
   }
 

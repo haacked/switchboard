@@ -104,16 +104,3 @@ extension AttentionState {
     }
   }
 }
-
-extension PRStatus {
-  /// Review states are blue, not orange, because orange is the Needs you color.
-  var color: Color {
-    switch self {
-    case .approved: Hue.greenText
-    case .changesRequested: ProblemTone.failed.text
-    case .reviewRequired, .notApproved: Hue.blue
-    case .merged: Hue.purple
-    case .draft, .closed: Hue.gray
-    }
-  }
-}
