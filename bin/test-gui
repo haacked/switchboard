@@ -1668,14 +1668,14 @@ check_rail() {
   opens Chats chats
   app select "$b" >/dev/null
   wait_for 10 shows "session(\"$b\")" || fail "the app did not select the chat: $result"
-  scrolled Chats 80
+  scrolled Chats 50
   opens Board board
   opens Inbox "$item"
   kept_place Inbox 60
   opens Sessions "session(\"$a\")"
   kept_place Sessions 40
   opens Chats "session(\"$b\")"
-  kept_place Chats 80
+  kept_place Chats 50
   app press-anchor nav-back >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "a click on Back in the title bar did not return to $a: $result"
   app menu Go Forward >/dev/null
