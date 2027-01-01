@@ -29,7 +29,7 @@ import Testing
     func samePath(_ a: String, _ b: String) throws -> Bool { throw Unused() }
     func realPath(_ path: String) throws -> String? { throw Unused() }
     func folderGone(_ path: String) throws -> Bool { throw Unused() }
-    func stopClaude(_ pid: Int, below pane: Int, program: String) throws { throw Unused() }
+    func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws { throw Unused() }
   }
 
   @Test(.timeLimit(.minutes(1)))

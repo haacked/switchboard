@@ -221,7 +221,7 @@ final class SimShell: HostShell, @unchecked Sendable {
     let wait = flight.ends - sim.microseconds
     if let limit, wait > limit {
       sbd.pass(limit)
-      throw APIError("the host's shell ran another command until the deadline, so sbd did not send this one")
+      throw RemoteShell.notSent
     }
     sbd.pass(max(0, wait))
     if sbd.dead { throw SimSbd.Died() }
