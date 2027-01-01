@@ -187,9 +187,10 @@ extension InboxCard {
 
     if !whole {
       try await card.press(StepNames.showAll)
-      await settle { (height() ?? 0) > before }
       // At this width, 281 characters can fit in the four lines.
-      if length == 1_000 { #expect(try #require(height()) > before) }
+      let grows = length == 1_000
+      await settle { card.elements.buttons(StepNames.showAll).isEmpty && (!grows || (height() ?? 0) > before) }
+      if grows { #expect(try #require(height()) > before) }
     }
 
     let frame = try #require(card.elements.first { $0.shownValue == context }?.frame)
@@ -462,7 +463,9 @@ extension InboxCard {
     #expect(action(options + 2) == nil)
     #expect(action(0) == nil)
     #expect(action(options + 1, onReview: true) == nil)
-    for field in [DecisionFocus.other, .ask] { #expect(action(options + 1, focus: field) == nil) }
+    for field in [DecisionFocus.other, .ask(ref: "session:1", decision: 1)] {
+      #expect(action(options + 1, focus: field) == nil)
+    }
   }
 
   @Test(

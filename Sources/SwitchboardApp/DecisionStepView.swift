@@ -4,7 +4,10 @@ import SwitchboardCore
 /// What has the keyboard in the step view: the view itself, whose keys
 /// move through the steps, the typed answer's field, or the field that asks about the decision.
 enum DecisionFocus: Hashable {
-  case steps, other, ask
+  case steps, other
+  case ask(ref: String, decision: Int)
+
+  var isTextField: Bool { self != .steps }
 }
 
 /// The Inbox card's decisions, one step at a time, with a strip of named steps that

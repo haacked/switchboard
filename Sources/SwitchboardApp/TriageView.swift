@@ -102,8 +102,7 @@ struct TriageDetail: View {
       DecisionAskField(
         session: session.id, list: list, decision: decision,
         draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number, about: decision),
-        focus: $decisionFocus, takesFocus: $askTakesFocus,
-        isCurrent: { self.decision(of: list)?.number == decision.number }
+        focus: $decisionFocus, takesFocus: $askTakesFocus
       )
       .id("\(list.ref)/\(decision.number)")
       .inboxColumn()
@@ -129,7 +128,7 @@ struct TriageDetail: View {
   private func openAsk() {
     guard let list = session.stepList, let decision = decision(of: list) else { return }
     if model.asksDecision(session: session.id, ref: list.ref, decision: decision.number) {
-      decisionFocus = .ask
+      decisionFocus = .ask(ref: list.ref, decision: decision.number)
     } else {
       askTakesFocus = true
       model.setAsksDecision(true, session: session.id, ref: list.ref, decision: decision.number)

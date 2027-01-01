@@ -75,8 +75,8 @@ struct DecisionAskField: View {
   var focus: FocusState<DecisionFocus?>.Binding
   /// Set when the user opened the field. A field that opens for its unsent text leaves the keyboard alone.
   @Binding var takesFocus: Bool
-  /// Whether the card still shows this decision.
-  let isCurrent: () -> Bool
+
+  private var ownFocus: DecisionFocus { .ask(ref: list.ref, decision: decision.number) }
 
   var body: some View {
     let reason = list.askOffReason
@@ -90,7 +90,7 @@ struct DecisionAskField: View {
       HStack(alignment: .bottom) {
         TextField("Ask the session a question", text: $draft.text, axis: .vertical)
           .textFieldStyle(.roundedBorder)
-          .focused(focus, equals: .ask)
+          .focused(focus, equals: ownFocus)
           .sendsOnReturn(send)
           .onExitCommand(perform: close)
           .accessibilityLabel("Question about \(decision.header)")
@@ -111,7 +111,7 @@ struct DecisionAskField: View {
       guard takesFocus else { return }
       takesFocus = false
       // The field can't take the focus until it is in the window.
-      DispatchQueue.main.async { focus.wrappedValue = .ask }
+      DispatchQueue.main.async { focus.wrappedValue = ownFocus }
     }
   }
 
@@ -134,8 +134,8 @@ struct DecisionAskField: View {
   private func send() {
     guard canAsk else { return }
     Self.submit($draft.text, session: session, ref: list.ref, decision: decision.number, to: model) {
-      // Another decision's open field has the same focus value, and the user can be in it when sbd answers.
-      if isCurrent(), focus.wrappedValue == .ask { focus.wrappedValue = .steps }
+      // The user can be in another decision's field when sbd answers.
+      if focus.wrappedValue == ownFocus { focus.wrappedValue = .steps }
     }
   }
 

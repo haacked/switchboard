@@ -104,7 +104,7 @@ private func list(_ numbers: [Int], answered: [Int] = []) -> DecisionList {
   ]
 
   /// The fields of the step view. A key typed into one is text, not a step action.
-  static let textFields: [DecisionFocus] = [.other, .ask]
+  static let textFields: [DecisionFocus] = [.other, .ask(ref: "session:3", decision: 1)]
 
   private func action(
     _ key: KeyEquivalent, _ modifiers: EventModifiers = [], onReview: Bool = false, options: Int = 3,

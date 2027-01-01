@@ -276,10 +276,19 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   }
 
   /// What the user approves: a Bash command, or the tool's whole input as
-  /// JSON. The summary cuts both short.
+  /// JSON. The summary cuts both short. `otherInput` has the rest of a call with a command.
   public var details: String {
     if let command = input["command"]?.string { return command }
     return input.prettyText
+  }
+
+  /// The input that `details` leaves out of a call with a `command`, as JSON, or nil when it leaves out none. It has
+  /// no description, which a card shows on its own line.
+  public var otherInput: String? {
+    guard input["command"]?.string != nil, var fields = input.object else { return nil }
+    fields["command"] = nil
+    if input["description"]?.string != nil { fields["description"] = nil }
+    return fields.isEmpty ? nil : JSON.object(fields).prettyText
   }
 
   /// The plan that the call asks the user to approve, which the app draws as Markdown.

@@ -520,15 +520,6 @@ extension Card {
     return tool == "Bash" ? "Allow this command?" : "Allow Claude to use \(tool)?"
   }
 
-  /// The input that `details` leaves out of a call with a `command`, as JSON, or nil when it leaves out none. The card
-  /// shows the description on its own line.
-  var otherInput: String? {
-    guard input["command"]?.string != nil, var fields = input.object else { return nil }
-    fields["command"] = nil
-    if input["description"]?.string != nil { fields["description"] = nil }
-    return fields.isEmpty ? nil : JSON.object(fields).prettyText
-  }
-
   /// Claude's own description of the call, or nil when it gave none.
   var claudesDescription: String? {
     input["description"]?.string.flatMap { $0.isBlank ? nil : $0.trimmed }

@@ -407,21 +407,7 @@ private func acceptingModel() -> BoardModel {
     #expect(sent.args["text"] == "why not B?")
   }
 
-  @Test func textEditedWhileTheQuestionRunsSurvivesItsSuccess() async {
-    let (model, release, _) = heldAskModel()
-    let field = Field("why not B?")
-
-    submit(field, to: model)
-    field.text = "why not B? And what about C?"
-    release.signal()
-    await settle { model.deciding.isEmpty }
-
-    #expect(model.deciding.isEmpty)
-    #expect(model.decisionErrors["a"] == nil)
-    #expect(field.text == "why not B? And what about C?")
-  }
-
-  @Test func theFieldStaysOpenWhenTheUserTypesMoreDuringTheSend() async {
+  @Test func textEditedWhileTheQuestionRunsStaysInTheOpenField() async {
     let (model, release, _) = heldModel([listed("a", ref: "session:3")])
     model.setAsksDecision(true, session: "a", ref: "session:3", decision: 2)
     let field = Field("why not B?")
@@ -432,6 +418,8 @@ private func acceptingModel() -> BoardModel {
     await settle { model.deciding.isEmpty }
 
     #expect(model.deciding.isEmpty)
+    #expect(model.decisionErrors["a"] == nil)
+    #expect(field.text == "why not B? And what about C?")
     #expect(model.asksDecision(session: "a", ref: "session:3", decision: 2))
   }
 

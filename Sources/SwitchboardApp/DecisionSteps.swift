@@ -113,7 +113,7 @@ struct DecisionSteps {
   static func keyAction(
     _ key: KeyEquivalent, modifiers: EventModifiers, onReview: Bool, options: Int, focus: DecisionFocus? = nil
   ) -> DecisionKeyAction? {
-    guard focus != .other, focus != .ask else { return nil }
+    guard focus?.isTextField != true else { return nil }
     let modifiers = modifiers.intersection([.shift, .command, .option, .control])
     if key == .return { return modifiers == [.command, .shift] ? (onReview ? .submit : .next) : nil }
     guard modifiers.isDisjoint(with: [.command, .option, .control]) else { return nil }
