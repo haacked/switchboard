@@ -163,11 +163,12 @@ final class NoteDraft: ObservableObject {
   /// What the field sends, without the space around it.
   var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-  /// Empties the field once sbd has added `note`. Text typed since then stays.
-  func added(_ note: String) {
+  /// Empties the field once sbd has added `note`. Text typed since then stays, and so does a checkbox changed since
+  /// then.
+  func added(_ note: String, todo added: Bool) {
     guard clean == note else { return }
     text = ""
-    todo = false
+    if todo == added { todo = false }
   }
 }
 
@@ -223,7 +224,8 @@ private struct NoteField: View {
     let clean = draft.clean
     guard !clean.isEmpty else { return }
     // A failed request keeps the text. The user can then send it again.
-    model.addNote(session, text: clean, todo: draft.todo) { [draft] in draft.added(clean) }
+    let todo = draft.todo
+    model.addNote(session, text: clean, todo: todo) { [draft] in draft.added(clean, todo: todo) }
   }
 }
 

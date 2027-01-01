@@ -271,8 +271,8 @@ screen_report() {
   sed -n 's/^rx //p' <<<"$screen" | tr ' ' '\n' | grep -c '^1b$' || true
 }
 
-# Whether a check may open the side panel without its button. Only macOS 26 moves the button into the overflow menu
-# at 1024 pt, where `toolbar-press` can't reach it.
+# Whether a check may open the side panel without its button. macOS 26 and earlier can move the button into
+# the overflow menu at 1024 pt, where `toolbar-press` can't reach it.
 opens_without_button() { # <macOS major version> <toolbar report>
   [ "$1" -le 26 ] && [[ ",$2," == *",Side Panel:out,"* ]]
 }

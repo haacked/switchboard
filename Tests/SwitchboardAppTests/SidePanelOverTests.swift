@@ -836,21 +836,41 @@ enum NoteFieldChange: CaseIterable, Sendable {
   case widen, narrow, escape, button, otherSession
 }
 
+/// The field when sbd replies that it added "tell Alex", and what the field holds after the reply.
+struct NoteReply: Sendable, CustomTestStringConvertible {
+  let typed: String
+  let checked: Bool
+  let addedAsToDo: Bool
+  let text: String
+  let todo: Bool
+
+  var testDescription: String { "\(typed), checked \(checked), added as a to-do \(addedAsToDo)" }
+}
+
 @MainActor
 @Suite struct SidePanelNoteDraft {
   private static let text = "Save the refund example"
 
-  /// The next note starts as a plain one. Text that was typed while sbd added the note stays, with its checkbox.
-  @Test(arguments: [(" tell Alex ", "", false), ("the flag is on", "the flag is on", true)])
-  func anAddedNoteEndsItsDraft(_ typed: String, _ left: String, _ todo: Bool) {
+  /// The next note starts as a plain one. Text that was typed while sbd added the note stays, with its checkbox. A
+  /// checkbox that changed in that time stays as well.
+  @Test(arguments: [
+    NoteReply(typed: " tell Alex ", checked: true, addedAsToDo: true, text: "", todo: false),
+    NoteReply(typed: "tell Alex", checked: false, addedAsToDo: false, text: "", todo: false),
+    NoteReply(typed: "tell Alex", checked: true, addedAsToDo: false, text: "", todo: true),
+    NoteReply(typed: "tell Alex", checked: false, addedAsToDo: true, text: "", todo: false),
+    NoteReply(typed: "the flag is on", checked: true, addedAsToDo: true, text: "the flag is on", todo: true),
+    NoteReply(typed: "the flag is on", checked: true, addedAsToDo: false, text: "the flag is on", todo: true),
+    NoteReply(typed: "the flag is on", checked: false, addedAsToDo: true, text: "the flag is on", todo: false),
+  ])
+  func anAddedNoteEndsItsDraft(_ reply: NoteReply) {
     let draft = NoteDraft()
-    draft.text = typed
-    draft.todo = true
+    draft.text = reply.typed
+    draft.todo = reply.checked
 
-    draft.added("tell Alex")
+    draft.added("tell Alex", todo: reply.addedAsToDo)
 
-    #expect(draft.text == left)
-    #expect(draft.todo == todo)
+    #expect(draft.text == reply.text)
+    #expect(draft.todo == reply.todo)
   }
 
   /// Shows the field, runs `typing`, replaces the field's view as `change` says, and shows the field again.
