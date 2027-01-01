@@ -295,18 +295,12 @@ extension Service {
       noun: "item", on: target)
     // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
     let link = try source.newLink(for: detail.item, plan)
-    if link != nil { try links(of: sourceId)?.requireNoRecord(of: id) }
-    // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
-    // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
-    return try itemSlots.hold(
-      "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
-    ) {
-      let request = NewSession(
-        path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
-        manualMode: true, item: detail.item.ref)
-      return try makeItemSession(
-        request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
-    }
+    // An update can have removed the manifest's link while the record of the last one waits.
+    try links(of: sourceId)?.requireNoRecord(of: id)
+    let request = NewSession(
+      path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+      manualMode: true, item: detail.item.ref)
+    return try placeItem(request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
   }
 
   /// The answer of a start that may not take the item from its holder, or nil when the start may go on. The user agreed
@@ -322,8 +316,85 @@ extension Service {
     return nil
   }
 
-  /// Finds the target's checkout, then makes the item's session, through the item's link when it has one. The caller
-  /// holds the branch's slot.
+  /// Finds the target's checkout, then makes the item's session there.
+  private func placeItem(
+    _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
+    _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
+  ) throws -> ItemStart {
+    var request = request
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    let place = try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
+    // Two ids can have one slug and so one branch, and two checkouts can have one folder name. One start on a worktree
+    // folder runs at a time, so the check that the folder and its branch are free holds until the worktree exists. An
+    // item's key has one line break, so the keys never meet. The disk can take two cases of a name for one folder,
+    // and a symlink gives one folder two paths.
+    let folder = try resolvedNewFolder(place.folder, at: place.site)
+    return try itemSlots.hold(
+      "worktree\n\n\(target.host ?? "")\n\(folder.lowercased())",
+      busy: "a start on the branch \(plan.branch) is already in flight"
+    ) {
+      if let held = try recheck(detail, of: source, place, plan, takeover: takeover) { return held }
+      return try makeItemSession(request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
+    }
+  }
+
+  /// The path of a folder that doesn't exist yet, with every symlink resolved in the deepest of its parents that
+  /// exists.
+  private func resolvedNewFolder(_ folder: String, at site: any SessionSite) throws -> String {
+    var parent = folder
+    var missing: [String] = []
+    while parent.count > 1 {
+      missing.insert((parent as NSString).lastPathComponent, at: 0)
+      parent = (parent as NSString).deletingLastPathComponent
+      if let real = try site.realPath(parent) {
+        return missing.reduce(real) { ($0 as NSString).appendingPathComponent($1) }
+      }
+    }
+    return folder
+  }
+
+  /// Checks again, right before sbd tells the tracker anything, what can have changed since `place` and the first read
+  /// of the item. It returns the answer of a start that may not take the item from a new holder. The caller holds the
+  /// slot of the worktree's folder.
+  private func recheck(
+    _ detail: WorkItemDetail, of source: any WorkItemSource, _ place: StartPlace, _ plan: StartPlan,
+    takeover: WorkItemHolder?
+  ) throws -> ItemStart? {
+    let id = detail.item.id
+    let sourceTitle = cleanDescriptor(source).title
+    // Each change of an extension makes a new source. The start follows the old one's manifest and approval, so sbd
+    // asks the old one nothing more and uses none of its answers.
+    func requireSameSource(afterWaitFor host: String) throws {
+      guard allItemSources[source.id] === source else {
+        throw APIError("\(sourceTitle) changed while sbd waited for \(host). Start the item again")
+      }
+    }
+    // The wait for a host can take many seconds, and someone can take or change the item meanwhile.
+    if let host = place.site.hostName {
+      try requireSameSource(afterWaitFor: host)
+      let read = Result { try itemDetail(id, of: source) }
+      try requireSameSource(afterWaitFor: host)
+      let again = try read.get()
+      if let held = try refusedHolder(of: again, takeover: takeover) { return held }
+      // `place` checked a checkout of the repository that the item had. Any other field can differ in every read, such
+      // as a text with a time in it, so a change there refuses nothing.
+      guard let now = again.item.repo, let checked = plan.repo, Dependencies.sameRepo(now, checked) else {
+        throw APIError("the item's repository changed in \(sourceTitle) while sbd waited for \(host). Start it again")
+      }
+    }
+    // Another start can have made the worktree before this one got the slot. On a host, this is also the answer that
+    // shows that the host still runs after the read of the item.
+    try place.site.scoped("the checkout \(place.checkout)") { scope in
+      _ = try requireNewBranch(plan.branch, in: place.checkout, at: scope.site)
+    }
+    // The extension can also change during the check above.
+    if let host = place.site.hostName { try requireSameSource(afterWaitFor: host) }
+    return nil
+  }
+
+  /// Makes the item's session, through the item's link when it has one. The caller holds the slot of the worktree's
+  /// folder, and the request names the checkout.
   private func makeItemSession(
     _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
     _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
@@ -332,20 +403,6 @@ extension Service {
     let sourceId = source.id
     let sourceTitle = cleanDescriptor(source).title
     let links = link.flatMap { _ in self.links(of: sourceId) }
-    var request = request
-    var use: SiteKey?
-    defer { endSiteUse(use) }
-    try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
-    // The wait for a host can take many seconds, and someone can take or change the item meanwhile.
-    if let host = target.host {
-      let again = try itemDetail(id, of: source)
-      if let held = try refusedHolder(of: again, takeover: takeover) { return held }
-      // `place` checked a checkout of the repository that the item had. Any other field can differ in every read, such
-      // as a text with a time in it, so a change there refuses nothing.
-      guard let now = again.item.repo, let checked = plan.repo, Dependencies.sameRepo(now, checked) else {
-        throw APIError("the item's repository changed in \(sourceTitle) while sbd waited for \(host). Start it again")
-      }
-    }
     var unanswered: HostUnread?
     func make() throws -> SessionSummary {
       let made = try newItemSession(request) {
@@ -377,7 +434,9 @@ extension Service {
       link, takeover: detail.holder, pass: LinkPass(), make: make,
       failed: { error, released in failure(APIError("\(error). \(released)")) })
     switch begun {
-    case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
+    case .started(let session, let link):
+      // A manifest whose link only sends the PR takes nothing.
+      return try started(session, keeps: link.took == true ? "the \(sourceId) claim" : nil)
     case .heldBy(let holder): return ItemStart(heldBy: holder)
     case .refused(let error): throw error
     }

@@ -43,10 +43,10 @@ A click on Start starts the session on this Mac. With a shared `hogli` devbox in
 
 - **When it is disabled:** the item names no repository, the devbox's `repos` lack it, or the extension gives its sessions its MCP server. The menu says which.
 - **When the devbox is stopped:** `sbd` starts it and tells the tracker nothing. Start the item again once it runs. With `"autoStart": false` on the host, start the devbox yourself with `sb host connect <host>`.
-- **What `sbd` checks first:** that the devbox runs, that the checkout is there, and that the item's branch and its worktree folder aren't. Then it reads the item again, in case someone took it meanwhile, or its repository changed. It tells the tracker about the session only after that.
+- **What `sbd` checks first:** that the devbox runs, that the checkout is there, that the item's branch and its worktree folder aren't, and that git can make the branch. git can't make `main/ticket-1` in a checkout with a branch `main`. Then `sbd` reads the item again, in case someone took it meanwhile, or its repository changed, and checks once more that the devbox answers and the branch is free. It tells the tracker about the session only after that. If you change the extension, or sign in to it or out of it, while `sbd` waits for the devbox, `sbd` starts nothing, and you start the item again.
 - **When the first message is too long:** `sbd` refuses a first message of 128 KiB or more on a devbox. This Mac takes up to 512 KiB.
 - **Take Over…** starts the session on this Mac. If you last tried to start the item on a devbox since the app opened, it asks whether to use that devbox or this Mac.
-- **When the devbox stops answering while claude starts:** `sbd` keeps the session and the item, and the error names the session. Open it to check that claude has its first message.
+- **When the devbox stops answering while claude starts:** `sbd` keeps the session, and the item if the extension took it in the tracker. The error names the session. Open it to check that claude has its first message.
 
 ## What you approve
 
@@ -393,7 +393,7 @@ sbd checks the extension each time claude starts, so a resume leaves the server 
 | `endMerged` | At the end of a session whose PR has merged. Without it, sbd makes the calls of `endWithPullRequest`. |
 | `endWithoutPullRequest` | At the end of a session without a PR that sbd saw, and when a start fails after it took the item. It gives the item back, so it needs `detail.holder`. |
 
-A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is.
+A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. The item can't start again until sbd has made those calls or found that it has none to make. When an update moves the extension to another server meanwhile, sbd can do neither, also when the update removes `link`. The item then can't start until you move the extension back to the old server or remove the extension. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is.
 
 | Placeholder in `link` | Where it works |
 | --- | --- |

@@ -82,7 +82,7 @@ extension Service {
     if ref.hasPrefix("/") || ref.hasPrefix("~") {
       let path = try expand(ref, at: site)
       guard site.machine.isFolder(path) else { throw APIError("no folder \(path)") }
-      guard let top = try? gitOutput(path, ["rev-parse", "--show-toplevel"], at: site) else {
+      guard let top = try? topFolder(of: path, at: site) else {
         throw APIError("\(path) isn't a git checkout")
       }
       return (top, nil)
@@ -119,7 +119,7 @@ extension Service {
     guard hasRemote(path, for: repository, at: site) else {
       throw APIError("\(path) on \(host) has no remote on github.com for \(repository)")
     }
-    return try gitOutput(path, ["rev-parse", "--show-toplevel"], at: site)
+    return try topFolder(of: path, at: site)
   }
 
   /// The checkout that `repos` sets for `repository`, whose key matches it without case.
