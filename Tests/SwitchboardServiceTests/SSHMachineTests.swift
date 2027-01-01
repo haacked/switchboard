@@ -19,7 +19,7 @@ private func write(_ text: String, to path: String) throws {
     #expect(bound.wait <= left)
     #expect(bound.wait + bound.timeout <= left + 5.001)
     #expect(bound.wait > left - 0.1 || bound.wait > 4.9, "a command may wait \(bound.wait) s")
-    #expect(bound.timeout >= min(timeout ?? 5, 5))
+    #expect(bound.timeout >= min(timeout ?? .infinity, max(left, 5)) - 0.1)
     #expect(bound.timeout <= timeout ?? .infinity)
   }
 
@@ -36,7 +36,7 @@ private func write(_ text: String, to path: String) throws {
     let machine = SSHMachine(shell: { t.shell }, check: check)
 
     let error = HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) {
-      #expect(throws: APIError.self) { try machine.run("/bin/echo", ["late"]) }
+      #expect(throws: HostCommandNotSent.self) { try machine.run("/bin/echo", ["late"]) }
     }
 
     #expect(error.map { "\($0)" }?.contains("sbd sent the host nothing more") == true)
@@ -61,7 +61,7 @@ private func write(_ text: String, to path: String) throws {
 
       let started = Date()
       HostReadLimit.$request.withValue(HostReadLimit(seconds: 1)) {
-        #expect(throws: APIError.self) {
+        #expect(throws: HostCommandNotSent.self) {
           try machine.run("/usr/bin/touch", ["\(folder)/late"], env: nil, input: nil, timeout: 5)
         }
       }

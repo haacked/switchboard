@@ -904,7 +904,7 @@ func withReadyService(
   /// The read of the panes that a stop makes just before its signal answers after the request's limit, or at once.
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
   func aStopWhoseLimitPassesSendsNoSignal(late: Bool) throws {
-    try withReadyService(host: ["claude": "sleep"], config: ["hostReadSeconds": 2]) { b, service, _ in
+    try withReadyService(host: ["claude": "sleep"], config: ["hostReadSeconds": late ? 2 : 20]) { b, service, _ in
       service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
       let site = try #require(service.sites.site(.host("mini")))
       let tree = try b.tree()
@@ -936,8 +936,16 @@ func withReadyService(
       try b.setPanes([(name: "s1-claude", pid: tree.pane, dead: false)])
       try onLargeStack { try service.awaitSite(site) }
       let read = try service.readSnapshot(onSite: .host("mini"))
+      let question = HeldRequest(session: "s1") { false }
+      try service.queue.sync {
+        service.record("s1", "SessionStart", ["session_id": "c1"])
+        service.record("s1", "PreToolUse", .object(ask()))
+        service.record("s1", "PermissionRequest", .object(ask(id: nil)))
+        let card = try #require(service.entries["s1"]?.facts.cards.first { $0.kind == .question })
+        service.held[card.id] = question
+      }
 
-      let error = #expect(throws: APIError.self) {
+      let error = #expect(throws: HostCommandNotSent.self) {
         try service.queue.sync {
           service.install(read, onSite: .host("mini"))
           try HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { try service.stop("s1", reason: "asked") }
@@ -947,6 +955,50 @@ func withReadyService(
       #expect(error.map { "\($0)" }?.contains("sent the host nothing more") == true, "\(String(describing: error))")
       #expect(b.stillRuns(tree.child))
       #expect(service.queue.sync { service.claudeState("s1") } == .running(tree.child))
+      #expect(service.queue.sync { question.reply } == nil, "the stop dismissed the question")
+      #expect(try service.queue.sync { try service.store.events(kinds: ["deferred"]) }.isEmpty)
+    }
+  }
+
+  /// The read of the card's dialog answers after the request's limit, so sbd sends neither the Escape nor a read of the
+  /// screen after it. The dialog still shows, so the card stays open and the message isn't sent.
+  @Test(.timeLimit(.minutes(1)))
+  func aDenyWhoseLimitPassesBeforeTheEscapeKeepsTheCard() throws {
+    try withReadyService(host: ["claude": "sleep"], config: ["hostReadSeconds": 3]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let site = try #require(service.sites.site(.host("mini")))
+      let tree = try b.tree()
+      try b.setPanes([(name: "s1-claude", pid: tree.pane, dead: false)])
+      try onLargeStack { try service.awaitSite(site) }
+      let call = tool("Bash", ["command": "touch SB800284.txt"], id: "b1")
+      let card = try service.queue.sync {
+        service.record("s1", "SessionStart", ["session_id": "c1"])
+        service.record("s1", "PreToolUse", .object(call))
+        let request = call.filter { $0.key != "tool_use_id" }
+        let id = service.record("s1", "PermissionRequest", .object(request)).id
+        service.record("s1", "card_closed", ["card": .number(Double(id))])
+        return try #require(service.entries["s1"]?.facts.cards.first)
+      }
+      try #require(card.hookClosed)
+      try b.set("dialog", screenFixture("perm-open"))
+      let log = try wrapTmux(
+        b, "case \" $* \" in *capture-pane*) /bin/sleep 3.5; cat '\(b.home)/dialog'; exit 0;; esac")
+
+      let response = service.handleOnLargeStack(
+        Request(
+          op: "answer",
+          args: [
+            "session": "s1", "card": .number(Double(card.id)), "behavior": "deny", "message": "use rg",
+          ]))
+
+      #expect(response.error?.contains("sent the host nothing more") == true, "\(response.error ?? "no error")")
+      #expect(try !String(contentsOfFile: log, encoding: .utf8).contains("Escape"))
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
+      #expect(service.queue.sync { service.entries["s1"]?.pending.isEmpty } == true)
+      let stored = try service.queue.sync {
+        try service.store.events(kinds: ["card_message", "withdrawn", "answered", "sent"]).map(\.kind)
+      }
+      #expect(stored == ["card_message", "withdrawn"])
     }
   }
 
@@ -2456,6 +2508,58 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       #expect(startCommands(facts) == (ran ? 1 : 2))
       #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
       try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// Sends the message as a request whose limit has 20 s left.
+  private func sendWithinLimit(_ service: Service) throws -> Delivery {
+    try onQueue(service) {
+      try HostReadLimit.$request.withValue(HostReadLimit(seconds: 20)) {
+        try service.deliver("s1", Self.message, by: .you, trigger: .send).delivery
+      }
+    }
+  }
+
+  /// The start can have run although its answer is lost.
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases, [true, false])
+  fileprivate func aSendOfARequestKeepsItsMessageOnceAndStartsNoSecondClaude(pane: ClaudePane, ran: Bool) throws {
+    try withStopped(pane) { service, facts in
+      #expect(try sendWithinLimit(service) == .queued)
+
+      try expectQueuedOnce(service, facts)
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would start claude on the old read")
+      #expect(startCommands(facts) == 1)
+
+      try answer(facts)
+      read(service, facts, ran ? shownRunning : pane.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == (ran ? 1 : 2))
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// Another command holds the host's shell for longer than a 30 s command of the start may wait, which is 5 s. The
+  /// limit has not passed then.
+  @Test(.timeLimit(.minutes(1)))
+  func aSendOfARequestKeepsItsMessageWhileTheShellIsBusy() throws {
+    try withStopped { service, facts in
+      try answer(facts)
+      let machine = try #require(service.sites.site(.host("mini"))).machine
+      let (busy, done) = ("\(facts.home)/busy", DispatchSemaphore(value: 0))
+      Thread.detachNewThread {
+        _ = try? machine.run("/bin/sh", ["-c", ": >'\(busy)'; sleep 8"], env: nil, input: nil, timeout: 30)
+        done.signal()
+      }
+      try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: busy) })
+
+      let delivery = try sendWithinLimit(service)
+      done.wait()
+
+      #expect(delivery == .queued)
+      #expect(startCommands(facts) == 0)
+      #expect(try entry(service).pending.map(\.text) == [Self.message])
+      #expect(try events(service, ["sent"]).count == 1)
     }
   }
 

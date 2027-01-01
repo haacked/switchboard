@@ -290,6 +290,8 @@ extension Service {
       // The store can wait on a lock while the user answers the dialog in the terminal, so this check comes after it.
       let (pane, _) = try shownDialog(card)
       let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
+      // The limit that refused the key also refuses the reads of the screen, so the screen can't decide here.
+      if case .failure(let unsent as HostCommandNotSent) = press { throw unsent }
       // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
       // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
       if case .dialog(let dialog) = screenAfterEscape(card), ClaudeScreen.mayShow(card, dialog) {

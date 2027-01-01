@@ -1271,19 +1271,19 @@ public final class Service {
   /// on the state queue. For a request that acts on a session on a host, or messages one, the commands that `body`
   /// sends to the host share the limit of `Config.hostReadSeconds` with those steps, as `HostReadLimit.request` says.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let target = hostTarget(of: request)
-    let limit = target.map { _ in HostReadLimit(seconds: config.hostReadSeconds, work: work) }
+    let target = requestTarget(of: request)
+    let limit = target?.key.map { _ in HostReadLimit(seconds: config.hostReadSeconds, work: work) }
     var hostRead: (site: SiteKey, snapshot: Snapshot?)?
-    if let (id, key) = target, let limit {
-      if Service.needsHost.contains(request.op) {
+    if let (id, key) = target {
+      if let key, let limit, Service.needsHost.contains(request.op) {
         hostRead = try readHost(key, for: request, of: id, within: limit)
-      } else {
+      } else if let limit {
         // A check of the pane can outlast the wait, so the request leaves it behind.
         let wait = HostReadLimit(seconds: min(Service.settleSeconds, limit.seconds), work: work)
         try? wait.run("the check of \(id)'s claude") { [self] in settle(id, within: wait) }
+      } else if Service.settles.contains(request.op) {
+        settle(id)
       }
-    } else if Service.settles.contains(request.op), let id = try? queue.sync(execute: { try messaged(request) }) {
-      settle(id)
     }
     // The app sends `open` with `terminals` to show a session, which must not wait.
     if request.op == "open", request.args["terminals"]?.bool != true { awaitExit(request.args) }
@@ -1338,14 +1338,13 @@ public final class Service {
     return try openWait(id, waitId).holder
   }
 
-  /// The session on a host that `request` acts on or can message, with its site. It is nil for any other request.
-  private func hostTarget(of request: Request) -> (id: String, key: SiteKey)? {
-    let needsHost = Service.needsHost.contains(request.op)
-    guard needsHost || Service.settles.contains(request.op) else { return nil }
+  /// The session that `request` acts on or can message, with its site when it is on a host. It is nil for a request in
+  /// neither `needsHost` nor `settles`.
+  private func requestTarget(of request: Request) -> (id: String, key: SiteKey?)? {
+    guard Service.needsHost.contains(request.op) || Service.settles.contains(request.op) else { return nil }
     return queue.sync {
-      guard let id = try? needsHost ? lookup(request.args) : messaged(request), let key = entries[id]?.session.siteKey
-      else { return nil }
-      return (id, key)
+      guard let id = try? messaged(request) else { return nil }
+      return (id, entries[id]?.session.siteKey)
     }
   }
 
@@ -3015,8 +3014,9 @@ public final class Service {
   /// `extra` adds fields to the `sent` event. `onLaunchSent` gets the stored event of a message that starts claude,
   /// before the start, which can still fail.
   /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
-  /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`. A start that
-  /// `HostReadLimit.request` cut off does queue the message, and the tick then starts claude.
+  /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`. In a request
+  /// with a `HostReadLimit.request`, a start that got no answer from the host does queue the message, and the tick then
+  /// starts claude.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -3059,16 +3059,17 @@ public final class Service {
       // A stopped session launches without a prompt when it is on a host, older
       // messages wait, the message has images, the live cap is full, or another
       // start is queued. Its messages arrive in order after SessionStart.
-      var startCutOff = false
+      var startUnanswered = false
       if claudeState(id) == .stopped {
         do { try launch(id, prompt: nil, trigger: trigger) } catch let error as HostUnread {
-          guard HostReadLimit.request?.hasPassed == true else { throw error }
-          logLine("the start of \(id) reached the request's limit, so its message waits: \(error)")
-          startCutOff = true
+          // The limit also shortens each command's wait for the host's shell, so it can refuse one before it passes.
+          guard HostReadLimit.request != nil else { throw error }
+          logLine("the start of \(id) got no answer within the request's limit, so its message waits: \(error)")
+          startUnanswered = true
         }
       }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
-      if startCutOff { startForQueued(id, trigger: trigger) }
+      if startUnanswered { startForQueued(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
