@@ -551,12 +551,12 @@ func groupConversation(
     var manager = needsItem("m", manager: true)
     manager.activity = ChatActivity(replies: 1, unread: 0, lastMessageAt: 2, archived: true)
     let model = appliedModel([manager, groupConversation("z", lastActivity: 2, archived: true)])
-    let order = model.sidebarOrder
+    let order = model.listedIDs
 
     model.shownChatArchives.insert("g1")
 
     #expect(!model.showingArchive)
-    #expect(model.sidebarOrder == order)
+    #expect(model.listedIDs == order)
   }
 
   @Test func openingAnArchivedChatFromSearchOpensTheSidebarsArchive() {

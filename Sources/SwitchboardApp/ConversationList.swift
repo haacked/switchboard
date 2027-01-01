@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The sidebar's Manager conversations and group chats. The header shows with no conversations, because its button
-/// is the sidebar's way to start a Manager conversation.
+/// The Chats list's Manager conversations and group chats. The header shows with no conversations, because its button
+/// is the Chats list's way to start a Manager conversation.
 struct ConversationsSection: View {
   @EnvironmentObject var model: BoardModel
   let activeAccount: String
@@ -32,7 +32,7 @@ struct ConversationListSection: View {
   /// The accessibility label of the header's new-conversation button.
   let newLabel: String
   /// The number of multi-selected sessions that the row's Delete item deletes, or nil for a list outside the
-  /// sidebar, whose rows are never in its multi-selection.
+  /// list, whose rows are never in its multi-selection.
   let removableSelection: Int?
   /// Whether the Archive group is open.
   @Binding var archive: Bool
@@ -42,7 +42,7 @@ struct ConversationListSection: View {
 
   var body: some View {
     let c = Conversations.sidebar(sessions)
-    let selected = model.sidebarSelection.wrappedValue
+    let selected = model.selection(in: .chats).wrappedValue
     Section {
       ForEach(c.pinned + c.active) { row($0, selected: selected.contains($0.id)) }
       if !c.archived.isEmpty {
@@ -81,7 +81,7 @@ struct ConversationListSection: View {
   }
 }
 
-/// A conversation's row in the sidebar or in a group chat's column: its title, the time of its last
+/// A conversation's row in the Chats list or in a group chat's column: its title, the time of its last
 /// message, a preview of Claude's last reply, its mark, and a pin.
 struct ConversationRow: View {
   @EnvironmentObject var model: BoardModel

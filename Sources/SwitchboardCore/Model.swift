@@ -96,7 +96,7 @@ public struct Session: Codable, Equatable, Sendable {
   public var docket: DocketSession?
   /// The id of the group whose chat this session is. A chat belongs to no group.
   public var chat: String?
-  /// True for a Manager conversation that the user pinned to the top of the sidebar.
+  /// True for a Manager conversation that the user pinned to the top of the Chats list.
   public var pinned: Bool?
   /// True while the user or a session highlighted it. sbd clears it when the session reaches Done.
   public var highlighted: Bool?

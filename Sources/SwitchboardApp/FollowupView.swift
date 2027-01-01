@@ -33,6 +33,7 @@ struct FollowupView: View {
         .help("Remove the follow-up")
         .clickAnchor("followup-remove")
       }
+      .dragsWindow()
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
         DetailRow(label: "Repository", value: followup.repository ?? "none")
         if let branch = followup.sourceBranch { DetailRow(label: "Came up on", value: branch) }

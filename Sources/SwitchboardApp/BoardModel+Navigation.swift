@@ -2,17 +2,40 @@ import AppKit
 import SwitchboardCore
 
 extension BoardModel {
-  /// The sessions in the order the sidebar lists them: the Operator chat, the conversations, then each section's
-  /// rows. A collapsed section's rows are left out, because the sidebar hides them. So are the archived
-  /// conversations while the archive is closed. The Operator chat is left out before sbd creates it.
-  var sidebarOrder: [String] {
-    let rows = sidebarGroups.filter { !collapsed.contains($0.key) }.flatMap { $0.rows.map(\.id) }
-    return (operatorChatSession.map { [$0.id] } ?? []) + conversationOrder.map(\.id) + rows
+  /// The rows of a list in the order that it draws them. Sessions leaves out the rows of a collapsed section. Chats
+  /// starts with the Operator chat, once sbd has created it, and leaves out the archived conversations while the
+  /// archive is closed.
+  func order(of list: SessionList) -> [String] {
+    switch list {
+    case .sessions: sidebarGroups.filter { !collapsed.contains($0.key) }.flatMap { $0.rows.map(\.id) }
+    case .chats: (operatorChatSession.map { [$0.id] } ?? []) + conversationOrder.map(\.id)
+    }
+  }
+
+  /// The view whose rail item is selected. A selected session is in Sessions or Chats, whichever lists it. A session
+  /// that sbd has not listed yet leaves the main view up.
+  var shownView: MainView { selected.map { SessionList($0).view } ?? mainView }
+
+  /// Shows `view` as a click on its rail item does, and moves the keyboard focus to its list. Sessions and Chats come
+  /// back with the session that was selected there last, while the filter shows it.
+  func open(_ view: MainView) {
+    guard shownMainViews.contains(view) else { return }
+    if let list = SessionList(view), shownView == view || board.contains(where: { $0.id == lastSelection[list] }) {
+      let id = shownView == view ? selection : lastSelection[list]
+      navigate {
+        mainView = view
+        selection = id
+      }
+    } else {
+      show(view)
+    }
+    requestListFocus()
   }
 
   var listFocusTarget: ListFocus {
-    switch visibleView {
-    case nil: return .sidebar
+    switch shownView {
+    case .sessions: return .sessions
+    case .chats: return .chats
     case .inbox: return .inbox
     case .board: return .board
     case .issues: return .issues
@@ -31,7 +54,7 @@ extension BoardModel {
   /// Asks the list that `listFocusTarget` names to take keyboard focus.
   func requestListFocus() { listFocusRequests += 1 }
 
-  /// Closes the search panel and selects `id` as a sidebar click does, even when the session has an Inbox
+  /// Closes the search panel and selects `id` as a click on its row does, even when the session has an Inbox
   /// item.
   func openFromSearch(_ id: String) {
     showingSearch = false
@@ -39,7 +62,7 @@ extension BoardModel {
     withNavVia("search") { showInSidebar(session) }
   }
 
-  /// Selects the session as a sidebar click does and makes the sidebar show its row. A work session's collapsed
+  /// Selects the session as a click on its row does, and makes its list show the row. A work session's collapsed
   /// section opens, and the search field clears when its query hides the session. The archive opens for an
   /// archived conversation.
   func showInSidebar(_ session: SessionSummary) {
@@ -52,7 +75,7 @@ extension BoardModel {
     if !presentingSheet { requestListFocus() }
   }
 
-  /// Opens the Archive groups that list the conversation when it is archived: the sidebar's, and the group column's
+  /// Opens the Archive groups that list the conversation when it is archived: the Chats list's, and the group column's
   /// for a group chat.
   func openArchive(of session: SessionSummary) {
     guard session.activity?.archived == true, session.kind.isUserConversation else { return }
@@ -75,12 +98,12 @@ extension BoardModel {
     boardJumps += 1
   }
 
-  /// Steps to the next or previous session, around the ends, in the sidebar, the Inbox, or the Board,
-  /// whichever shows. Then the list that shows takes keyboard focus, so the arrow keys move from there.
+  /// Steps to the next or previous session, around the ends, in the list or on the Board that shows. Then the list that shows takes keyboard focus, so the arrow keys move from there.
   func selectAdjacentSession(by step: Int) {
     switch visibleView {
-    case nil:
-      if let next = ListStep.step(sidebarOrder, from: selection, by: step, wrap: true) { selection = next }
+    case nil, .sessions, .chats:
+      let order = order(of: SessionList(shownView) ?? .sessions)
+      if let next = ListStep.step(order, from: selection, by: step, wrap: true) { selection = next }
     case .inbox:
       moveInbox(by: step)
     case .board:
@@ -100,7 +123,7 @@ extension BoardModel {
   }
 
   /// The session whose Claude terminal ⌘T and Return go into: the selected session, else the current Inbox
-  /// item or Board card. The Issues, Loops, Self-driving, and source views draw no terminal.
+  /// item or Board card. Without a selection, Sessions and Chats show no terminal. The Issues, Loops, Self-driving, and source views draw no terminal.
   var terminalTarget: SessionSummary? {
     switch visibleView {
     case nil: return selected
@@ -110,7 +133,7 @@ extension BoardModel {
     case .board:
       let id = currentBoardCard
       return board.first { $0.id == id }
-    case .issues, .loops, .selfDriving, .source: return nil
+    case .sessions, .chats, .issues, .loops, .selfDriving, .source: return nil
     }
   }
 
@@ -156,7 +179,7 @@ extension BoardModel {
     switch visibleView {
     case nil: return target
     case .inbox: return inboxShowsTerminal(target) ? target : nil
-    case .board, .issues, .loops, .selfDriving, .source: return nil
+    case .sessions, .board, .chats, .issues, .loops, .selfDriving, .source: return nil
     }
   }
 

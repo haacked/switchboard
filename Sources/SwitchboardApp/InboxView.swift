@@ -1,6 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
+/// The Inbox beside its list: the notices, and the current item or the empty state.
 struct InboxView: View {
   @EnvironmentObject var model: BoardModel
 
@@ -8,13 +9,9 @@ struct InboxView: View {
     VStack(spacing: 0) {
       InboxNotices()
       if model.inboxIsEmpty {
-        InboxEmptyView()
+        InboxEmptyView().frame(maxHeight: .infinity)
       } else {
-        ListDetailSplit(widthKey: "listWidth.inbox") {
-          InboxList()
-        } detail: {
-          InboxDetail()
-        }
+        InboxDetail()
       }
     }
   }
@@ -57,9 +54,10 @@ struct InboxList: View {
 
   var body: some View {
     TriageList()
-      .appSurface(Surface.list)
+      .appSurface(Surface.shell)
       .overlay {
-        if model.inboxRows.isEmpty {
+        // An empty Inbox says so in the detail.
+        if model.inboxRows.isEmpty, !model.inboxIsEmpty {
           ContentUnavailableView(model.inboxEmptyTitle, systemImage: "checkmark.circle")
         }
       }
@@ -186,6 +184,7 @@ struct TriageList: View {
 
   private func row(_ s: SessionSummary, current: String?, repos: [String: String], title: String? = nil) -> some View {
     TriageRow(session: s, repo: repos[s.id], current: s.id == current, title: title).id(s.id)
+      .clickAnchor("inbox-row-\(s.id)")
       .simultaneousGesture(TapGesture().onEnded { focused = true })
   }
 }

@@ -9,7 +9,7 @@ private func at(_ place: NavLocation.Place) -> NavLocation { NavLocation(place: 
 /// Long enough for a request that the model queues to reach `send`.
 private func grace() async { try? await Task.sleep(nanoseconds: 300_000_000) }
 
-private let fourViews: [MainView] = [.inbox, .board, .issues, .loops]
+private let firstViews: [MainView] = [.inbox, .sessions, .board, .chats, .issues, .loops]
 
 private let p0 = reportFixture("a0", priority: "P0", createdAt: "2026-11-20T10:00:00Z")
 private let p1 = reportFixture("a1", priority: "P1", createdAt: "2026-11-21T10:00:00Z")
@@ -30,8 +30,8 @@ private func repoSession(_ id: String, repository: String, group: String) -> Ses
   // MARK: The shown rule
 
   /// Before sbd's first `selfdriving` answer, the view is hidden.
-  @Test func withNoListThePickerOffersTheFourOtherViews() {
-    #expect(offlineModel().shownMainViews == fourViews)
+  @Test func withNoListTheRailOffersTheOtherViews() {
+    #expect(offlineModel().shownMainViews == firstViews)
   }
 
   @Test(arguments: SelfDrivingHiddenBy.allCases)
@@ -40,7 +40,7 @@ private func repoSession(_ id: String, repository: String, group: String) -> Ses
 
     model.apply(selfDrivingList: selfDrivingListFixture(hiddenBy: hiddenBy))
 
-    #expect(model.shownMainViews == fourViews)
+    #expect(model.shownMainViews == firstViews)
   }
 
   @Test func aShownListAddsTheViewAfterLoops() {
@@ -48,7 +48,7 @@ private func repoSession(_ id: String, repository: String, group: String) -> Ses
 
     model.apply(selfDrivingList: selfDrivingListFixture())
 
-    #expect(model.shownMainViews == fourViews + [.selfDriving])
+    #expect(model.shownMainViews == firstViews + [.selfDriving])
   }
 
   /// A key error does not hide the view, because the view shows how to add a key.

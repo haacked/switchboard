@@ -4,7 +4,7 @@ import SwitchboardCore
 #if DEBUG
   /// A scripted walk through a work item source's tab, run by `bin/test-gui items` with SB_ITEMS_TEST=<source id> and
   /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab with the
-  /// toolbar's view picker, picks another view in the list's view picker, fails that view's read, picks the first view
+  /// rail, picks another view in the list's view picker, fails that view's read, picks the first view
   /// again, types in the search field and empties it, shows the notice of a sign-in that waits, clicks Start on the
   /// item that SB_ITEMS_TEST_START names, and clicks Open Session. Each step logs what the window shows to standard
   /// error, and the app quits at the end. The steps that log rows log the rows that the window drew, from the top down.
@@ -29,16 +29,16 @@ import SwitchboardCore
       var press = "no tab"
       _ = await WakeSelfTest.until(20) {
         guard let tab = model.tabs.first(where: { $0.view == view }) else { return false }
-        press = ShellSelfTest.pressToolbarSegment(tab.pickerTitle)
+        press = ShellSelfTest.click(anchor: "rail-tab-\(tab.title)", throughWindow: true, firstMouse: true)
+        if press.hasPrefix("clicked at ") { press = "pressed" }
         return press == "pressed"
       }
       log("open tab: \(press)")
-      log("strip: \(ShellSelfTest.tabStrip())")
       guard await WakeSelfTest.until(10, { model.visibleView == view }) else { return log("the tab did not open") }
       let rows = { shownIDs(model, source) }
       guard await WakeSelfTest.until(20, { !rows().isEmpty && model.issuePreset != nil }) else { return log("no rows") }
       await drawn()
-      log("tab: \(ShellSelfTest.toolbarSegments())")
+      log("tab: \(ShellSelfTest.anchors(prefix: "rail-tab-", container: Rail.tabsAnchor))")
       log("rows: \(rows().joined(separator: ","))")
       log("drawn: \(drawnRows())")
       log("panes: \(ShellSelfTest.anchors(prefix: "items-", container: nil))")

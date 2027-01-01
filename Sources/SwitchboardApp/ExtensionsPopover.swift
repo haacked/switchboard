@@ -144,7 +144,7 @@ struct MarketplaceEntryRow {
   }
 }
 
-/// The + after the tabs. An orange dot says that a request failed while the popover was closed.
+/// The + after the rail's tabs. An orange dot says that a request failed while the popover was closed.
 struct AddExtensionButton: View {
   @EnvironmentObject var model: BoardModel
 
@@ -153,16 +153,16 @@ struct AddExtensionButton: View {
     Button {
       model.showingExtensions.toggle()
     } label: {
-      Label("Add Extension", systemImage: "plus")
+      RailLabel(title: "Add", symbol: "plus")
+        .overlay(alignment: .topTrailing) {
+          if hasProblem { Circle().fill(.orange).frame(width: 7, height: 7).padding(.trailing, 10) }
+        }
     }
-    .labelStyle(.iconOnly)
-    .overlay(alignment: .topTrailing) {
-      if hasProblem { Circle().fill(.orange).frame(width: 7, height: 7).allowsHitTesting(false) }
-    }
+    .accessibilityLabel("Add Extension")
     .help(hasProblem ? "Extensions: something went wrong. Click to see it" : "Add, order, and update extensions")
     .accessibilityValue(hasProblem ? "Something went wrong" : "")
     .actionAnchor(.addExtension)
-    .popover(isPresented: $model.showingExtensions, arrowEdge: .bottom) { ExtensionsPopover() }
+    .popover(isPresented: $model.showingExtensions, arrowEdge: .trailing) { ExtensionsPopover() }
   }
 }
 

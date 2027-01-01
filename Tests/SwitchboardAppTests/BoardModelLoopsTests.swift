@@ -440,8 +440,8 @@ private func rowIds(_ model: BoardModel, now: Int64 = scheduleNow) -> [String] {
     #expect(loopsView(focus: "r1").terminalTarget == nil)
   }
 
-  @Test func loopsIsTheFourthMainView() {
-    #expect(MainView.allCases.firstIndex(of: .loops) == 3)
+  @Test func loopsHasTheFourthNumberKey() {
+    #expect(TabDescriptor.builtIn.first { $0.view == .loops }?.shortcut == .showView(4))
   }
 }
 

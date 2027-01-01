@@ -24,37 +24,67 @@ struct StateBadge: View {
 
 struct ContentView: View {
   static let windowMinWidth: CGFloat = 900
-  static let sidebarMinWidth: CGFloat = 240
-  static let sidebarIdealWidth: CGFloat = 300
-
-  /// A view picker segment's label, such as `Inbox 5`. A zero count does not show.
-  static func viewLabel(_ name: String, _ count: Int) -> String { count > 0 ? "\(name) \(count)" : name }
 
   @EnvironmentObject var model: BoardModel
-  @State private var sidebar = SidebarFit(restoringFrom: .standard)
-  @State private var windowWidth: CGFloat = 0
   @State private var isWideWindow = false
-
-  private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
-    Binding(get: { sidebar.visibility }, set: { sidebar.userSet($0) })
-  }
-
-  /// Shows or hides the sidebar for the window's width and the detail column's view. The change does not animate. A
-  /// view switch in a narrow window therefore does not slide the sidebar each time.
-  private func fitSidebar() {
-    var transaction = Transaction()
-    transaction.disablesAnimations = true
-    withTransaction(transaction) {
-      sidebar.update(windowWidth: windowWidth, isListDetail: model.showsListDetail)
-    }
-  }
 
   private var reclaimOffer: SessionSummary? {
     model.confirmingReclaim.flatMap { id in model.board.first { $0.id == id } }
   }
 
-  private var confirmingCleanupOffer: CleanupOffer? {
-    model.board.first { $0.id == model.confirmingCleanup }.flatMap(CleanupOffer.init)
+  /// The list column with its detail, or a view that uses the whole width. The column stays mounted under such a view,
+  /// so that its lists keep their places.
+  private var columns: some View {
+    let column = model.detailColumn
+    let view = model.shownView
+    let showsList = ListColumn.holds(view)
+    return ZStack {
+      ListDetailSplit(
+        widthKey: "listWidth.main", listMin: WindowShell.listMinWidth,
+        listIdeal: WindowShell.listIdealWidth(isWideWindow: isWideWindow), detailMin: WindowShell.detailMinWidth,
+        showsDivider: false
+      ) {
+        ListColumn(shown: showsList ? view : nil)
+      } detail: {
+        if showsList {
+          VStack(spacing: 0) {
+            AppBanners()
+            detail(column)
+          }
+          .detailSheet()
+          .padding([.top, .trailing, .bottom], WindowShell.sheetMargin)
+        } else {
+          // Without a view here, the split narrows the hidden lists.
+          Color.clear
+        }
+      }
+      .shown(showsList)
+      if !showsList {
+        WideView(view: view) {
+          VStack(spacing: 0) {
+            AppBanners()
+            detail(column)
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func detail(_ column: DetailColumn) -> some View {
+    switch column {
+    case .multiSelection: MultiSelectionView()
+    case .followup(let s, let f): FollowupView(session: s, followup: f).id(s.id)
+    case .docket(let s, let d): DocketView(session: s, docket: d).id(s.id)
+    case .session(let s): SessionView(session: s).id(s.id)
+    case .main(.inbox): InboxView()
+    case .main(.sessions): NoSelection(title: "Select a session", symbol: MainView.sessions.symbol)
+    case .main(.chats): NoSelection(title: "Select a chat", symbol: MainView.chats.symbol)
+    case .main(.board): BoardView()
+    case .main(.issues): IssuesView()
+    case .main(.loops): LoopsView()
+    case .main(.selfDriving): SelfDrivingView()
+    case .main(.source(let id)): WorkItemsView(sourceID: id).id(id)
+    }
   }
 
   private var isShowingDoneRemoval: Binding<Bool> {
@@ -70,65 +100,22 @@ struct ContentView: View {
   }
 
   var body: some View {
-    let column = model.detailColumn
     let deleteConfirmation = model.confirmingDelete.map(DeleteConfirmation.init)
-    return NavigationSplitView(columnVisibility: sidebarVisibility) {
-      Sidebar()
-        .navigationSplitViewColumnWidth(min: Self.sidebarMinWidth, ideal: Self.sidebarIdealWidth, max: 420)
-    } detail: {
-      VStack(spacing: 0) {
-        if let problem = model.unreachable {
-          ServiceBanner(problem: problem)
-        }
-        if let error = model.actionError {
-          WarningBanner(error) { Button("Dismiss") { model.actionError = nil } }
-        }
-        // A stall's elapsed time grows with the clock alone, while `pollHealth` stays the same.
-        TimelineView(.everyMinute) { _ in
-          VStack(spacing: 0) { ForEach(model.pollHealth.lines(), id: \.self) { WarningBanner($0) } }
-        }
-        switch column {
-        case .multiSelection: MultiSelectionView()
-        case .followup(let s, let f): FollowupView(session: s, followup: f).id(s.id)
-        case .docket(let s, let d): DocketView(session: s, docket: d).id(s.id)
-        case .session(let s): SessionView(session: s).id(s.id)
-        case .main(.inbox): InboxView()
-        case .main(.board): BoardView()
-        case .main(.issues): IssuesView()
-        case .main(.loops): LoopsView()
-        case .main(.selfDriving): SelfDrivingView()
-        case .main(.source(let id)): WorkItemsView(sourceID: id).id(id)
-        }
-      }
-      // The delete dialog is on the split view. Two dialogs on one view can hide each other.
-      .confirmationDialog(
-        confirmingCleanupOffer?.title ?? "Clean up this session?", isPresented: model.isPresent(\.confirmingCleanup),
-        presenting: confirmingCleanupOffer
-      ) { offer in
-        Button("Clean Up", role: .destructive) { model.cleanup(offer.session) }
-      } message: { offer in
-        Text(model.sessionNames.replacingIDs(in: offer.message))
-      }
-      .background { AccountChangeDialogs() }
-      .detailToolbarBackground()
-      .mainToolbar(showsImport: model.shownSession == nil)
+    return HStack(spacing: 0) {
+      Rail()
+      columns
     }
-    .removingToolbarTitle()
-    // The rule reads only whether the window is narrower than `collapseBelow`. Wider widths need no update.
-    .onGeometryChange(for: CGFloat.self) {
-      min($0.size.width, SidebarFit.collapseBelow)
-    } action: {
-      windowWidth = $0
-      fitSidebar()
-    }
+    .background(Surface.shell)
+    .background { AccountChangeDialogs() }
+    .background { CleanupDialog() }
+    // The list's title row and the session's header sit in the title bar.
+    .ignoresSafeArea(.container, edges: .top)
     .onGeometryChange(for: Bool.self) {
       $0.size.width >= SidePanel.besideWindowWidth
     } action: {
       isWideWindow = $0
     }
     .environment(\.isWideWindow, isWideWindow)
-    .onChange(of: model.showsListDetail) { fitSidebar() }
-    .onChange(of: sidebar.userHidden, initial: true) { sidebar.save(to: .standard) }
     // An alert, because a second confirmation dialog on one view can hide the first.
     .alert(
       "Free the disk space of \(reclaimOffer?.name ?? "this session")?",
@@ -190,6 +177,57 @@ struct ContentView: View {
   }
 }
 
+/// The detail of Sessions and Chats while no row is selected.
+private struct NoSelection: View {
+  let title: String
+  let symbol: String
+
+  var body: some View {
+    ContentUnavailableView(title, systemImage: symbol)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .dragsWindow()
+  }
+}
+
+/// What is wrong with sbd, the last action, or GitHub's polls, above whatever the window shows.
+private struct AppBanners: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    if let problem = model.unreachable {
+      ServiceBanner(problem: problem)
+    }
+    if let error = model.actionError {
+      WarningBanner(error) { Button("Dismiss") { model.actionError = nil } }
+    }
+    // A stall's elapsed time grows with the clock alone, while `pollHealth` stays the same.
+    TimelineView(.everyMinute) { _ in
+      VStack(spacing: 0) { ForEach(model.pollHealth.lines(), id: \.self) { WarningBanner($0) } }
+    }
+  }
+}
+
+/// Asks before a merged session's worktree goes. It has a view of its own, because two dialogs on one view can hide each
+/// other.
+private struct CleanupDialog: View {
+  @EnvironmentObject var model: BoardModel
+
+  private var offer: CleanupOffer? {
+    model.board.first { $0.id == model.confirmingCleanup }.flatMap(CleanupOffer.init)
+  }
+
+  var body: some View {
+    Color.clear
+      .confirmationDialog(
+        offer?.title ?? "Clean up this session?", isPresented: model.isPresent(\.confirmingCleanup), presenting: offer
+      ) { offer in
+        Button("Clean Up", role: .destructive) { model.cleanup(offer.session) }
+      } message: { offer in
+        Text(model.sessionNames.replacingIDs(in: offer.message))
+      }
+  }
+}
+
 /// The sheet and the dialog that ask before a session's account changes. They have a view of their own, because two
 /// dialogs on one view can hide each other.
 private struct AccountChangeDialogs: View {
@@ -235,122 +273,6 @@ struct WarningBanner<Action: View>: View {
   }
 }
 
-extension View {
-  /// The window title takes about 190 pt of the toolbar. Without it, a 1024 pt wide window shows the
-  /// three-segment picker and more of the toolbar's buttons before the overflow menu. macOS 14 keeps the title.
-  @ViewBuilder func removingToolbarTitle() -> some View {
-    if #available(macOS 15, *) { toolbar(removing: .title) } else { self }
-  }
-}
-
-struct Sidebar: View {
-  @EnvironmentObject var model: BoardModel
-  @FocusState private var focused: Bool
-
-  var body: some View {
-    let repos = model.repoLabels
-    let activeAccount = model.activeAccountFolder
-    let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
-    let groups = model.sidebarGroups
-    let selected = model.sidebarSelection.wrappedValue
-    List(selection: model.sidebarSelection) {
-      OperatorSection()
-      ConversationsSection(activeAccount: activeAccount, removableSelection: removableSelection)
-      if groups.isEmpty && model.filterHidesAllWork { FilterHidesAll() }
-      if groups.isEmpty && model.sidebarQueryHidesAll { ContentUnavailableView.search(text: model.sidebarQuery) }
-      ForEach(groups) { group in
-        Section(isExpanded: expanded(group.key)) {
-          ForEach(group.rows) { row in
-            HStack(spacing: 4) {
-              SessionRow(
-                session: row.session, activeAccount: activeAccount, repo: repos[row.id], hoverCard: model.hoverCard
-              )
-              .clickAnchor(row.id)
-              NotesButton(session: row.session)
-              if CleanupOffer.canCleanUp(row.session) { CleanupButton(session: row.session) }
-              if row.session.isRemovableDone { DeleteButton(session: row.session) }
-              if group.key == .paused { ResumeButton(session: row.session) }
-            }
-            .highlightRing(row.session.isHighlighted, cornerRadius: 4, outset: 2)
-            .padding(.leading, CGFloat(row.depth) * 14).tag(row.id)
-            .sidebarRowChrome(selected: selected.contains(row.id))
-            .contextMenu { SessionMenuItems(session: row.session, removableSelection: removableSelection) }
-          }
-        } header: {
-          HStack {
-            Text(group.key.title)
-            Spacer()
-            if group.key == .state(.done) { DeleteAllDoneButton() }
-            Text("\(group.rows.count)").monospacedDigit()
-          }
-          .sectionLabel()
-        }
-      }
-    }
-    .scrollContentBackground(.hidden)
-    .focused($focused)
-    .onKeyPress(keys: [.return]) { press in
-      guard NavKey.action(press.key, modifiers: press.modifiers) == .open, model.selection != nil else {
-        return .ignored
-      }
-      model.focusTerminal()
-      return .handled
-    }
-    .onKeyPress(keys: [.delete]) { press in
-      guard SelectionKey.action(press.key, modifiers: press.modifiers) == .delete, model.showsMultiSelection,
-        removableSelection > 0, !model.showingDoneRemoval
-      else { return .ignored }
-      model.checkSelectionRemoval()
-      return .handled
-    }
-    .takesListFocus(.sidebar, $focused, model: model)
-    // The overlay comes before the bottom safe area inset, so the empty state fills only the space above it and
-    // never covers New Project.
-    .overlay {
-      if model.sidebarIsEmpty {
-        ContentUnavailableView {
-          Label("No sessions", systemImage: "rectangle.stack")
-        } description: {
-          Text("Start a session, or import ones that are already running.")
-        } actions: {
-          // Side by side, the two buttons overflow the sidebar at its minimum width.
-          VStack {
-            Button("Start a Session…") { model.openNewSession() }
-            Button("Import Sessions…") { model.showingImport = true }
-          }
-        }
-        .padding(.horizontal)
-      }
-    }
-    // A toolbar search field would push New Session into the overflow menu at the minimum window width.
-    .searchable(text: $model.sidebarQuery, placement: .sidebar, prompt: "Search Sessions")
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(spacing: 0) {
-        FilterBar()
-        Button {
-          model.startNewGroup()
-        } label: {
-          Label("New Project", systemImage: "plus")
-        }
-        .buttonStyle(.borderless)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .help(AppShortcut.newGroup.help("Create an empty project on the Board"))
-        .accessibilityIdentifier("sidebar-new-group")
-        RemovalStatusView()
-      }
-      .background(Surface.list)
-    }
-    .appSurface(Surface.list)
-  }
-
-  private func expanded(_ key: BoardModel.SidebarGroup.Key) -> Binding<Bool> {
-    Binding(
-      get: { !model.collapsed.contains(key) },
-      set: { if $0 { model.collapsed.remove(key) } else { model.collapsed.insert(key) } })
-  }
-}
-
 /// Asks to delete a Done session with its worktree and branch. The dialog is on ContentView.
 struct DeleteButton: View {
   @EnvironmentObject var model: BoardModel
@@ -367,85 +289,12 @@ struct DeleteButton: View {
   }
 }
 
-/// Opens the most recent Manager conversation, or starts the first one. The
-/// icon turns the Needs you color and fills while a conversation needs you,
-/// because the Inbox and the Dock badge leave the conversations out.
-struct ManagerButton: View {
-  @EnvironmentObject var model: BoardModel
-
-  var body: some View {
-    let managers = model.managers
-    let icon = ManagerIcon(managers)
-    Button {
-      model.openManager()
-    } label: {
-      Label("Manager", systemImage: icon.systemImage)
-        .foregroundStyle(icon.color)
-    }
-    .accessibilityValue(icon.value)
-    .help(tooltip(icon, managers))
-    .actionAnchor(.manager)
-  }
-
-  private func tooltip(_ icon: ManagerIcon, _ managers: [SessionSummary]) -> String {
-    switch icon {
-    case .needsMe:
-      guard let waiting = model.waitingManager, let reason = ChatMark(waiting).needsMeReason else {
-        return AppShortcut.openManager.help("A Manager conversation needs you")
-      }
-      return AppShortcut.openManager.help("\(waiting.name) needs you: \(reason)")
-    case .unread: return AppShortcut.openManager.help("A Manager conversation has unread replies")
-    case .outline:
-      return managers.isEmpty
-        ? AppShortcut.openManager.help("Start a session that manages the others through sb")
-        : AppShortcut.openManager.help("Open the latest Manager conversation")
-    }
-  }
-}
-
-/// How the toolbar's Manager icon looks: orange while a conversation waits on
-/// the user, blue while one has unread replies, and an outline otherwise.
-enum ManagerIcon: Equatable {
-  case needsMe, unread, outline
-
-  init(_ managers: [SessionSummary]) {
-    let marks = managers.map(ChatMark.init)
-    if marks.contains(where: { $0.needsMeReason != nil }) {
-      self = .needsMe
-    } else if marks.contains(where: { if case .unread = $0 { true } else { false } }) {
-      self = .unread
-    } else {
-      self = .outline
-    }
-  }
-
-  var systemImage: String {
-    self == .outline ? "person.crop.circle.badge.checkmark" : "person.crop.circle.fill.badge.checkmark"
-  }
-
-  var color: Color {
-    switch self {
-    case .needsMe: AttentionState.needsYou.color
-    case .unread: .accentColor
-    case .outline: .primary
-    }
-  }
-
-  var value: String {
-    switch self {
-    case .needsMe: AttentionState.needsYou.title
-    case .unread: "Unread replies"
-    case .outline: ""
-    }
-  }
-}
-
 extension PRSummary {
   var numberLabel: String { "#\(number)" }
   var tooltip: String { "\(status.rawValue)\(queuePhrase.map { ", \($0)" } ?? "") · \(repo): \(title)" }
 }
 
-/// A session in the sidebar, in two lines: its name and age, then its repo, its question, its worst problem, and its
+/// A session in the Sessions list, in two lines: its name and age, then its repo, its question, its worst problem, and its
 /// PR number.
 struct SessionRow: View {
   @Environment(\.sessionNames) private var names
@@ -556,8 +405,7 @@ struct BoardView: View {
   @State private var boardGeometry = BoardGeometry()
   static let contentSpace = "board-content"
   static let columnWidth: CGFloat = 200
-  /// Five columns at this width fit beside a sidebar of `ContentView.sidebarIdealWidth` in a 1024 pt window.
-  /// A wider sidebar leaves too little room. The Board then scrolls sideways.
+  /// Five columns at this width fit beside the rail at the window's least width.
   static let minColumnWidth: CGFloat = 120
   static let maxColumnWidth: CGFloat = 280
   static let columnSpacing: CGFloat = 12
@@ -709,7 +557,7 @@ struct BoardView: View {
                 .padding(.vertical, 4)
                 // The pinned header hides the cards that scroll under it. Its fill also covers the Board's padding
                 // beside it. The Board draws no background of its own. The window's color shows around the header.
-                .background { Color(nsColor: .windowBackgroundColor).padding(.horizontal, -Self.boardPadding) }
+                .background { Surface.detail.padding(.horizontal, -Self.boardPadding) }
                 .onGeometryChange(for: CGRect.self) {
                   $0.frame(in: .named(Self.contentSpace))
                 } action: {

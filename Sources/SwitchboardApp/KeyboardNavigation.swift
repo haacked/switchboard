@@ -44,7 +44,7 @@ enum TextInput {
 
 /// The list that ⌘L focuses.
 enum ListFocus: Equatable {
-  case sidebar, inbox, board, issues, loops, selfDriving
+  case inbox, sessions, board, chats, issues, loops, selfDriving
   case source(String)
 }
 
@@ -134,11 +134,18 @@ extension View {
   func takesListFocus(_ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel) -> some View {
     onChange(of: model.listFocusRequests) {
       guard model.listFocusTarget == list else { return }
-      // A terminal is an AppKit first responder that SwiftUI's focus state does not track. The state can
-      // therefore still read true while the terminal has the keys, and setting it to true again does nothing.
-      NSApp.keyWindow?.makeFirstResponder(nil)
-      focused.wrappedValue = false
-      DispatchQueue.main.async { focused.wrappedValue = true }
+      focused.take()
     }
+  }
+}
+
+extension FocusState<Bool>.Binding {
+  /// Moves the keyboard focus to the view.
+  @MainActor func take() {
+    // A terminal is an AppKit first responder that SwiftUI's focus state does not track. The state can
+    // therefore still read true while the terminal has the keys, and setting it to true again does nothing.
+    NSApp.keyWindow?.makeFirstResponder(nil)
+    wrappedValue = false
+    DispatchQueue.main.async { wrappedValue = true }
   }
 }

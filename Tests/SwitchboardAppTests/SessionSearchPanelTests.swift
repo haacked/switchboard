@@ -121,12 +121,12 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
 
   @Test func expandsTheCollapsedSectionOfTheSession() throws {
     let model = appliedModel([workSession("a")], followups: [unstartedFollowup("f")])
-    try #require(!model.sidebarOrder.contains("f"))
+    try #require(!model.listedIDs.contains("f"))
 
     model.openFromSearch("f")
 
     #expect(model.selection == "f")
-    #expect(model.sidebarOrder.contains("f"))
+    #expect(model.listedIDs.contains("f"))
   }
 
   @Test func expandsOnlyTheSectionOfTheSession() {
@@ -185,7 +185,7 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
 
     #expect(model.selection == "c")
     #expect(model.collapsed == [.state(.notStarted)])
-    #expect(model.sidebarOrder.contains("c"))
+    #expect(model.listedIDs.contains("c"))
   }
 
   @Test func selectsADocketRow() {
@@ -242,7 +242,7 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
     model.openFromSearch("a")
 
     #expect(model.listFocusRequests == requests + 1)
-    #expect(model.listFocusTarget == .sidebar)
+    #expect(model.listFocusTarget == .sessions)
   }
 
   /// A sheet does not block the menu bar, so the commands that open a sheet are off while `presentingSheet` is true.

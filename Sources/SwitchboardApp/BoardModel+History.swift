@@ -5,7 +5,11 @@ struct NavLocation: Hashable {
   enum Place: Hashable {
     /// The Inbox with its current item.
     case inbox(String?)
+    /// The Sessions list with no session selected.
+    case sessions
     case board
+    /// The Chats list with no conversation selected.
+    case chats
     case issues
     case loops
     case selfDriving
@@ -16,7 +20,9 @@ struct NavLocation: Hashable {
     var mainView: MainView? {
       switch self {
       case .inbox: .inbox
+      case .sessions: .sessions
       case .board: .board
+      case .chats: .chats
       case .issues: .issues
       case .loops: .loops
       case .selfDriving: .selfDriving
@@ -47,7 +53,9 @@ extension BoardModel {
       return NavLocation(place: .session(selection), terminal: false)
     }
     switch mainView {
+    case .sessions: return NavLocation(place: .sessions, terminal: false)
     case .board: return NavLocation(place: .board, terminal: false)
+    case .chats: return NavLocation(place: .chats, terminal: false)
     case .issues: return NavLocation(place: .issues, terminal: false)
     case .loops: return NavLocation(place: .loops, terminal: false)
     case .selfDriving: return NavLocation(place: .selfDriving, terminal: false)
@@ -61,7 +69,7 @@ extension BoardModel {
 
   /// Maps a location to the place it shows now, or nil when its session is removed or the filter hides
   /// it. A hidden session counts as unavailable, because selecting it would widen the filter. So is a main view that
-  /// the picker doesn't offer.
+  /// the rail doesn't offer.
   func resolver() -> (NavLocation) -> NavLocation? {
     let shown = Set(board.map(\.id))
     let pending = pendingSelection
@@ -71,7 +79,7 @@ extension BoardModel {
     return { location in
       if let view = location.place.mainView, !views.contains(view) { return nil }
       switch location.place {
-      case .board, .issues, .loops, .selfDriving, .source:
+      case .sessions, .board, .chats, .issues, .loops, .selfDriving, .source:
         return NavLocation(place: location.place, terminal: false)
       case .inbox(let item):
         let current = item.flatMap { inbox.contains($0) ? $0 : nil } ?? first
@@ -122,7 +130,7 @@ extension BoardModel {
   func goBack() { go(.back) }
   func goForward() { go(.forward) }
 
-  /// The menu, the toolbar, the mouse buttons, and swipes all call this to go back or forward. `input` names
+  /// The menu, the title bar's buttons, the mouse buttons, and swipes all call this to go back or forward. `input` names
   /// the input when the caller holds the event, as the mouse and swipe handler does.
   func go(_ direction: NavDirection, input: String? = nil) {
     track(direction == .back ? .back : .forward, input: input) {
@@ -154,7 +162,7 @@ extension BoardModel {
       inboxFocus = item
       showingTerminal = location.terminal
       inboxJumps += 1
-    case .board, .issues, .loops, .selfDriving, .source:
+    case .sessions, .board, .chats, .issues, .loops, .selfDriving, .source:
       break
     }
   }
@@ -168,7 +176,8 @@ extension BoardModel {
       let title = tab(.inbox).title
       text = name(item).map { "\(title): \($0)" } ?? title
     case .session(let id): text = name(id) ?? id
-    case .board, .issues, .loops, .selfDriving, .source: text = location.place.mainView.map { tab($0).title } ?? ""
+    case .sessions, .board, .chats, .issues, .loops, .selfDriving, .source:
+      text = location.place.mainView.map { tab($0).title } ?? ""
     }
     return location.terminal ? "\(text) (terminal)" : text
   }

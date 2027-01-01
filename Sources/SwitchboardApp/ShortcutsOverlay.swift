@@ -19,7 +19,7 @@ extension BoardModel {
     switch mainView {
     case .inbox: return always + [.inboxDecisions] + (terminal.isEmpty ? [.messageField] : terminal)
     case .board: return always + [.board]
-    case .issues, .loops, .selfDriving, .source: return always
+    case .sessions, .chats, .issues, .loops, .selfDriving, .source: return always
     }
   }
 

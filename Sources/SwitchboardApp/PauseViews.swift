@@ -31,7 +31,7 @@ enum GroupPause {
 struct PauseMenuItems: View {
   @EnvironmentObject var model: BoardModel
   let id: String
-  /// The menu's icon. A toolbar draws the icon in place of the title.
+  /// The menu's icon. The session header draws the icon in place of the title.
   var systemImage: String?
 
   var body: some View {
@@ -238,7 +238,7 @@ struct PauseDueActions: View {
   }
 }
 
-/// The Resume button on the Board card or the sidebar row of a paused session, and on the Board card of one whose
+/// The Resume button on the Board card or the Sessions list row of a paused session, and on the Board card of one whose
 /// worktree waits for a resume.
 struct ResumeButton: View {
   @EnvironmentObject var model: BoardModel

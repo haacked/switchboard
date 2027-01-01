@@ -1,17 +1,43 @@
 import SwiftUI
 import SwitchboardCore
 
+/// The lists of the list column whose rows select a session.
+enum SessionList: Hashable, CaseIterable {
+  case sessions, chats
+
+  /// The list that holds `session`.
+  init(_ session: SessionSummary) { self = session.kind.isConversation ? .chats : .sessions }
+
+  init?(_ view: MainView) {
+    guard let list = Self.allCases.first(where: { $0.view == view }) else { return nil }
+    self = list
+  }
+
+  var view: MainView {
+    switch self {
+    case .sessions: .sessions
+    case .chats: .chats
+    }
+  }
+}
+
 extension BoardModel {
-  /// The sidebar's `List(selection:)`. It shows `multiSelection` while that holds two or more ids, and the set
+  /// The `List(selection:)` of `list`. It shows `multiSelection` while that holds two or more ids, and the set
   /// of `selection` otherwise. A Board selection of one card does not show. A click on a row that already shows
   /// as the only selected one changes nothing, so the setter would not run and the row would not open. A set
   /// with two or more ids replaces `multiSelection` and leaves `selection` alone, so it records no history. A
   /// set with one id or none ends the multi-selection and sets `selection`. The Operator row never joins a
-  /// multi-selection. Its placeholder, which shows before sbd creates the chat, asks sbd for the chat.
-  var sidebarSelection: Binding<Set<String>> {
+  /// multi-selection. Its placeholder, which shows before sbd creates the chat, asks sbd for the chat. A list that the
+  /// window hides keeps the session that was selected there last, because a list scrolls to a selection that changes.
+  /// It changes no selection. An empty set leaves the list up with nothing selected.
+  func selection(in list: SessionList) -> Binding<Set<String>> {
     Binding(
-      get: { self.showsMultiSelection ? self.multiSelection : Set(self.selection.map { [$0] } ?? []) },
+      get: {
+        guard self.shownView == list.view else { return Set(self.lastSelection[list].map { [$0] } ?? []) }
+        return self.showsMultiSelection ? self.multiSelection : Set(self.selection.map { [$0] } ?? [])
+      },
       set: { selected in
+        guard self.shownView == list.view else { return }
         if selected == [Self.operatorRowPlaceholder] {
           self.openOperatorChat()
           return
@@ -22,7 +48,12 @@ extension BoardModel {
           return
         }
         if !self.multiSelection.isEmpty { self.multiSelection = [] }
-        if self.selection != ids.first { self.selection = ids.first }
+        guard self.selection != ids.first else { return }
+        self.navigate {
+          self.mainView = list.view
+          self.selection = ids.first
+        }
+        if ids.isEmpty { self.lastSelection[list] = nil }
       })
   }
 
@@ -31,8 +62,8 @@ extension BoardModel {
   /// Whether the detail pane shows `MultiSelectionView`. The Board shows its own selection in place.
   var showsMultiSelectionPane: Bool { showsMultiSelection && visibleView != .board }
 
-  /// The multi-selected sessions in the order the sidebar lists them. It includes rows in collapsed sections
-  /// and rows that the sidebar's search field hides, because the Board selects cards that the field hides.
+  /// The multi-selected sessions in the order that their lists show them. It includes rows in collapsed sections
+  /// and rows that the search field hides, because the Board selects cards that the field hides.
   var multiSelected: [SessionSummary] { sidebarRows.filter { multiSelection.contains($0.id) } }
 
   /// The number of multi-selected sessions that a work-scope plan can delete. sbd skips the others.
@@ -45,8 +76,8 @@ extension BoardModel {
 
   /// Sets `multiSelection` to `ids`, the ids that are still listed after a refresh or a filter change. With
   /// `onBoard`, the Board showed before the refresh, so `ids` stay its selection and `selection` stays nil,
-  /// which keeps the Board showing. Otherwise one id left becomes `selection`, as the sidebar's set with one id
-  /// makes it. With two or more left and no `selection`, the first of them in the sidebar becomes `selection`
+  /// which keeps the Board showing. Otherwise one id left becomes `selection`, as a list's set with one id
+  /// makes it. With two or more left and no `selection`, the first of them in list order becomes `selection`
   /// first, because setting `selection` empties `multiSelection`. History and the Session menu then still have
   /// a session.
   func keepMultiSelection(_ ids: Set<String>, onBoard: Bool) {
@@ -66,7 +97,7 @@ extension BoardModel {
   }
 }
 
-/// The detail pane while the sidebar selects two or more sessions.
+/// The detail pane while a list selects two or more sessions.
 struct MultiSelectionView: View {
   @EnvironmentObject var model: BoardModel
 

@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// A list on the left and the current item's detail on the right, as the Inbox, Issues, and Loops show them. A drag on
+/// A list on the left and the current item's detail on the right, as the window, Issues, and Loops show them. A drag on
 /// the divider sets the list's width, which the app keeps under `widthKey` across view switches and relaunches.
 ///
-/// It is not an `HSplitView`, because that split saves no divider position and its divider runs up through the
-/// toolbar. This divider stays inside the safe area, so it ends at the toolbar.
+/// It is not an `HSplitView`, because that split saves no divider position.
 struct ListDetailSplit<ListContent: View, Detail: View>: View {
   static var listMinWidth: CGFloat { 200 }
   static var listIdealWidth: CGFloat { 280 }
@@ -34,18 +33,20 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
   private let listMin: CGFloat
   private let listIdeal: CGFloat
   private let detailMin: CGFloat
+  private let showsDivider: Bool
   private let list: () -> ListContent
   private let detail: () -> Detail
 
   init(
     widthKey: String, listMin: CGFloat = Self.listMinWidth, listIdeal: CGFloat = Self.listIdealWidth,
-    detailMin: CGFloat = Self.detailMinWidth, @ViewBuilder list: @escaping () -> ListContent,
-    @ViewBuilder detail: @escaping () -> Detail
+    detailMin: CGFloat = Self.detailMinWidth, showsDivider: Bool = true,
+    @ViewBuilder list: @escaping () -> ListContent, @ViewBuilder detail: @escaping () -> Detail
   ) {
     _stored = AppStorage(widthKey)
     self.listMin = listMin
     self.listIdeal = listIdeal
     self.detailMin = detailMin
+    self.showsDivider = showsDivider
     self.list = list
     self.detail = detail
   }
@@ -74,6 +75,7 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
 
   private func divider(base: CGFloat, width: CGFloat) -> some View {
     Divider()
+      .opacity(showsDivider ? 1 : 0)
       .frame(width: Self.dividerWidth)
       .overlay {
         Color.clear
@@ -165,7 +167,7 @@ struct ListRefreshButton: View {
 }
 
 /// A list section's title and its count, above the section's rows. A section that collapses shows a chevron. The
-/// count sits at the trailing edge, as in the sidebar's section headers, and a zero count does not show.
+/// count sits at the trailing edge, as in the Sessions list's section headers, and a zero count does not show.
 struct ListSectionHeader: View {
   let title: String
   let count: Int
@@ -257,6 +259,8 @@ extension View {
         return .handled
       }
       .takesListFocus(list, focused, model: model)
-      .onAppear { focused.wrappedValue = true }
+      .onChange(of: model.listFocusTarget == list, initial: true) { _, shows in
+        if shows { focused.take() }
+      }
   }
 }

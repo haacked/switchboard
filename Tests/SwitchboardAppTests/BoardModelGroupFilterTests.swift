@@ -869,6 +869,6 @@ let everyGroupShape = [
     let model = model(GroupFilter(keys: ["g3"]), list, followups: nil)
 
     #expect(model.filterHidesAllWork)
-    #expect(!model.sidebarIsEmpty)
+    #expect(!model.sessionsListIsEmpty)
   }
 }

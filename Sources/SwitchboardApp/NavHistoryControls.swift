@@ -2,29 +2,6 @@ import AppKit
 import SwiftUI
 import SwitchboardCore
 
-/// The toolbar's Back, Forward, and Recent Places buttons. Each is its own toolbar item, so the toolbar spaces them as
-/// it spaces its other buttons.
-struct NavHistoryControls: ToolbarContent {
-  /// Gets the trailing edge of Recent Places, the last of the three, in window coordinates each time it moves in the
-  /// toolbar.
-  let onEndChange: (CGFloat) -> Void
-
-  var body: some ToolbarContent {
-    ToolbarItem(placement: .navigation) { NavButton(direction: .back) }
-    ToolbarItem(placement: .navigation) { NavButton(direction: .forward) }
-    ToolbarItem(placement: .navigation) {
-      RecentPlacesButton()
-        .onGeometryChange(for: CGRect.self) {
-          $0.frame(in: .global)
-        } action: {
-          // In the toolbar's overflow menu, the button's frame starts at about 0. In the toolbar, two buttons as wide
-          // as this one come before it.
-          if $0.minX >= 2 * $0.width { onEndChange($0.maxX) }
-        }
-    }
-  }
-}
-
 struct NavButton: View {
   @EnvironmentObject var model: BoardModel
   let direction: NavDirection
@@ -32,14 +9,14 @@ struct NavButton: View {
   var body: some View {
     switch direction {
     case .back:
-      ToolbarIconButton(
+      TitleBarButton(
         title: "Back", icon: "arrow.left", help: AppShortcut.back.help("Back"), id: .back,
         enabled: model.canGoBack
       ) {
         model.goBack()
       }
     case .forward:
-      ToolbarIconButton(
+      TitleBarButton(
         title: "Forward", icon: "arrow.right", help: AppShortcut.forward.help("Forward"), id: .forward,
         enabled: model.canGoForward
       ) {
@@ -54,7 +31,7 @@ struct RecentPlacesButton: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
-    ToolbarIconButton(
+    TitleBarButton(
       title: "Recent Places", icon: "clock", help: AppShortcut.showRecentPlaces.help("Recent places"),
       id: .recentPlaces, enabled: model.hasRecentPlaces
     ) {
@@ -64,8 +41,8 @@ struct RecentPlacesButton: View {
   }
 }
 
-/// A toolbar button that shows only its icon.
-struct ToolbarIconButton: View {
+/// A button in the title bar's row that shows only its icon.
+struct TitleBarButton: View {
   let title: String
   let icon: String
   let help: String
@@ -75,7 +52,6 @@ struct ToolbarIconButton: View {
 
   var body: some View {
     Button(action: action) { Label(title, systemImage: icon) }
-      .labelStyle(.iconOnly)
       .help(help)
       .accessibilityIdentifier(id.rawValue)
       .actionAnchor(id)
@@ -83,7 +59,7 @@ struct ToolbarIconButton: View {
   }
 }
 
-/// A row that goes to a place, in the popover of a toolbar button.
+/// A row that goes to a place, in the popover of a button.
 struct PlaceRow<Icon: View>: View {
   let title: String
   let action: () -> Void

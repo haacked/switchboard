@@ -35,18 +35,18 @@ import Testing
     #expect(BoardView.fittedColumnWidth(available: 4000, columns: 5) == BoardView.maxColumnWidth)
   }
 
-  @Test func fitsEveryColumnInA1024PointWindow() {
-    let available = 1024 - ContentView.sidebarIdealWidth
+  @Test func fitsEveryColumnInTheNarrowestWindow() {
+    let available = ContentView.windowMinWidth - Rail.width - WindowShell.sheetMargin
     let width = BoardView.fittedColumnWidth(available: available, columns: 5)
 
     #expect(drawnWidth(width) <= available + 0.01)
   }
 
   @Test func fitsEveryColumnInTheDefaultWindow() {
-    // The default 1,400 pt window leaves about 1,090 pt for the Board beside a 300 pt sidebar.
-    // A legacy vertical scroller takes its width out of those 1,090 pt.
+    // The default 1,400 pt window leaves 1,332 pt for the Board beside the rail. A legacy vertical scroller takes its
+    // width out of them.
     #expect(BoardView.legacyScrollerWidth > 0)
-    #expect(drawnWidth(BoardView.fittedColumnWidth(available: 1090, columns: 5)) <= 1090 + 0.01)
+    #expect(drawnWidth(BoardView.fittedColumnWidth(available: 1332, columns: 5)) <= 1332 + 0.01)
   }
 
   @Test func fiveMinimumColumnsFillTheirExactWidth() {

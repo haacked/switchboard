@@ -133,18 +133,6 @@ import Testing
     #expect(model.managers.map(\.id) == ["m2", "m1"])
   }
 
-  @Test func waitingManagerIsNilWhenOnlyTheOperatorNeedsYou() {
-    let model = model([conversation("m"), operatorItem(state: .needsYou)])
-
-    #expect(model.waitingManager == nil)
-  }
-
-  @Test func waitingManagerNamesTheConversationWhenItAndTheOperatorNeedYou() {
-    let model = model([operatorItem(state: .needsYou), conversation("m", state: .needsYou)])
-
-    #expect(model.waitingManager?.id == "m")
-  }
-
   @Test func operatorSessionReturnsTheOperator() {
     let model = model([conversation("m"), needsItem("a"), operatorItem("op")])
 
