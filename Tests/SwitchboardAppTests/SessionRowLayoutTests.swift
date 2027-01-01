@@ -304,7 +304,7 @@ private func expectFull(_ part: String, _ frame: CGRect, _ full: CGRect) {
     s.issues = [bodyIssue(174, "acme/app")]
     if !hasPR { s.pr = nil }
 
-    #expect(shows("#174", s) == !hasPR)
+    #expect(shows("Issue acme/app#174", s) == !hasPR)
     #expect(shows(number, s) == hasPR)
   }
 

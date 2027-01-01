@@ -30,18 +30,19 @@ struct IssueBadge: View {
     let issues = session.issues ?? []
     if !issues.isEmpty {
       let label = Self.label(for: session)
+      let spoken = "Issue \(label)"
       Group {
         if linked, let url = Self.link(for: issues) {
-          Link(destination: url) { Text(verbatim: label) }
+          // On macOS 26 a row that combines its children for VoiceOver leaves out the label of a SwiftUI `Link`.
+          PRLink(text: label, url: url, spoken: spoken)
         } else {
-          Text(verbatim: label)
+          Text(verbatim: label).accessibilityLabel(spoken)
         }
       }
       .secondaryCaption()
       .lineLimit(1)
       .truncationMode(.middle)
       .help(Self.tooltip(for: session))
-      .accessibilityLabel("Issue \(label)")
     }
   }
 }

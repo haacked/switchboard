@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// A pull request shown as a link. A click opens `url` through the `openURL`
+/// A pull request or an issue shown as a link. A click opens `url` through the `openURL`
 /// environment action, which opens the default browser unless a caller replaces it.
 struct PRLink: View {
   let text: String
   let url: URL
+  /// What VoiceOver reads, when that is not the label of a pull request.
+  var spoken: String?
   @Environment(\.openURL) private var openURL
   @State private var hovering = false
 
@@ -19,7 +21,7 @@ struct PRLink: View {
     .buttonStyle(.plain)
     .onHover { hovering = $0 }
     .pointer(.link)
-    .accessibilityLabel(Self.accessibilityLabel(text))
+    .accessibilityLabel(spoken ?? Self.accessibilityLabel(text))
     .accessibilityAddTraits(.isLink)
     .accessibilityRemoveTraits(.isButton)
   }
