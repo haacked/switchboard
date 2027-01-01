@@ -370,8 +370,9 @@ private func settle(_ service: Service) {
 
   /// The kinds that only sbd records, a missing kind, kinds that are not strings, and other spellings of a hook.
   private static let kindsNoClaudeHookProduces: [JSON?] = [
-    "send_pending", "send_decided", "sent", "delivered", "answered", "card_closed", "dialog_closed", "stopped",
-    "exited", "running", "idle", "job", "pr", "branch", "worktree", "cleanup", "triage", "merge", "docket", "done",
+    "send_pending", "send_decided", "local_start_proposed", "local_start_claimed", "local_start_decided", "sent",
+    "delivered", "answered", "card_closed", "dialog_closed", "stopped", "exited", "running", "idle", "job", "pr",
+    "branch", "worktree", "cleanup", "triage", "merge", "docket", "done",
     "created", "started", "resumed", "wait", "note", "ack", "link_down", "link_up", "box", "reconciled", "unknown", "",
     nil, JSON.null, 7, true, ["Stop"], ["name": "Stop"], "stop", "STOP", "Stop ", " Stop", "Stop\n", "Stop\0",
     "Stop,SessionEnd", "PreCompact",

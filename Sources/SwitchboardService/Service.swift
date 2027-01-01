@@ -458,6 +458,8 @@ public final class Service {
   /// The `new` requests with a `requestId` that run now. A repeat waits on the group. Only the state queue reads and
   /// writes it.
   var startsRunning: [String: DispatchGroup] = [:]
+  /// The hosts whose `local-start-ask` runs git now. Only the state queue reads and writes it.
+  var localStartAsks: Set<SiteKey> = []
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
   /// The merge waits, as `holder wait`, whose CI reader runs on `ciReaderQueue`. Only the state queue reads and
@@ -1025,6 +1027,10 @@ public final class Service {
             promptBy: Self.promptAuthor(request.args))))
     case "spawn":
       return try .success(JSON(encoding: spawn(request.args, origin: origin)))
+    case "local-start-ask":
+      return try .success(JSON(encoding: askLocalStart(request.args, origin: origin, sender: sender)))
+    case "local-start-pending":
+      return try .success(JSON(encoding: localStartStatus(request.args, origin: origin, sender: sender)))
     case "repos":
       return try .success(JSON(encoding: knownRepos()))
     case "repo-add":
@@ -4797,6 +4803,7 @@ public final class Service {
       deferDueQuestions(now: now)
       expireGroupMessages(now: now)
       expireScriptProposals(now: now)
+      expireLocalStarts(now: now)
       readyDueFollowups(now: now)
       pollDocketsIfDue(now: now)
       pollSlackThreadsIfDue(now: now)

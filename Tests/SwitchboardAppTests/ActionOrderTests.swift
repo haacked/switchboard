@@ -892,7 +892,9 @@ private func unlockFolder(in top: String) {
     #expect(ActionOrder.Reach("send", ["session": "gone"], sessions: [work("a")]) == .any)
   }
 
-  @Test(arguments: [Card.Kind.permission, .question, .send, .script, .mcp, .trust, .account, .projectServers])
+  @Test(arguments: [
+    Card.Kind.permission, .question, .send, .script, .mcp, .trust, .account, .projectServers, .localStart,
+  ])
   func onlyAPromptsAnswerStaysInItsSession(_ kind: Card.Kind) throws {
     var s = work("a")
     var card = try cardFixture(7, session: "a", kind: .permission)

@@ -26,7 +26,7 @@ private func operatorChatWaitingOn(_ kind: Card.Kind, state: AttentionState = .n
 }
 
 /// Every kind of card that can wait on the user.
-private let everyCardKind: [Card.Kind] = [.permission, .question, .trust, .send, .mcp, .script]
+private let everyCardKind: [Card.Kind] = [.permission, .question, .trust, .send, .mcp, .script, .localStart]
 
 /// Shapes of an Operator chat that is idle or new. A row that read `state` would show Needs you for several of them.
 private let idleOrNewShapes: [Named<SessionSummary>] = {

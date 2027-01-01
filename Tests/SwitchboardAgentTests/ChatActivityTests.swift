@@ -618,12 +618,12 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   }
 
   /// A send card waits on the user to send or cancel its message, though it stays out of the Inbox.
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account])
+  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account, .localStart])
   func everyCardKindNeedsMe(_ kind: Card.Kind) {
     #expect(ChatMark.needsMe(cards: [markCard(1, kind)], openPrompt: false))
   }
 
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account])
+  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account, .localStart])
   func everyCardKindGivesTheNeedsMeMarkWithItsReason(_ kind: Card.Kind) {
     let card = markCard(1, kind)
 

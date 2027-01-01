@@ -12,7 +12,7 @@ func cards(_ a: Args) {
   if a.json { return printJSON((try? JSON(encoding: cards.map(\.card))) ?? .null) }
   if cards.isEmpty {
     print(
-      "No permission prompts, questions, project messages, folder trust prompts, account prompts, new MCP server prompts, MCP server requests, or script proposals are open."
+      "No permission prompts, questions, project messages, folder trust prompts, account prompts, new MCP server prompts, MCP server requests, script proposals, or requests to start a session on this Mac are open."
     )
     return
   }
@@ -75,6 +75,10 @@ func cards(_ a: Args) {
       if !p.reason.isEmpty { out("      reason: \(p.reason)") }
       out("      \(ScriptProposal.worktreeNote)")
       out("      allow stores the schedule, deny drops it")
+    case .localStart:
+      // `allow` starts exactly this, so all of it prints.
+      out("\(head)  start a session on this Mac")
+      for line in card.localStart?.listing ?? [] { out("      \(line)") }
     case .question:
       out("\(head)  question")
       for q in card.questions {

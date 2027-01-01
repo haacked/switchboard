@@ -70,6 +70,7 @@ struct CardView: View {
       case .projectServers: projectServers
       case .mcp: mcpRequest
       case .script: scriptProposal
+      case .localStart: Text(verbatim: Triage.capitalized(card.reason)).font(.headline)
       }
       RefusalLabel(refusal: model.cardErrors[card.id])
     }

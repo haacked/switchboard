@@ -294,7 +294,7 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
     #expect(ManagerIcon(model.managers) == .needsMe)
   }
 
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp])
+  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .localStart])
   func theIconIsNeedsMeForEveryCardKind(_ kind: Card.Kind) throws {
     let model = appliedModel([try carded(conversation("m"), kind: kind)])
 
