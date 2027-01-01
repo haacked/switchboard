@@ -6,68 +6,103 @@ struct InboxView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if !model.planProposals.isEmpty {
-        PlanProposalList(proposals: model.planProposals)
-          .appSurface(Surface.list)
-        Divider()
-      }
-      let gone = model.goneSessionDrafts
-      if !gone.isEmpty {
-        KeptDraftsStrip(drafts: gone)
-          .appSurface(Surface.list)
-        Divider()
-      }
-      sessions
-    }
-  }
-
-  @ViewBuilder
-  private var sessions: some View {
-    if model.triage.isEmpty && model.currentInboxItem == nil {
-      let hidden = model.hiddenNeedingYou
-      let hiddenKept = model.hiddenKeptText
-      let scope = model.filter.scope
-      ContentUnavailableView {
-        Label(emptyTitle, systemImage: "checkmark.circle")
-      } description: {
-        Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
-      } actions: {
-        if hidden > 0 || hiddenKept > 0 { Button("Show All") { model.showAll() } }
-        Button("Show Board") { model.show(.board) }
-      }
-    } else {
-      ListDetailSplit(widthKey: "listWidth.inbox") {
-        // The list stays mounted under the empty state. A new list would take the focus from the detail's message
-        // field when an item arrives, and ⌘L would have no list to focus.
-        TriageList()
-          .appSurface(Surface.list)
-          .overlay {
-            if model.inboxRows.isEmpty {
-              ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle")
-            }
-          }
-      } detail: {
-        if let id = model.currentInboxItem, let session = model.sessions.first(where: { $0.id == id }) {
-          VStack(spacing: 0) {
-            // The detail keeps an answered item while Claude works on it, so the banner says that it left the list.
-            if model.leftInboxItem != nil {
-              LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
-                .appSurface(Surface.detail)
-              Divider()
-            }
-            TriageDetail(session: session).id(session.id)
-          }
-        } else {
-          ContentUnavailableView("Select an item", systemImage: "tray")
+      InboxNotices()
+      if model.inboxIsEmpty {
+        InboxEmptyView()
+      } else {
+        ListDetailSplit(widthKey: "listWidth.inbox") {
+          InboxList()
+        } detail: {
+          InboxDetail()
         }
       }
     }
   }
+}
 
-  private var emptyTitle: String {
-    Self.emptyTitle(
-      hiddenNeedingYou: model.hiddenNeedingYou, hiddenKeptText: model.hiddenKeptText, scope: model.filter.scope,
-      hasPlanProposals: !model.planProposals.isEmpty)
+extension BoardModel {
+  /// True when the Inbox lists nothing and shows no item that left the list.
+  var inboxIsEmpty: Bool { triage.isEmpty && currentInboxItem == nil }
+
+  fileprivate var inboxEmptyTitle: String {
+    InboxEmptyView.emptyTitle(
+      hiddenNeedingYou: hiddenNeedingYou, hiddenKeptText: hiddenKeptText, scope: filter.scope,
+      hasPlanProposals: !planProposals.isEmpty)
+  }
+}
+
+/// The project chats' plan proposals, and the text that the user typed for sessions that are gone.
+struct InboxNotices: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    if !model.planProposals.isEmpty {
+      PlanProposalList(proposals: model.planProposals)
+        .appSurface(Surface.list)
+      Divider()
+    }
+    let gone = model.goneSessionDrafts
+    if !gone.isEmpty {
+      KeptDraftsStrip(drafts: gone)
+        .appSurface(Surface.list)
+      Divider()
+    }
+  }
+}
+
+/// The Inbox's items. The list stays mounted while it is empty. A new list would take the focus from the detail's
+/// message field when an item arrives, and ⌘L would have no list to focus.
+struct InboxList: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    TriageList()
+      .appSurface(Surface.list)
+      .overlay {
+        if model.inboxRows.isEmpty {
+          ContentUnavailableView(model.inboxEmptyTitle, systemImage: "checkmark.circle")
+        }
+      }
+  }
+}
+
+/// The current Inbox item.
+struct InboxDetail: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    if let id = model.currentInboxItem, let session = model.sessions.first(where: { $0.id == id }) {
+      VStack(spacing: 0) {
+        // The detail keeps an answered item while Claude works on it, so the banner says that it left the list.
+        if model.leftInboxItem != nil {
+          LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
+            .appSurface(Surface.detail)
+          Divider()
+        }
+        TriageDetail(session: session).id(session.id)
+      }
+    } else {
+      ContentUnavailableView("Select an item", systemImage: "tray")
+    }
+  }
+}
+
+/// What the Inbox shows when `BoardModel.inboxIsEmpty` is true.
+struct InboxEmptyView: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    let hidden = model.hiddenNeedingYou
+    let hiddenKept = model.hiddenKeptText
+    let scope = model.filter.scope
+    ContentUnavailableView {
+      Label(model.inboxEmptyTitle, systemImage: "checkmark.circle")
+    } description: {
+      Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
+    } actions: {
+      if hidden > 0 || hiddenKept > 0 { Button("Show All") { model.showAll() } }
+      Button("Show Board") { model.show(.board) }
+    }
   }
 
   /// The empty Inbox's title. It adds "in these orgs", "in these projects", or "in these orgs and projects" when the

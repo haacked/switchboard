@@ -18,40 +18,55 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
   /// The list's width for a stored width, or the ideal width when nothing is stored. It stays between the list's
   /// minimum and maximum. It leaves the detail its minimum in a split `available` points wide. An `available` of 0
   /// means that the split has not been measured yet. Only the list's own bounds apply then.
-  static func listWidth(stored: CGFloat?, available: CGFloat) -> CGFloat {
+  static func listWidth(
+    stored: CGFloat?, available: CGFloat, listMin: CGFloat = listMinWidth, listIdeal: CGFloat = listIdealWidth,
+    detailMin: CGFloat = detailMinWidth
+  ) -> CGFloat {
     var upper = listMaxWidth
-    if available > 0 { upper = min(upper, available - dividerWidth - detailMinWidth) }
-    return max(listMinWidth, min(stored ?? listIdealWidth, upper))
+    if available > 0 { upper = min(upper, available - dividerWidth - detailMin) }
+    return max(listMin, min(stored ?? listIdeal, upper))
   }
 
   @AppStorage private var stored: Double?
   @State private var available: CGFloat = 0
   /// How far the current drag has moved the divider. The stored width changes only when the drag ends.
   @GestureState private var dragOffset: CGFloat = 0
+  private let listMin: CGFloat
+  private let listIdeal: CGFloat
+  private let detailMin: CGFloat
   private let list: () -> ListContent
   private let detail: () -> Detail
 
   init(
-    widthKey: String, @ViewBuilder list: @escaping () -> ListContent, @ViewBuilder detail: @escaping () -> Detail
+    widthKey: String, listMin: CGFloat = Self.listMinWidth, listIdeal: CGFloat = Self.listIdealWidth,
+    detailMin: CGFloat = Self.detailMinWidth, @ViewBuilder list: @escaping () -> ListContent,
+    @ViewBuilder detail: @escaping () -> Detail
   ) {
     _stored = AppStorage(widthKey)
+    self.listMin = listMin
+    self.listIdeal = listIdeal
+    self.detailMin = detailMin
     self.list = list
     self.detail = detail
   }
 
+  private func listWidth(_ stored: CGFloat?) -> CGFloat {
+    Self.listWidth(stored: stored, available: available, listMin: listMin, listIdeal: listIdeal, detailMin: detailMin)
+  }
+
   var body: some View {
-    let base = Self.listWidth(stored: stored.map { CGFloat($0) }, available: available)
-    let width = Self.listWidth(stored: base + dragOffset, available: available)
+    let base = listWidth(stored.map { CGFloat($0) })
+    let width = listWidth(base + dragOffset)
     HStack(spacing: 0) {
       list().frame(width: width)
       // The detail comes later in the stack. Without the z-index, the detail covers the right part of the drag area.
       divider(base: base, width: width).zIndex(1)
-      detail().frame(minWidth: Self.detailMinWidth, maxWidth: .infinity, maxHeight: .infinity)
+      detail().frame(minWidth: detailMin, maxWidth: .infinity, maxHeight: .infinity)
     }
-    .frame(minWidth: Self.listMinWidth + Self.dividerWidth + Self.detailMinWidth)
+    .frame(minWidth: listMin + Self.dividerWidth + detailMin)
     // A split at least this wide gives the list its maximum. Wider widths need no new layout.
     .onGeometryChange(for: CGFloat.self) {
-      min($0.size.width, Self.listMaxWidth + Self.dividerWidth + Self.detailMinWidth)
+      min($0.size.width, Self.listMaxWidth + Self.dividerWidth + detailMin)
     } action: {
       available = $0
     }
@@ -68,14 +83,14 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
           .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
               .updating($dragOffset) { drag, offset, _ in offset = drag.translation.width }
-              .onEnded { drag in store(Self.listWidth(stored: base + drag.translation.width, available: available)) })
+              .onEnded { drag in store(listWidth(base + drag.translation.width)) })
       }
       .accessibilityElement()
       .accessibilityLabel("List width")
       .accessibilityValue("\(Int(width)) points")
       .accessibilityAdjustableAction { direction in
         let step = direction == .increment ? Self.accessibilityStep : -Self.accessibilityStep
-        store(Self.listWidth(stored: width + step, available: available))
+        store(listWidth(width + step))
       }
   }
 

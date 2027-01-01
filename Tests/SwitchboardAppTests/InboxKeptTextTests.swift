@@ -316,6 +316,6 @@ private func inbox(_ model: BoardModel) -> HostedView {
     (1, 2, "1 session in an org the filter hides needs you."),
   ])
   func theEmptyMessageNamesHiddenKeptTextAfterSessionsThatNeedYou(_ needing: Int, _ kept: Int, _ text: String) {
-    #expect(InboxView.emptyMessage(hiddenNeedingYou: needing, hiddenKeptText: kept, scope: .orgs) == text)
+    #expect(InboxEmptyView.emptyMessage(hiddenNeedingYou: needing, hiddenKeptText: kept, scope: .orgs) == text)
   }
 }

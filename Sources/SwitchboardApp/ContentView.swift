@@ -109,6 +109,7 @@ struct ContentView: View {
       } message: { offer in
         Text(model.sessionNames.replacingIDs(in: offer.message))
       }
+      .background { AccountChangeDialogs() }
       .detailToolbarBackground()
       .mainToolbar(showsImport: model.shownSession == nil)
     }
@@ -186,6 +187,28 @@ struct ContentView: View {
     .sheet(model, presenting: \.loopOutput) { LoopOutputSheet(output: $0, schedule: model.schedule($0.schedule)) }
     .extensionApprovalSheet(model, for: .popover)
     .inlineLinks(model)
+  }
+}
+
+/// The sheet and the dialog that ask before a session's account changes. They have a view of their own, because two
+/// dialogs on one view can hide each other.
+private struct AccountChangeDialogs: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    Color.clear
+      .sheet(item: $model.switchingAccount) {
+        AccountSwitchSheet(change: $0).environmentObject(model)
+      }
+      .confirmationDialog(
+        model.confirmingAccountMove?.title ?? "", isPresented: model.isPresent(\.confirmingAccountMove),
+        presenting: model.confirmingAccountMove
+      ) { move in
+        Button(move.button) { model.confirmAccountMove(move) }
+        Button("Cancel", role: .cancel) {}
+      } message: { move in
+        Text(move.message)
+      }
   }
 }
 
@@ -281,18 +304,6 @@ struct Sidebar: View {
       return .handled
     }
     .takesListFocus(.sidebar, $focused, model: model)
-    .sheet(item: $model.switchingAccount) {
-      AccountSwitchSheet(change: $0).environmentObject(model)
-    }
-    .confirmationDialog(
-      model.confirmingAccountMove?.title ?? "", isPresented: model.isPresent(\.confirmingAccountMove),
-      presenting: model.confirmingAccountMove
-    ) { move in
-      Button(move.button) { model.confirmAccountMove(move) }
-      Button("Cancel", role: .cancel) {}
-    } message: { move in
-      Text(move.message)
-    }
     // The overlay comes before the bottom safe area inset, so the empty state fills only the space above it and
     // never covers New Project.
     .overlay {
