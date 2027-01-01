@@ -25,7 +25,6 @@ extension BoardModel {
       navigate { mainView = view }
     } else if let list = SessionList(view), let kept = keptSelection(in: list) {
       navigate {
-        // The selection changes first, so that it leaves the view that shows now.
         selection = kept.id
         mainView = view
         if !kept.rows.isEmpty { setMultiSelection(kept.rows) }

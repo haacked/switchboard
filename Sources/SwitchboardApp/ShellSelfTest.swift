@@ -42,8 +42,9 @@ import SwitchboardCore
   /// `min` stands for the least width or height that the app allows. It
   /// stops AppKit from saving the window's frame until `width restore` puts the frame from before the first `width`
   /// back. It reports `width <content width>`, and `width restore` reports `restored`. The window takes the height
-  /// that the app allows only after the command, so `width reached` then reports `reached`, or the window's size when
-  /// that is not the size that the last `width` asked for. `anchors <prefix>
+  /// that the app allows only after the command, so `width reached` then reports `reached` and the window's size, or
+  /// only the size when that is not the size that the last `width` asked for. A height that is not a finite number reports
+  /// `no height`. `anchors <prefix>
   /// [<container>]` scrolls each click anchor whose name starts with the prefix into view, in every visible window, and
   /// reports `none` or the sorted names joined by commas, each followed by `:in` when the anchor lies inside its
   /// window's content and inside the container anchor's frame, else `:out`. `click-anchor <name>` clicks the view
@@ -682,11 +683,11 @@ import SwitchboardCore
       if arg == "reached" {
         let size = window.contentView?.frame.size ?? .zero
         guard let asked, Int(size.width) != Int(asked.width) || Int(size.height) != Int(asked.height ?? size.height)
-        else { return "reached" }
+        else { return "reached \(Int(size.width))x\(Int(size.height))" }
         let height = asked.height.map { "\(Int($0))" } ?? "its height"
         return "\(Int(size.width))x\(Int(size.height)) where it asked for \(Int(asked.width))x\(height)"
       }
-      let size = arg.split(separator: "x").map(String.init)
+      let size = arg.split(separator: "x", omittingEmptySubsequences: false).map(String.init)
       guard let first = size.first, let width = first == "min" ? Double(ContentView.windowMinWidth) : Double(first),
         width > 0
       else { return "no width" }
@@ -696,12 +697,16 @@ import SwitchboardCore
         window.setFrameAutosaveName("")
       }
       let current = window.contentView?.frame.height ?? window.frame.height
-      let height: Double? =
-        switch size.dropFirst().first {
-        // The content view lies under the title bar, and the app's lowest height counts from the title bar down.
-        case "min": Double(ContentView.windowMinHeight + current - window.contentLayoutRect.height)
-        case let height: height.flatMap(Double.init)
-        }
+      let height: Double?
+      switch size.dropFirst().first {
+      // The content view lies under the title bar, and the app's lowest height counts from the title bar down.
+      case "min":
+        height = Double(ContentView.windowMinHeight + current - window.contentLayoutRect.height)
+      case let text?:
+        guard let points = Double(text), points.isFinite else { return "no height" }
+        height = points
+      case nil: height = nil
+      }
       Self.asked = (width, height)
       window.setContentSize(NSSize(width: width, height: height ?? current))
       window.contentView?.layoutSubtreeIfNeeded()

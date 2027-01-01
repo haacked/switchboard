@@ -367,15 +367,19 @@ more_offers() { # <action…>
   wait_for 10 action_pressed action-more || fail "the app could not press ⋯ again: $result"
 }
 
+# Asks for a window size, and leaves `reached <width>x<height>` in `result` when the window got it.
+sized() { # <width> [height]
+  result=$(app width "$1${2:+x$2}")
+  [ "$result" = "width $1" ] || return 1
+  # The window takes a height that the app allows only after the command.
+  result=$(app width reached)
+  [[ $result == "reached "* ]]
+}
+
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
 pinned() { # [width] [height], 1024 pt wide by default. `min` is the lowest height that the app
   # allows. Without a height, the window keeps its own.
-  local width=${1:-1024}
-  result=$(app width "$width${2:+x$2}")
-  [ "$result" = "width $width" ] || fail "the app could not pin the window to $width pt: $result"
-  # The window takes a height that the app allows only after the command.
-  result=$(app width reached)
-  [ "$result" = reached ] || fail "the window did not get the size that the check asked for: $result"
+  sized "${1:-1024}" "${2:-}" || fail "the window did not get the size that the check asked for: $result"
 }
 
 in_inbox() { [[ "$(app where)" == inbox\(* ]]; }
@@ -1590,7 +1594,7 @@ if wants header; then check_header; fi
 
 check_rail() {
   check=rail
-  local shots="$home/shots/rail" result a b view i before item
+  local shots="$home/shots/rail" result a b view i before item lowest
   mkdir "$shots"
   echo "Checking the rail, the title bar, and what the lists keep…"
   # Sixteen sessions, and sixteen chats, scroll in a low window. An sbd of its own keeps them from
@@ -1618,9 +1622,14 @@ check_rail() {
   wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
   pinned 1024 700
   # A check in a low window is only worth its name when the window got that low.
-  app width 1024x300 >/dev/null
-  result=$(app width reached)
+  sized 1024 300 && fail "the size check took a window that is higher than the 300 pt that it asked for: $result"
   [[ $result == *" where it asked for 1024x300" ]] || fail "the app did not say that the window is higher than 300 pt: $result"
+  lowest=${result%% where*}
+  for i in 70O nan; do
+    sized 1024 "$i" && fail "the size check took $i, which is not a number, as a height: $result"
+  done
+  result=$(app width 1024x)
+  [ "$result" = "no height" ] || fail "the app took a height with no digits: $result"
   pinned 1024 700
   app select "$a" >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "the app did not select $a: $result"
@@ -1638,32 +1647,34 @@ check_rail() {
 
   # Each list keeps its selection and its place.
   pinned 1024 min
-  scrolled() { # <list>. A list scrolls to a selection that changed, so the scroll waits for that.
+  [ "$result" = "reached $lowest" ] || fail "min asked for a window that $result, where the window can be as low as $lowest"
+  # Each list gets its own offset, so a list that came back at another list's offset shows.
+  scrolled() { # <list> <offset>. A list scrolls to a selection that changed, so the scroll waits for that.
     sleep 1
-    app list-scroll 60 >/dev/null
-    wait_for 5 list_at 60 || fail "the $1 list did not scroll to 60: $result"
+    app list-scroll "$2" >/dev/null
+    wait_for 5 list_at "$2" || fail "the $1 list did not scroll to $2: $result"
   }
-  kept_place() { # <list>
+  kept_place() { # <list> <offset>
     sleep 1
-    list_at 60 || fail "the $1 list went to $result while another view showed, from 60"
+    list_at "$2" || fail "the $1 list went to $result while another view showed, from $2"
   }
-  scrolled Sessions
+  scrolled Sessions 40
   wait_for 10 pressed_tab Inbox || fail "the app could not press Inbox in the rail: $result"
   wait_for 10 in_inbox || fail "Inbox in the rail showed $(app where)"
   wait_for 5 rail_is Inbox || fail "the rail marks $result, not Inbox"
   item=$(app where)
-  scrolled Inbox
+  scrolled Inbox 60
   opens Chats chats
   app select "$b" >/dev/null
   wait_for 10 shows "session(\"$b\")" || fail "the app did not select the chat: $result"
-  scrolled Chats
+  scrolled Chats 80
   opens Board board
   opens Inbox "$item"
-  kept_place Inbox
+  kept_place Inbox 60
   opens Sessions "session(\"$a\")"
-  kept_place Sessions
+  kept_place Sessions 40
   opens Chats "session(\"$b\")"
-  kept_place Chats
+  kept_place Chats 80
   app press-anchor nav-back >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "a click on Back in the title bar did not return to $a: $result"
   app menu Go Forward >/dev/null

@@ -399,10 +399,10 @@ struct EmptyVia: Sendable, CustomTestStringConvertible {
     #expect(model.multiSelection.isEmpty)
   }
 
-  /// The list's last session still comes back, as it does without a multi-selection.
-  @Test(arguments: KeptList.all)
-  func aFilterThatHidEveryRowEndsIt(_ kept: KeptList) {
-    let model = kept.model(selecting: [kept.id, kept.stays])
+  /// The list shows with nothing selected after the rows left, so that is how the window leaves it.
+  @Test(arguments: KeptList.all, [1, 2])
+  func aFilterThatHidEveryRowEndsIt(_ kept: KeptList, _ selected: Int) {
+    let model = kept.model(selecting: Array([kept.id, kept.stays].prefix(selected)))
     let sessions = model.allSessions
     kept.remove(kept.rows, from: model)
     model.apply(.success(sessions), followups: nil)
@@ -411,8 +411,9 @@ struct EmptyVia: Sendable, CustomTestStringConvertible {
 
     model.open(kept.list.view)
 
-    #expect(model.selection == kept.id)
+    #expect(model.selection == nil)
     #expect(model.multiSelection.isEmpty)
+    #expect(model.shownView == kept.list.view)
   }
 
   /// A list can hold a multi-selection with no selected session, as Select All makes it.
@@ -468,5 +469,163 @@ struct EmptyVia: Sendable, CustomTestStringConvertible {
     model.open(kept.list.view)
 
     #expect(model.multiSelection == [kept.stays, kept.hides])
+  }
+
+  /// sbd lists the new session of the other list before or after the window leaves it.
+  @Test(arguments: KeptList.all, [true, false])
+  func aNewSessionOfTheOtherListThatSbdHasNotListedKeepsIt(_ kept: KeptList, _ listedFirst: Bool) {
+    let model = kept.model(selecting: [kept.id, kept.stays])
+    model.selectUnlisted("new")
+    var new = needsItem("new", manager: kept.list != .chats)
+    new.triage = nil
+    if listedFirst { model.apply(.success(model.allSessions + [new]), followups: nil) }
+    model.open(.board)
+    if !listedFirst { model.apply(.success(model.allSessions + [new]), followups: nil) }
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.id, kept.stays])
+    #expect(model.selection == kept.id)
+  }
+
+  /// Nothing tells which list an unlisted session is in, so the list keeps what it showed before it.
+  @Test(arguments: KeptList.all)
+  func aNewSessionThatTheWindowLeftUnlistedKeepsIt(_ kept: KeptList) {
+    let model = kept.model(selecting: [kept.id, kept.stays])
+    model.selectUnlisted("new")
+    model.open(.board)
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.id, kept.stays])
+  }
+
+  /// A ⌘-click on the selected session's row takes it out of the multi-selection, and it stays `selection`.
+  @Test(arguments: KeptList.all)
+  func aRowThatLeftTheMultiSelectionDoesNotComeBackForItsLastRow(_ kept: KeptList) {
+    let model = kept.model(selecting: [kept.id, kept.stays, kept.hides])
+    model.selection(in: kept.list).wrappedValue = [kept.stays, kept.hides]
+    #expect(model.selection == kept.id)
+    model.open(.board)
+    kept.remove([kept.hides], from: model)
+
+    model.open(kept.list.view)
+
+    #expect(model.selection == kept.stays)
+    #expect(model.multiSelection.isEmpty)
+  }
+
+  @Test(arguments: KeptList.all)
+  func aRowThatLeftTheMultiSelectionDoesNotJoinItAgain(_ kept: KeptList) throws {
+    let model = kept.model(selecting: [kept.id, kept.stays, kept.hides])
+    model.selection(in: kept.list).wrappedValue = [kept.stays, kept.hides]
+    model.open(.board)
+    #expect(model.selection(in: kept.list).wrappedValue == [kept.stays, kept.hides])
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.stays, kept.hides])
+    #expect([kept.stays, kept.hides].contains(try #require(model.selection)))
+  }
+
+  /// The search opens a session of the other list over this list, and a refresh then removes that session.
+  @Test(arguments: KeptList.all)
+  func aRemovedSessionOfTheOtherListKeepsIt(_ kept: KeptList) throws {
+    let model = kept.model(selecting: [kept.id, kept.stays])
+    let other = try #require(SessionList.allCases.first { $0 != kept.list })
+    let next = try #require(model.order(of: other).first { $0 != kept.away })
+    model.openFromSearch(kept.away)
+    try #require(model.mainView == kept.list.view)
+    model.selection(in: other).wrappedValue = [kept.away, next]
+    kept.remove([kept.away], from: model)
+    try #require(model.selection == next)
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.id, kept.stays])
+  }
+
+  /// The rows are highlighted while the selected session is one that sbd has not listed.
+  @Test(arguments: KeptList.all)
+  func rowsHighlightedUnderAnUnlistedSessionComeBack(_ kept: KeptList) {
+    let model = kept.model()
+    model.open(kept.list.view)
+    model.selectUnlisted("new")
+    model.selection(in: kept.list).wrappedValue = [kept.id, kept.stays]
+    model.open(.board)
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.id, kept.stays])
+  }
+
+  /// `mainView` changes with no `navigate` call around it.
+  @Test(arguments: KeptList.all)
+  func aMainViewSetDirectlyKeepsIt(_ kept: KeptList) {
+    let model = kept.model()
+    model.open(kept.list.view)
+    model.selection(in: kept.list).wrappedValue = [kept.id, kept.stays]
+    model.mainView = .board
+
+    model.open(kept.list.view)
+
+    #expect(model.multiSelection == [kept.id, kept.stays])
+  }
+}
+
+@MainActor
+@Suite struct ListComesBackWithItsSession {
+  @Test(arguments: KeptList.all)
+  func theHiddenListKeepsShowingItsOneSession(_ kept: KeptList) {
+    let model = kept.model(selecting: [kept.id])
+
+    model.open(.board)
+
+    #expect(model.selection(in: kept.list).wrappedValue == [kept.id])
+  }
+
+  /// The org filter hides the selected session, which leaves the list up with nothing selected.
+  @Test func aListThatTheOrgFilterEmptiedComesBackEmpty() {
+    let model = appliedModel([orgSession("ph", "PostHog/posthog"), orgSession("hk", "haacked/switchboard")])
+    model.open(.sessions)
+    model.selection = "hk"
+    model.orgFilter = posthogOnly
+    #expect(model.selection == nil)
+    model.open(.board)
+    model.orgFilter = OrgFilter()
+
+    model.open(.sessions)
+
+    #expect(model.selection == nil)
+    #expect(model.shownView == .sessions)
+  }
+
+  /// The rows are highlighted while the Operator is the selected session.
+  @Test(arguments: [MainView.board, .sessions])
+  func rowsHighlightedUnderTheOperatorComeBack(_ other: MainView) {
+    let model = appliedModel([
+      needsItem("m", manager: true), chatItem("c", group: "g1"), operatorItem(), needsItem("a"),
+    ])
+    model.selection = "op"
+    model.selection(in: .chats).wrappedValue = ["m", "c"]
+    #expect(model.selection == "op")
+    model.open(other)
+
+    model.open(.chats)
+
+    #expect(model.multiSelection == ["m", "c"])
+  }
+
+  /// The Operator has no row in Chats, so Chats comes back with the conversation that it showed before.
+  @Test func theOperatorDoesNotReplaceTheConversationOfChats() {
+    let model = appliedModel([needsItem("m", manager: true), operatorItem()])
+    model.open(.chats)
+    model.selection = "m"
+    model.selection = "op"
+    model.open(.board)
+
+    model.open(.chats)
+
+    #expect(model.selection == "m")
   }
 }

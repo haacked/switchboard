@@ -28,13 +28,13 @@ extension BoardModel {
   /// with two or more ids replaces `multiSelection` and leaves `selection` alone, so it records no history. A
   /// set with one id or none ends the multi-selection and sets `selection`. The Operator row never joins a
   /// multi-selection. Its placeholder, which shows before sbd creates the chat, asks sbd for the chat. A list that the
-  /// window hides keeps the selection that it had last, because a list scrolls to a selection that changes.
+  /// window hides keeps the rows that `lastShown` holds for it, because a list scrolls to a selection that changes.
   /// It changes no selection. An empty set leaves the list up with nothing selected.
   func selection(in list: SessionList) -> Binding<Set<String>> {
     Binding(
       get: {
         guard self.shownView == list.view else {
-          return self.lastMultiSelection[list] ?? Set(self.lastSelection[list].map { [$0] } ?? [])
+          return self.lastShown[list]?.rows ?? []
         }
         return self.showsMultiSelection ? self.multiSelection : Set(self.selection.map { [$0] } ?? [])
       },
@@ -55,19 +55,33 @@ extension BoardModel {
           self.mainView = list.view
           self.selection = ids.first
         }
-        if ids.isEmpty { self.lastSelection[list] = nil }
       })
   }
 
-  /// The selection that a click on the rail item of `list` shows again: the session that was selected there last, and
-  /// the rows of the list's last multi-selection. Each counts only while the list draws its row. Without the session,
-  /// the first of those rows is the selected one. It is nil when the list draws none of them.
+  /// Stores in `lastShown` what the list that shows now has selected: the multi-selection when it has two or more
+  /// rows, else the selected session. Each outermost change to `selection` or `mainView` calls it first, so a list
+  /// that the change hides has what it showed, and a list that shows with nothing selected has none. A selected
+  /// session that a refresh removed or a filter hides stores nothing, because `shownView` no longer names its list.
+  /// A session that sbd has not listed yet stores only a multi-selection, which is in the main view's list. So does
+  /// the Operator, which has no row in Chats.
+  func keepShownSelection() {
+    guard let list = SessionList(shownView) else { return }
+    if showsMultiSelection {
+      if selected != nil || selection == pendingSelection { lastShown[list] = (selection, multiSelection) }
+    } else if selection == nil || selected.map({ $0.kind != .operator }) ?? false {
+      lastShown[list] = (selection, Set(selection.map { [$0] } ?? []))
+    }
+  }
+
+  /// The selection that a click on the rail item of `list` shows again: the rows of `lastShown` that the list still
+  /// draws. `rows` holds them when they are two or more. `id` is the session that was selected when it is one of
+  /// them, else the first of them. It is nil when the list draws none of them.
   func keptSelection(in list: SessionList) -> (id: String, rows: Set<String>)? {
-    let drawn = order(of: list)
-    let rows = (lastMultiSelection[list] ?? []).intersection(drawn)
-    let last = lastSelection[list].flatMap { drawn.contains($0) ? $0 : nil }
-    guard let id = last ?? drawn.first(where: rows.contains) else { return nil }
-    return (id, rows.count > 1 ? rows : [])
+    guard let last = lastShown[list] else { return nil }
+    let rows = order(of: list).filter(last.rows.contains)
+    guard let first = rows.first else { return nil }
+    let id = last.id.flatMap { rows.contains($0) ? $0 : nil } ?? first
+    return (id, rows.count > 1 ? Set(rows) : [])
   }
 
   var showsMultiSelection: Bool { multiSelection.count > 1 }
