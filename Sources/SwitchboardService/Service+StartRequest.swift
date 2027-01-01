@@ -36,8 +36,7 @@ extension Service {
       }
     } catch {
       guard let left = queue.sync(execute: { session(startedBy: request, for: origin) }) else { throw error }
-      let next =
-        args.prompt?.isEmpty == false ? "and check that claude has the first prompt" : "to continue"
+      let next = hasPrompt(args) ? "and check that claude has the first prompt" : "to continue"
       throw APIError("sbd made \(left.mention), but couldn't finish its start: \(error). Open that session \(next)")
     }
   }
@@ -63,7 +62,8 @@ extension Service {
   }
 
   /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started
-  /// or something else will start it, this throws unless the prompt went out. It runs off the state queue.
+  /// or may have had the prompt, or something else will start it, this throws unless the prompt went out. It runs off
+  /// the state queue.
   private func finishStart(_ id: String, _ args: NewSession, promptBy: PromptAuthor) throws {
     guard let session = try queue.sync(execute: { try sessionToStart(id, args.prompt) }) else { return }
     let site = self.site(for: session)
@@ -73,6 +73,8 @@ extension Service {
       guard let read = try freshSnapshot(of: session) else {
         throw APIError("sbd couldn't read the panes of this Mac")
       }
+      // This read comes after the panes' read. In the other order, claude could get the prompt and end between them.
+      let mayHavePrompt = try hasPrompt(args) && mayHaveHadFirstPrompt(id, at: site)
       if session.host == nil { awaitMCPServers() }
       try queue.sync {
         install(read, of: session)
@@ -85,7 +87,7 @@ extension Service {
         }
         // `install` drops the read when sbd started another pane at the site since it began.
         let pane = paneRow(id, .claude) ?? read.panes[Service.paneName(id, .claude)]
-        if pane != nil, args.prompt?.isEmpty == false {
+        if mayHavePrompt || (pane != nil && hasPrompt(args)) {
           throw APIError("its claude already started or ended, and may have had the first prompt")
         }
         // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
@@ -96,6 +98,16 @@ extension Service {
         queueSessionName(id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       }
     }
+  }
+
+  private func hasPrompt(_ args: NewSession) -> Bool { args.prompt?.isEmpty == false }
+
+  /// Whether a launch of the session on a host may have reached the point where claude gets the first prompt. It is
+  /// false only when the host answered that `RemoteSite.firstPromptFolder` doesn't exist, and on this Mac, where no
+  /// launch makes that folder. It throws when the host gave no answer.
+  private func mayHaveHadFirstPrompt(_ id: String, at site: any SessionSite) throws -> Bool {
+    guard site.hostName != nil else { return false }
+    return try !site.folderGone("\(site.sessionFolder(id))/\(RemoteSite.firstPromptFolder)")
   }
 
   /// The session when `finishStart` must start its claude, or nil when the prompt went out. It runs on the state queue.
