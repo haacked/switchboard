@@ -489,7 +489,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   public mutating func apply(_ event: Event) {
     if let hook = event.late {
-      applyLate(hook)
+      applyLate(hook, ranAt: event.ranAt)
       return
     }
     let d = event.data

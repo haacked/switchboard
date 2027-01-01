@@ -1068,6 +1068,27 @@ extension DecisionClarifyListTests {
     #expect(a.facts.turnRunning)
   }
 
+  /// The same question about an earlier list has the same message.
+  @Test func aLatePromptFromBeforeTheAskLeavesIt() throws {
+    var a = try Asked(.needsYou)
+    a.send()
+    let late = { (id: Int64, ranAt: Double) in
+      Event(
+        id: id, session: "s1", t: 330, kind: Event.lateHook,
+        data: [
+          "hook": ["hook_event_name": "UserPromptSubmit", "prompt": .string(askMessage)],
+          Event.raisedFromKey: .number(ranAt),
+        ])
+    }
+
+    track(&a.facts, [late(8, 299)])
+    #expect(a.facts.clarifying?.started == false)
+    #expect(a.facts.decisionList?.exchanges.first?.pending == true)
+
+    track(&a.facts, [late(9, 300)])
+    #expect(a.facts.clarifying == nil)
+  }
+
   /// The one test that pins the message's text. The other tests build it with `DecisionAsk.message`.
   @Test func theMessageNamesTheDecisionByNumberAndHeader() throws {
     let decision = PendingDecision(

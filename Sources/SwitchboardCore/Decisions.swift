@@ -208,6 +208,9 @@ public struct DecisionExchange: Codable, Equatable, Sendable {
   public var error: String?
   /// True until the reply or an error arrives.
   public var pending: Bool
+  /// When sbd recorded the question. It is not in `Clarifying`, because `SessionFacts` holds that one inline and has
+  /// a size limit.
+  public var askedAt: Int64?
 }
 
 /// The turn that a question about a decision starts: the turn of the next prompt that is the message sbd sent
@@ -452,7 +455,7 @@ extension SessionFacts {
     else { return }
     if heldAsk == nil { heldAsk = Box(ask) }
     decisionList?.exchanges.append(
-      DecisionExchange(askId: ask.askId, number: ask.number, text: ask.text, pending: true))
+      DecisionExchange(askId: ask.askId, number: ask.number, text: ask.text, pending: true, askedAt: event.t))
     clarifying = Clarifying(
       askId: ask.askId, number: ask.number, message: ask.message, started: false, paste: .waiting,
       otherPromptDuringPaste: false, endedBeforeLanding: false)
@@ -487,10 +490,12 @@ extension SessionFacts {
     decisionList?.stale = true
   }
 
-  /// Ends the unstarted ask whose message is `prompt`, which ran before the newest prompt. The newer prompt ended the
-  /// ask's turn.
-  mutating func endClarifying(byLatePrompt prompt: String) {
-    guard let ask = clarifying, !ask.started, InboxRequest.isPrompt(prompt, of: ask.message) else { return }
+  /// Ends the unstarted ask whose message is `prompt`, which ran at `ranAt`, before the newest prompt. The newer prompt
+  /// ended the ask's turn. An ask from after `ranAt` can have the same message, and it stays.
+  mutating func endClarifying(byLatePrompt prompt: String, ranAt: Int64) {
+    guard let ask = clarifying, !ask.started, InboxRequest.isPrompt(prompt, of: ask.message),
+      let askedAt = decisionList?.exchanges.last(where: { $0.askId == ask.askId })?.askedAt, askedAt <= ranAt
+    else { return }
     endClarifying(error: Self.unansweredAsk)
   }
 

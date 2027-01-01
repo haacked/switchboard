@@ -551,6 +551,7 @@ private let id = "s1"
       try b.prompt("CI passed", "p3", clock: 50_000)
 
       #expect(try b.facts().prompts == prompts + 1)
+      #expect(try b.facts().interventions.all.map(\.kind) == [.prompt, .prompt])
     }
   }
 
@@ -607,11 +608,15 @@ private let id = "s1"
   }
 
   /// sbd measures the host's clock on the new connection, so its own clock has the order of the two prompts.
-  @Test func aPromptFromTheSpoolStartsATurnWhenItRanLaterOnSbdsClock() throws {
+  /// sbd raises the prompt's time when the session already has a later event.
+  @Test(arguments: [nil, 50_000] as [Int64?])
+  func aPromptFromTheSpoolStartsATurnWhenItRanLaterOnSbdsClock(_ raisedFrom: Int64?) throws {
     try withSession { b in
       try b.askThenFollowUp()
       try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
-      let stamp = HostEventStamp(id: try hostEventID(at: b.start + 5_000), site: .host("mini"), t: nowMs())
+      let stamp = HostEventStamp(
+        id: try hostEventID(at: b.start + 5_000), site: .host("mini"), t: nowMs(),
+        raisedFrom: raisedFrom.map { b.start + $0 })
 
       try whileRecordingSpool(b.service) {
         try onQueue(b.service) {

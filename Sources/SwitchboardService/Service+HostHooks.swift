@@ -9,6 +9,8 @@ struct HostEventStamp {
   var t: Int64
   /// The time of the id's clock on sbd's clock when `t` is later, because the session already had a later event.
   var raisedFrom: Int64?
+  /// When claude ran the hook, on sbd's clock.
+  var ranAt: Int64 { raisedFrom ?? t }
 }
 
 extension Event {
@@ -303,7 +305,8 @@ extension Service {
   /// in the log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again
   /// on each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
   /// from the prompt's shows nothing alone, because a hook can name a prompt that never reached sbd. One that is equal
-  /// shows that the hook is not late, also when someone set the host's clock back.
+  /// shows that the hook is not late, also when someone set the host's clock back. A SessionStart always applies, because
+  /// sbd reads from it which conversation claude has open.
   ///
   /// A new prompt never has an equal `prompt_id`, so a prompt is late only with two more signs. sbd records the spool when
   /// it applies the prompt, because claude waits for a prompt's hook and the prompts on the socket arrive in order. The
@@ -315,7 +318,7 @@ extension Service {
       let prompt = try newestMainPrompt(id),
       let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init), stamp.id < asked
     else { return false }
-    if isPrompt, stamp.raisedFrom ?? stamp.t >= prompt.ranAt { return false }
+    if isPrompt, stamp.ranAt >= prompt.ranAt { return false }
     let turn = payload["prompt_id"]?.string
     return turn == nil || turn != prompt.data["prompt_id"]?.string
   }

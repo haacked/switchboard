@@ -24,8 +24,8 @@ extension Event {
 
 extension SessionFacts {
   /// Applies what a late hook says about its own message or its own call. The newer turn's state stays as it is, so
-  /// every other kind of hook changes nothing.
-  mutating func applyLate(_ hook: Event) {
+  /// every other kind of hook changes nothing. `ranAt` is the outer event's.
+  mutating func applyLate(_ hook: Event, ranAt: Int64) {
     switch hook.kind {
     case "UserPromptSubmit":
       let prompt = hook.data["prompt"]?.string ?? ""
@@ -33,7 +33,7 @@ extension SessionFacts {
       _ = isUserPrompt(hook)
       changeInterventions { $0.applyLatePrompt(prompt, at: hook.t) }
       applyLinks(hook)
-      endClarifying(byLatePrompt: prompt)
+      endClarifying(byLatePrompt: prompt, ranAt: ranAt)
     case "PostToolUse", "PostToolUseFailure":
       applyArtifact(hook)
       applyLinks(hook)
