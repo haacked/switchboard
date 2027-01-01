@@ -131,8 +131,10 @@ extension Service {
   /// other request gets `by: claude` and `insideClaude`, so no request field makes it the user's. A session's
   /// request gets the session as its `caller`, and as its `from` for an op in `senderFromOps`. It refuses a
   /// request that names another session in either. An unverified request loses both, because sbd can't tell which
-  /// session, if any, sent it. It runs off the state queue.
-  func attributed(_ request: Request, by sender: Sender) throws -> Request {
+  /// session, if any, sent it. A host's request names its sender by the exact id, which `sb` reads from
+  /// `SB_SESSION_ID`, because a lookup of a removed session's id can find the session that sent the request. This
+  /// checks no other session that a host's request names. It runs off the state queue.
+  func attributed(_ request: Request, by sender: Sender, origin: RequestOrigin = .mac) throws -> Request {
     if sender == .sbd || sender == .app { return request }
     var args = request.args.object ?? [:]
     if case .web(let device) = sender {
@@ -148,7 +150,9 @@ extension Service {
     case .session(let id):
       try queue.sync {
         for key in keys {
-          if let claim = args[key], claim != .null, (try? lookup(["session": claim])) != id {
+          if let claim = args[key], claim != .null,
+            (origin == .mac ? try? lookup(["session": claim]) : claim.string) != id
+          {
             throw APIError(
               "the request names \(claim.string ?? claim.text) as its \(key), but it runs inside \(mention(id))")
           }
