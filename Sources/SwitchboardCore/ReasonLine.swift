@@ -21,9 +21,10 @@ extension SessionSummary {
   public var rowTitle: String {
     guard let item = triage, item.source == .card,
       let card = cards.first(where: { $0.ref == item.ref }), card.kind == .permission,
-      let asked = RunningCommand(tool: card.tool, input: card.input)
+      let asked = RunningCommand(tool: card.tool, input: card.input), let command = card.input["command"]?.string
     else { return inboxTitle }
-    return "Allow a command: " + (asked.description ?? oneLine(asked.command, max: RunningCommand.descriptionMax))
+    // `asked.command` is already cut. A command that starts with that much whitespace would show as an ellipsis.
+    return "Allow a command: " + (asked.description ?? startOnOneLine(command, max: RunningCommand.descriptionMax))
       + wakeSuffix
   }
 

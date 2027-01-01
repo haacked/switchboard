@@ -13,19 +13,30 @@ struct ProblemMark: View {
   let session: SessionSummary
   /// The color on a selected row or card, where the problem colors are not readable.
   var onSelection = Ink.secondary
+  /// The time that `session` is from, for a list that keeps its summaries while the model refreshes. At a later time, a
+  /// wait that was resolved since then would count as overdue. Nil for a summary that the model keeps current.
+  var asOf: Int64? = nil
 
   var body: some View {
-    // A wait can become overdue while the summary stays the same.
-    TimelineView(.everyMinute) { _ in
-      if let problem = SessionInfo(session: session).rowProblem(now: nowMs(), holder: holder) {
-        Image(systemName: problem.tone.markIcon)
-          .captionFont()
-          .foregroundStyle(prominence == .increased ? onSelection : problem.tone.colors.text)
-          .help(problem.help)
-          .accessibilityLabel(problem.title)
+    Group {
+      if let asOf {
+        mark(now: asOf)
+      } else {
+        // A wait can become overdue while the summary stays the same.
+        TimelineView(.everyMinute) { _ in mark(now: nowMs()) }
       }
     }
     .fixedSize()
+  }
+
+  @ViewBuilder private func mark(now: Int64) -> some View {
+    if let problem = SessionInfo(session: session).rowProblem(now: now, holder: holder) {
+      Image(systemName: problem.tone.markIcon)
+        .captionFont()
+        .foregroundStyle(prominence == .increased ? onSelection : problem.tone.colors.text)
+        .help(problem.help)
+        .accessibilityLabel(problem.title)
+    }
   }
 }
 
@@ -57,10 +68,11 @@ struct PRNumber: View {
 struct PRMark: View {
   let session: SessionSummary
   var linked = true
+  var asOf: Int64? = nil
 
   var body: some View {
     HStack(spacing: Spacing.xSmall) {
-      ProblemMark(session: session)
+      ProblemMark(session: session, asOf: asOf)
       if let pr = session.pr { PRNumber(pr: pr, linked: linked) }
     }
   }

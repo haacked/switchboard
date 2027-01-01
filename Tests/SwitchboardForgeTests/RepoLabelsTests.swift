@@ -30,9 +30,11 @@ private func followup(_ repository: String?) -> Followup {
   Followup(prompt: "p", repository: repository)
 }
 
-/// Sessions of two repos would get two labels.
-private func haveOneLabel(_ sessions: [SessionSummary]) -> Bool {
-  Set(RepoLabels.labels(sessions).values).count == 1
+/// Whether every session but those in `unlabeled` has a label, and all have the same one. Sessions of two repos would
+/// get two labels.
+private func haveOneLabel(_ sessions: [SessionSummary], except unlabeled: Set<String> = []) -> Bool {
+  let labels = RepoLabels.labels(sessions)
+  return Set(labels.keys) == Set(sessions.map(\.id)).subtracting(unlabeled) && Set(labels.values).count == 1
 }
 
 @Suite struct RepoLabelsTests {
@@ -125,24 +127,30 @@ private func haveOneLabel(_ sessions: [SessionSummary]) -> Bool {
     #expect(labels == ["a1": "switchboard", "a2": "switchboard", "b": "posthog"])
   }
 
-  @Test(arguments: [
-    ("one folder", [session("a", repo: "/Users/me/dev/haacked/switchboard")]),
-    (
-      "two sessions in one folder",
-      [
-        session("a", repo: "/Users/me/dev/haacked/switchboard"),
-        session("b", repo: "/Users/me/dev/haacked/switchboard"),
-      ]
-    ),
-    ("one repo and a session with no repo", [session("a", repo: "/Users/me/dev/haacked/switchboard"), session("b")]),
-    ("two sessions with one PR repo", [session("a", pr: "PostHog/posthog"), session("b", pr: "PostHog/posthog")]),
-    (
-      "a PR and a follow-up in one repo",
-      [session("a", pr: "PostHog/posthog"), session("b", followup: followup("PostHog/posthog"))]
-    ),
-  ])
-  func labelsTheSessionsOfOneRepoTheSame(_ name: String, _ sessions: [SessionSummary]) {
-    #expect(haveOneLabel(sessions))
+  @Test(
+    arguments: [
+      ("one folder", [session("a", repo: "/Users/me/dev/haacked/switchboard")], []),
+      (
+        "two sessions in one folder",
+        [
+          session("a", repo: "/Users/me/dev/haacked/switchboard"),
+          session("b", repo: "/Users/me/dev/haacked/switchboard"),
+        ], []
+      ),
+      (
+        "one repo and a session with no repo",
+        [session("a", repo: "/Users/me/dev/haacked/switchboard"), session("b")], ["b"]
+      ),
+      (
+        "two sessions with one PR repo", [session("a", pr: "PostHog/posthog"), session("b", pr: "PostHog/posthog")], []
+      ),
+      (
+        "a PR and a follow-up in one repo",
+        [session("a", pr: "PostHog/posthog"), session("b", followup: followup("PostHog/posthog"))], []
+      ),
+    ] as [(String, [SessionSummary], Set<String>)])
+  func labelsTheSessionsOfOneRepoTheSame(_ name: String, _ sessions: [SessionSummary], unlabeled: Set<String>) {
+    #expect(haveOneLabel(sessions, except: unlabeled))
   }
 
   @Test func countsAFolderItsPRAndSessionsWithOnlyThatPRAsOneRepo() {

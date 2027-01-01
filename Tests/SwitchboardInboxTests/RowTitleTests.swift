@@ -7,6 +7,9 @@ private let describedInput: [String: JSON] = [
   "command": .string(command), "description": "Run the charge retry tests",
 ]
 
+private func spaces(_ count: Int) -> String { String(repeating: " ", count: count) }
+private func xs(_ count: Int) -> String { String(repeating: "x", count: count) }
+
 /// The card that a request to run `tool` opens.
 private func permission(_ input: [String: JSON], tool name: String = "Bash") -> Card {
   facts(promptTurn(tool(name, input, id: "b1"), tool(name, input))).cards[0]
@@ -62,6 +65,26 @@ enum OrdinaryTitle: String, CaseIterable, CustomTestStringConvertible {
     input["description"] = description.value
 
     #expect(try summary([permission(input)]).rowTitle == "Allow a command: \(command)")
+  }
+
+  /// The command's own cap comes first, so whitespace must not count toward it.
+  @Test(
+    arguments: [
+      Named("1,000 leading spaces", (spaces(1000) + "printf ok", "printf ok")),
+      Named("5,000 leading spaces and line breaks", (spaces(2500) + "\n\t" + spaces(2500) + "printf ok", "printf ok")),
+      Named("a leading tab and line break", ("\t\n printf ok", "printf ok")),
+      Named("2,000 spaces inside", ("printf" + spaces(2000) + "ok", "printf ok")),
+      Named("line breaks inside", ("cd /tmp\n  make test\n", "cd /tmp make test")),
+      Named("2,000 trailing spaces", ("printf ok" + spaces(2000), "printf ok")),
+      Named("100 characters", (xs(100), xs(100))),
+      Named("101 characters", (xs(101), xs(99) + "…")),
+      Named("1,000 leading spaces and 101 characters", (spaces(1000) + xs(101), xs(99) + "…")),
+      Named("100 characters and trailing spaces", (xs(100) + spaces(2000), xs(100))),
+    ] as [Named<(String, String)>])
+  func aCommandWithoutADescriptionShowsItsStartOnOneLine(_ row: Named<(String, String)>) throws {
+    let (text, shown) = row.value
+
+    #expect(try summary([permission(["command": .string(text)])]).rowTitle == "Allow a command: \(shown)")
   }
 
   @Test func aDescriptionOfSeveralLinesShowsOnOneLine() throws {

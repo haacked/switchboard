@@ -358,6 +358,67 @@ private func everything() -> SessionSummary {
       #expect(height(long) > height("short") + 10)
     }
 
+    /// The faults in the order that the card lists their problems.
+    private static func troubled(_ count: Int) -> SessionSummary {
+      var s = bare()
+      var request = pr(checks: count > 0 ? "FAILURE" : "SUCCESS", queue: count > 2 ? .removed : nil)
+      if count > 1 { request.mergeable = .conflicting }
+      s.pr = request
+      if count > 3 {
+        s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: now - 12 * minute)]
+      }
+      if count > 4 {
+        s.host = "hosted-apple-silicon-build-node"
+        s.link = .unreachable
+      }
+      return s
+    }
+
+    @MainActor private static func height(_ content: HoverCardContent) -> CGFloat {
+      fittedSize(of: HoverCardBody(content: content), offered: HoverCardBody.width).height
+    }
+
+    /// One text of every title would cut the last ones.
+    @MainActor
+    @Test(arguments: 1...5)
+    func eachProblemAddsALine(_ count: Int) {
+      let (fewer, all) = (content(Self.troubled(count - 1)), content(Self.troubled(count)))
+
+      #expect(all.problems.count == count)
+      #expect(Self.height(all) > Self.height(fewer) + 8)
+    }
+
+    /// The queue's state ends the line, and the sidebar row no longer shows it.
+    @MainActor
+    @Test(arguments: [
+      "#130488 Review required, checks success except required-design-approval and required-platform-approval, "
+        + "Trunk not ready",
+      "#130488 Review required, checks success except required-design-approval, in the merge queue; trunk login needed",
+    ])
+    func aLongPRLineWraps(_ line: String) {
+      var (short, long) = (content(bare()), content(bare()))
+      short.pr = "#130488 Approved, checks success, Trunk not ready"
+      long.pr = line
+
+      #expect(Self.height(long) > Self.height(short) + 8)
+    }
+
+    /// The card is the only place that lists the groups, so a cut would hide who still has to approve.
+    @MainActor
+    @Test(arguments: [4, 6, 8, 10, 14])
+    func eachCodeOwnerGroupShows(_ count: Int) {
+      func card(_ groups: Int) -> HoverCardContent {
+        var s = bare()
+        s.pr = pr()
+        s.pr?.codeOwners = CodeOwnerStatus(
+          satisfied: false,
+          groups: (1...groups).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+        return content(s)
+      }
+
+      #expect(Self.height(card(count)) > Self.height(card(count - 2)) + 8)
+    }
+
     @Test func aFolderOffItsBranchSaysSo() {
       var s = bare()
       s.branch = "other"

@@ -287,9 +287,12 @@ private struct SessionLinkCardView: View {
   var body: some View {
     let outcome = model.linkOutcome(target)
     if case .reveal(let s) = outcome {
-      HoverCardBody(
-        content: .link(
-          s, activeAccount: model.activeAccountFolder, names: model.sessionNames, holder: model.operatorSession))
+      // The model publishes nothing while the board stays the same, and the card shows ages.
+      TimelineView(.everyMinute) { _ in
+        HoverCardBody(
+          content: .link(
+            s, activeAccount: model.activeAccountFolder, names: model.sessionNames, holder: model.operatorSession))
+      }
     } else if let message = outcome.error(for: target) {
       unresolved(message)
     }
@@ -312,10 +315,13 @@ private struct HoverCardView: View {
 
   var body: some View {
     if let s = model.board.first(where: { $0.id == id }) {
-      HoverCardBody(
-        content: HoverCardContent(
-          s, activeAccount: model.activeAccountFolder, names: model.sessionNames,
-          holder: model.operatorSession))
+      // The model publishes nothing while the board stays the same, and the card shows ages.
+      TimelineView(.everyMinute) { _ in
+        HoverCardBody(
+          content: HoverCardContent(
+            s, activeAccount: model.activeAccountFolder, names: model.sessionNames,
+            holder: model.operatorSession))
+      }
     }
   }
 }
@@ -343,7 +349,7 @@ struct HoverCardBody: View {
         }
         .secondaryCaption()
         ForEach(Array(content.notes.enumerated()), id: \.offset) { _, note in
-          Text(verbatim: note).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+          Text(verbatim: note).fixedSize(horizontal: false, vertical: true)
         }
         .secondaryCaption()
       }
@@ -353,11 +359,11 @@ struct HoverCardBody: View {
             Image(systemName: problem.tone.markIcon).foregroundStyle(problem.tone.colors.text)
           }
           VStack(alignment: .leading, spacing: 2) {
-            if let pr = content.pr { Text(verbatim: pr).foregroundStyle(.secondary).lineLimit(1) }
-            if !content.problems.isEmpty {
-              Text(verbatim: content.problems.map(\.title).joined(separator: " · ")).lineLimit(2)
-            }
+            // The queue's state ends the PR's line. The card has no tooltip for a shortened text.
+            if let pr = content.pr { Text(verbatim: pr).foregroundStyle(.secondary) }
+            ForEach(content.problems) { Text(verbatim: $0.title) }
           }
+          .fixedSize(horizontal: false, vertical: true)
         }
         .captionFont()
       }

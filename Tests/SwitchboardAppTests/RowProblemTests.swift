@@ -101,9 +101,41 @@ private func session(_ faults: [Fault]) -> SessionSummary {
 
   @Test func aSearchResultMarksTheProblem() throws {
     let result = try #require(SessionSearch.rank([session([.failedChecks])], query: "").first)
-    let row = HostedView(SearchResultRow(result: result, highlighted: false))
+    let row = HostedView(SearchResultRow(result: result, highlighted: false, asOf: now))
 
     #expect(!row.elements(showing: "Checks failed").isEmpty)
+  }
+
+  /// The panel keeps the sessions as it opened. A wait that came due since then may be resolved by now.
+  @Test(
+    arguments: [
+      Named("no wait", (due: nil, marked: false)),
+      Named("due before the panel opened", (due: -20, marked: true)),
+      Named("due after the panel opened and before now", (due: -5, marked: false)),
+      Named("due after now", (due: 10, marked: false)),
+    ] as [Named<(due: Int64?, marked: Bool)>])
+  func aSearchResultMarksAWaitThatWasOverdueWhenThePanelOpened(_ row: Named<(due: Int64?, marked: Bool)>) throws {
+    let minute: Int64 = 60_000
+    let current = nowMs()
+    var s = session([])
+    if let due = row.value.due {
+      s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: current + due * minute)]
+    }
+    let result = try #require(SessionSearch.rank([s], query: "").first)
+    let hosted = HostedView(SearchResultRow(result: result, highlighted: false, asOf: current - 10 * minute))
+
+    #expect(!hosted.elements(showing: "Wait overdue").isEmpty == row.value.marked)
+  }
+
+  /// A row of a list that the model keeps current reads the clock.
+  @Test(
+    arguments: [Named("due before now", (due: -5, marked: true)), Named("due after now", (due: 10, marked: false))]
+      as [Named<(due: Int64, marked: Bool)>])
+  func aMarkWithoutATimeReadsTheClock(_ row: Named<(due: Int64, marked: Bool)>) {
+    var s = session([])
+    s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: nowMs() + row.value.due * 60_000)]
+
+    #expect(!HostedView(PRMark(session: s)).elements(showing: "Wait overdue").isEmpty == row.value.marked)
   }
 
   @Test func aRowMarksOnlyItsWorstProblem() throws {

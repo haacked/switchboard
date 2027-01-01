@@ -11,6 +11,8 @@ private let reason = "Asked about something else"
 private let age = "12d"
 private let number = "#1360"
 private let markLabel = "Conflict"
+private let sessionID = "seb4ec"
+private let sessionName = "zsh-startup-for-switchboard"
 
 private func baseSession(_ state: AttentionState = .needsYou, conflict: Bool = true) -> SessionSummary {
   dressed(needsItem("row", state: state), conflict: conflict)
@@ -122,6 +124,43 @@ private func expectFull(_ part: String, _ frame: CGRect, _ full: CGRect) {
     expectFull("age", rowAge, try full.frame(age))
     try expectInOrder([("repo", rowRepo), ("mark", rowMark), ("PR number", rowNumber)], in: row)
     try expectInOrder([("name", try row.frame(name)), ("age", rowAge)], in: row)
+  }
+
+  /// At some width the repo fits with less room to spare than an ellipsis takes.
+  @Test(arguments: Array(stride(from: 100, through: 240, by: 2)))
+  func aQuestionLeavesTheReposWidthAsItIs(_ width: Int) throws {
+    let asking = HostedRow(baseSession(), width: CGFloat(width))
+    let silent = HostedRow(baseSession(.working), width: CGFloat(width))
+
+    #expect(abs(try asking.frame(shortRepo).width - silent.frame(shortRepo).width) < 1)
+  }
+
+  /// A folder can have the name of a session's id. Only the question names sessions.
+  @Test(
+    arguments: [
+      Named("an id as the repo, no question", (repo: sessionID, question: nil, shown: nil)),
+      Named(
+        "an id as the repo and in the question",
+        (repo: sessionID, question: "Ask \(sessionID) first", shown: "Ask \(sessionName) first")),
+      Named(
+        "an id in the question only",
+        (repo: shortRepo, question: "Ask \(sessionID) first", shown: "Ask \(sessionName) first")),
+      Named("no id", (repo: shortRepo, question: .some(question), shown: .some(question))),
+    ] as [Named<(repo: String, question: String?, shown: String?)>])
+  func theRepoDrawsAsItIsAndTheQuestionNamesItsSessions(
+    _ row: Named<(repo: String, question: String?, shown: String?)>
+  ) {
+    let c = row.value
+    var s = baseSession(c.question == nil ? .working : .needsYou)
+    s.triage?.title = c.question ?? ""
+    let names = SessionNames(live: [sessionID: sessionName], removed: [:])
+    // A text without a label of its own has its string as its value.
+    let labels = HostedView(sidebarRow(s, repo: c.repo).environment(\.sessionNames, names).frame(width: wide))
+      .elements.flatMap { [$0.label, $0.object.value(forKey: "accessibilityValue") as? String ?? ""] }
+
+    #expect(labels.contains(c.repo), "\(labels)")
+    if let shown = c.shown { #expect(labels.contains(shown), "\(labels)") }
+    #expect(labels.contains { $0.contains(sessionName) } == (c.shown?.contains(sessionName) ?? false), "\(labels)")
   }
 
   @Test(arguments: RowWidth.allCases)

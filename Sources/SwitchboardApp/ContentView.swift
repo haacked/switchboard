@@ -486,14 +486,19 @@ struct SessionRow: View {
     return "\(s.runningAgent.rawValue) is \(s.live ? "running" : "stopped")"
   }
 
-  /// Text truncates at its end. The question therefore truncates before the repo does.
+  /// The repo is its own text and draws verbatim. Joined with the question, it would lose its last letters to the
+  /// question's ellipsis, and a folder that is named like a session id would draw as that session's name.
   @ViewBuilder private var subtitle: some View {
     let question = AttentionState.inbox.contains(session.state) ? session.rowTitle : nil
-    let parts = [repo, question].compactMap { $0 }
-    if !parts.isEmpty {
-      InlineText(plain: parts.joined(separator: " · "), links: false)
-        .secondaryCaption().lineLimit(1)
-        .accessibilityLabel(Text(verbatim: names.replacingIDs(in: parts.joined(separator: ", "))))
+    if repo != nil || question != nil {
+      HStack(alignment: .firstTextBaseline, spacing: 0) {
+        if let repo { Text(verbatim: repo).lineLimit(1).layoutPriority(1) }
+        if let question {
+          InlineText(plain: (repo == nil ? "" : " · ") + question, links: false).lineLimit(1)
+            .accessibilityLabel(Text(verbatim: names.replacingIDs(in: question)))
+        }
+      }
+      .secondaryCaption()
     }
   }
 }
