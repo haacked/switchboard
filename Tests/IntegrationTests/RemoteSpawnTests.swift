@@ -42,6 +42,34 @@ import Testing
     #expect(byTool["repo"]?.string.map(real) == real(repo))
   }
 
+  /// The New Session sheet can hold a host list from before config.json gave the folder of the picked repository to
+  /// another one.
+  @Test func aNewThatNamesARepositoryRunsInTheFolderThatConfigGivesItNow() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait, startingSbd: false)
+    let a = try Repos.create("\(sbd.boxHome)/a")
+    let b = try Repos.create("\(sbd.boxHome)/b")
+    func giveRepos(_ repos: [String: JSON]) throws {
+      try sbd.set(
+        "hosts", to: ["mini": Instance.remoteHost(Instance.boxDestination, ["repos": .object(repos)])])
+      try sbd.startSbd()
+      try sbd.connectHost()
+    }
+    func start(_ requestId: String) throws -> SessionSummary {
+      try sbd.client.call(
+        "new", ["path": "", "repository": "Acme/Ledger", "host": "mini", "requestId": .string(requestId)],
+        as: SessionSummary.self)
+    }
+    try giveRepos(["Acme/Ledger": .string(a)])
+    let first = try start("r1")
+    #expect(real(first.cwd) == real(a))
+
+    sbd.stopSbd()
+    try giveRepos(["Acme/Ledger": .string(b), "Acme/Charts": .string(a)])
+
+    #expect(real(try start("r2").cwd) == real(b))
+    #expect(try start("r1").id == first.id, "a repeat made a second session")
+  }
+
   /// A failed `sb new --host` prints the id that the same command takes to try again.
   @Test func aFailedNewPrintsTheRequestIdThatMakesOneSession() throws {
     let sbd = try Instance.remote(config: Instance.shortHostWait)

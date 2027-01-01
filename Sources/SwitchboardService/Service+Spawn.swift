@@ -124,9 +124,29 @@ extension Service {
     return try topFolder(of: path, at: site)
   }
 
-  /// The checkout that `repos` sets for `repository`, whose key matches it without case.
+  /// The checkout that `repos` sets for `repository`, under the key that `Dependencies.key` picks.
   static func configuredCheckout(_ repository: String, in repos: [String: String]) -> String? {
-    repos.first { Dependencies.sameRepo($0.key, repository) }?.value
+    Dependencies.key(for: repository, in: repos.keys).flatMap { repos[$0] }
+  }
+
+  /// Sets the folder of a `new` request that names a repository to the one that the host's `repos` set for it. A
+  /// perSession host takes the folder as typed, and a shared host gets a relative one below its home.
+  func resolveRepository(of args: inout NewSession) throws {
+    guard let repository = args.repository else { return }
+    guard args.path.isEmpty else {
+      throw APIError("name a repository or a folder, not both: \(repository) and \(args.path)")
+    }
+    guard let host = args.host else {
+      throw APIError("only a session on a host takes a repository. Name the folder of \(repository) on this Mac")
+    }
+    if try isPerSession(host) {
+      args.path = try boxCheckout(repository, onHost: host)
+      return
+    }
+    let folder = try configuredCheckout(
+      of: repository, in: hostConfig(host).repos, onHost: host,
+      hint: "Add it to those repos, or pick another repository")
+    args.path = folder.hasPrefix("/") || folder.hasPrefix("~") ? folder : "~/\(folder)"
   }
 
   /// The path with `~` resolved at the site. A host refuses `~name`, whose home sbd doesn't know.

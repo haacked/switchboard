@@ -2250,6 +2250,7 @@ public final class Service {
     var args = args
     args.parent = parent.id
     args.host = try SessionHost.choose(named: args.host, parent: parent.host, origin: origin)
+    try resolveRepository(of: &args)
     return try startSession(args, origin: origin, promptBy: promptBy, configure: configure)
   }
 

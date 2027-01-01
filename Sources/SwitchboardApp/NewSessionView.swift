@@ -106,41 +106,28 @@ struct NewSessionView: View {
     /// The chosen host, or nil for this Mac and while sbd hasn't listed it.
     private func chosenHost(_ hosts: [HostStatus]) -> HostStatus? { hosts.first { $0.name == host } }
 
-    /// The checkouts of the chosen host, by owner/name.
-    func hostRepos(_ hosts: [HostStatus]) -> [(name: String, path: String)] {
-      let repos = chosenHost(hosts)?.repos ?? [:]
-      return repos.sorted { $0.key < $1.key }.map { (name: $0.key, path: $0.value) }
-    }
+    /// The owner/name of each checkout of the chosen host.
+    func hostRepos(_ hosts: [HostStatus]) -> [String] { (chosenHost(hosts)?.repos ?? [:]).keys.sorted() }
 
-    /// The checkout that the sheet selects: the one of the repository that the user picked, else the one of the
-    /// repository that the request names, else the one that the project's sessions use most. A picked or named
-    /// repository that the host has no checkout of selects none, so Start waits for the user's pick.
-    func hostSelection(_ hosts: [HostStatus]) -> (name: String, path: String)? {
+    /// The owner/name of the checkout that the sheet selects: the repository that the user picked, else the one that the
+    /// request names, else the one that the project's sessions use most. A picked or named repository that the host has
+    /// no checkout of selects none, so Start waits for the user's pick.
+    func hostSelection(_ hosts: [HostStatus]) -> String? {
       let repos = hostRepos(hosts)
       guard let named = hostRepo ?? repoName else { return preferred(repos) }
-      // The host's `repos` can hold two keys that differ only in case.
-      return repos.first { $0.name == named } ?? repos.first { Dependencies.sameRepo($0.name, named) }
+      return Dependencies.key(for: named, in: repos)
     }
 
     /// The checkout whose repository the most work sessions of the chosen group use, as `KnownRepos.preferred` picks
     /// on this Mac. A tie, a group with no session in these repositories, and no group give the first.
-    private func preferred(_ repos: [(name: String, path: String)]) -> (name: String, path: String)? {
+    private func preferred(_ repos: [String]) -> String? {
       guard let group else { return repos.first }
       var counts: [String: Int] = [:]
       for s in offered.sessions where s.group == group && s.kind == .work {
         if let repository = s.repository { counts[repository.lowercased(), default: 0] += 1 }
       }
       // `max(by:)` keeps the first of equal elements.
-      return repos.max { counts[$0.name.lowercased(), default: 0] < counts[$1.name.lowercased(), default: 0] }
-    }
-
-    /// The folder of `hostSelection`.
-    func hostCheckout(_ hosts: [HostStatus]) -> String? { hostSelection(hosts)?.path }
-
-    /// A shared host's checkout as sbd's `new` takes it: absolute, or below `~`. `sb spawn` resolves a relative
-    /// `repos` folder in the host's home, so this puts it below `~`.
-    static func hostFolder(_ checkout: String) -> String {
-      checkout.hasPrefix("/") || checkout.hasPrefix("~") ? checkout : "~/\(checkout)"
+      return repos.max { counts[$0.lowercased(), default: 0] < counts[$1.lowercased(), default: 0] }
     }
 
     /// Whether the chosen host gives each session its own devbox, whose name comes from the branch.
@@ -158,7 +145,7 @@ struct NewSessionView: View {
           "This project runs its sessions under the Codex account \(Account.name(ofFolder: folder)), and a session on \(host) runs Claude. Pick another project."
       }
       if hostRepos(hosts).isEmpty { return "\(host) names no repos. Add its checkouts under repos in config.json." }
-      if let named = hostRepo ?? repoName, hostCheckout(hosts) == nil {
+      if let named = hostRepo ?? repoName, hostSelection(hosts) == nil {
         return "\(host) has no checkout of \(named). Pick a repository."
       }
       if perSession(hosts) && branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -197,9 +184,11 @@ struct NewSessionView: View {
     /// account, because sbd refuses one that differs from the group's.
     ///
     /// A session on a host gets no account, because it runs under the host's Claude login. On a perSession host it
-    /// runs in its own devbox's checkout on the branch, so it gets no worktree, and sbd takes its folder only as
-    /// the host's `repos` type it. A session on this Mac whose parent runs on a host names this Mac, because sbd
-    /// refuses a request from this Mac that names no host there.
+    /// runs in its own devbox's checkout on the branch, so it gets no worktree. A session on this Mac whose parent
+    /// runs on a host names this Mac, because sbd refuses a request from this Mac that names no host there.
+    ///
+    /// A session on a host names its repository and no folder. `hosts` can be older than config.json, which can have
+    /// given the folder to another repository since.
     func request(
       worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = [], accounts: [AccountInfo] = []
     ) -> NewSession? {
@@ -207,16 +196,17 @@ struct NewSessionView: View {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
       }
-      let path: String
+      var path = ""
+      var repository: String?
       var onOwnBox = false
       var sentAccount: String?
       let sessionHost: String?
       if let host {
-        guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let checkout = hostCheckout(hosts) else {
+        guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let selected = hostSelection(hosts) else {
           return nil
         }
         onOwnBox = perSession(hosts)
-        path = onOwnBox ? checkout : Self.hostFolder(checkout)
+        repository = selected
         sessionHost = host
       } else {
         guard let repo else { return nil }
@@ -225,7 +215,7 @@ struct NewSessionView: View {
         sessionHost = parentHost == nil ? nil : SessionHost.local
       }
       return NewSession(
-        path: path, branch: worktree || onOwnBox ? optional(branch) : nil, name: optional(name),
+        path: path, repository: repository, branch: worktree || onOwnBox ? optional(branch) : nil, name: optional(name),
         worktree: onOwnBox ? nil : worktree,
         prompt: optional(prompt), parent: parent, account: sentAccount, group: group, planMode: planMode ? true : nil,
         manualMode: manualMode ? true : nil, host: sessionHost, issue: issue,
@@ -288,9 +278,9 @@ struct NewSessionView: View {
           let repos = form.hostRepos(hosts)
           if !repos.isEmpty {
             Picker(
-              "Repository", selection: Binding(get: { form.hostSelection(hosts)?.name }, set: { form.hostRepo = $0 })
+              "Repository", selection: Binding(get: { form.hostSelection(hosts) }, set: { form.hostRepo = $0 })
             ) {
-              ForEach(repos, id: \.name) { Text($0.name).tag(Optional($0.name)) }
+              ForEach(repos, id: \.self) { Text($0).tag(Optional($0)) }
             }
           }
         } else {

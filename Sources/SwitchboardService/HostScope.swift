@@ -70,7 +70,7 @@ enum HostScope {
     "summary-set": Rule(keys: ["session", "card"], refs: ["session"]),
     // From a host, the op refuses every group but the one of the session that `session` names.
     "group-show": Rule(keys: ["session", "group"], refs: ["session"]),
-    // No `account` or `group`.
+    // No `account` or `group`, and no `repository`, which only the app sends.
     "new": Rule(
       keys: [
         "path", "branch", "base", "name", "worktree", "prompt", "model", "parent", "autoMode", "planMode", "manualMode",

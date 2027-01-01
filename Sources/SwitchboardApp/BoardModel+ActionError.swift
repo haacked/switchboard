@@ -45,7 +45,8 @@ struct UserAction: Equatable {
   /// under the same number. `message` and `messages` tell two options with the same label apart. A `note` with another
   /// text or kind is another note. A `group-link-add` with another URL adds another link.
   private static let targets: [String: Set<String>] = [
-    "new": ["path", "host", "issue", "parent"], "followup-add": ["repository", "branch"], "send": ["session"],
+    "new": ["path", "repository", "host", "issue", "parent"], "followup-add": ["repository", "branch"],
+    "send": ["session"],
     "manager": ["new", "text"],
     "choose": [
       "session", "ref", "option", "options", "labels", "messages", "action", "label", "message", "text", "threads",
