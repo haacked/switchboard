@@ -1305,7 +1305,8 @@ public enum Triage {
       let plan = card.markdown
       return approval(
         plan.map { planSummary(card, plan: $0, brief: brief) } ?? permissionSummary(card),
-        title: plan.map { _ in planTitle(card) }, recommended: true,
+        title: plan.map { _ in planTitle(card) },
+        detail: card.needsTerminal ? "Answer it in the terminal" : nil, recommended: !card.needsTerminal,
         extra: card.offeredExtras.compactMap { extra in
           extra.triageAction.map { TriageOption(label: extra.label, action: $0) }
         },

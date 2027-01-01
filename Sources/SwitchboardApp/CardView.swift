@@ -57,7 +57,7 @@ struct CardView: View {
       }
       switch card.kind {
       case .permission: permission
-      case .question: questions
+      case .question: questions.disabled(card.needsTerminal)
       case .send: groupMessage
       case .trust: trust
       case .account: account
@@ -78,7 +78,7 @@ struct CardView: View {
   /// What an answer does once the card's hook closed. sbd types only into a dialog that it can find on the screen.
   static func hookClosedCaption(_ card: Card) -> String {
     let closed = "Claude Code stopped waiting on Switchboard."
-    guard card.findable else {
+    guard !card.needsTerminal else {
       return "\(closed) Switchboard can't read this prompt's dialog, so answer it in the terminal."
     }
     return card.kind == .permission
@@ -108,6 +108,7 @@ struct CardView: View {
           .textFieldStyle(.roundedBorder)
           .sendsOnReturn { if Self.deniesOnReturn(draft.message) { deny() } }
       }
+      .disabled(card.needsTerminal)
       Text("Deny without a message stops the turn. With a message, Claude reads it and goes on.")
         .secondaryCaption()
       ForEach(extras.compactMap(\.note), id: \.self) { note in

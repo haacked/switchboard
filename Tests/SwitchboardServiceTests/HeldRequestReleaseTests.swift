@@ -94,9 +94,11 @@ extension Service {
       #expect(cards(service).map(\.id) == [opened.card])
       #expect(cards(service).map(\.hookClosed) == [true])
       #expect(cards(service).flatMap(\.offeredExtras).isEmpty)
+      #expect(cards(service).map(\.needsTerminal) == [prompt == .webFetch])
       let item = service.queue.sync { service.summary("s1").triage }
       #expect(item?.ref == cards(service).first?.ref)
       #expect(item?.options.contains { $0.action == .allowAutoMode } == false)
+      #expect(item?.options.contains(where: \.recommended) == (prompt == .bash))
       #expect(try service.kinds("s1") == ["PermissionRequest"])
       #expect(service.queue.sync { service.held.isEmpty })
     }

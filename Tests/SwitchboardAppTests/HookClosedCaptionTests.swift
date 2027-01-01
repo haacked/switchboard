@@ -12,7 +12,8 @@ import Testing
   }
 
   @Test func aPromptThatSbdCannotReadIsAnsweredInTheTerminal() throws {
-    let fetch = try #require(facts(fetchTurn()).cards.first)
+    var fetch = try #require(facts(fetchTurn()).cards.first)
+    fetch.hookClosed = true
     #expect(CardView.hookClosedCaption(fetch).hasSuffix("so answer it in the terminal."))
   }
 }

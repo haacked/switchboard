@@ -229,13 +229,14 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     }
   }
 
-  /// Whether only the terminal can answer this startup dialog's card, because sbd can't read all of the dialog.
+  /// Whether only the terminal can answer the card, because sbd can't read all of its dialog and holds no hook for it.
   public var needsTerminal: Bool {
     switch kind {
     case .trust: trustNeedsTerminal
     case .account: accountDialog?.canPick != true
     case .projectServers: serversDialog?.isComplete != true
-    case .permission, .question, .send, .mcp, .script: false
+    case .permission, .question: hookClosed && !deferred && !findable
+    case .send, .mcp, .script: false
     }
   }
 
