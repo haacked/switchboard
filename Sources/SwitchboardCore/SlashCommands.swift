@@ -71,10 +71,19 @@ public enum SkillListing {
 
     public init() {}
 
-    fileprivate var value: Walk? {
-      get { lock.withLock { walk } }
-      set { lock.withLock { walk = newValue } }
+    /// The saved walk when it read the path with the bytes of `path` and the file, which is `size` long, is not
+    /// shorter than the walk last found it. It removes any other walk. A Linux host can hold two paths that Swift
+    /// compares as equal strings.
+    fileprivate func usable(for path: String, size: UInt64) -> Walk? {
+      lock.withLock {
+        if let saved = walk, !saved.path.utf8.elementsEqual(path.utf8) || size < saved.size { walk = nil }
+        return walk
+      }
     }
+
+    fileprivate func save(_ walk: Walk) { lock.withLock { self.walk = walk } }
+
+    fileprivate func clear() { lock.withLock { walk = nil } }
   }
 
   fileprivate struct Walk {
@@ -196,16 +205,16 @@ public enum SkillListing {
   private static func resume(
     _ path: String, size: UInt64, known: Walk?, on machine: any Machine, saved: SavedWalk?
   ) -> State? {
-    // A Linux host can hold two paths that Swift compares as equal strings.
-    if let walk = saved?.value, !walk.path.utf8.elementsEqual(path.utf8) || size < walk.size { saved?.value = nil }
+    // Another thread can save a walk at any time, so one call checks the walk and takes it.
+    let usable = saved?.usable(for: path, size: size)
     guard size > 0 else { return State() }
-    let earlier = saved?.value.flatMap { walk -> Walk? in
+    let earlier = usable.flatMap { walk -> Walk? in
       guard let known else { return walk }
       return walk.back.offset == 0 && walk.state.offset >= known.state.offset ? walk : nil
     }
     func startOverWhenShorter() -> State? {
       // The file can have grown again since the short read, so its size does not show that the walk's lines are gone.
-      saved?.value = nil
+      saved?.clear()
       guard let now = machine.size(path), now < size else { return nil }
       return resume(path, size: now, known: nil, on: machine, saved: saved)
     }
@@ -215,7 +224,7 @@ public enum SkillListing {
       walk = start
       walk.size = size
       // A later read must find a file that became shorter than `size`, also when this one gets nothing.
-      saved?.value = walk
+      saved?.save(walk)
       read = readBack(&walk, on: machine, saved: saved)
       if read == .done { read = readForward(&walk, to: size, on: machine, saved: saved) }
     } else {
@@ -224,7 +233,7 @@ public enum SkillListing {
       guard let byte = last.first else { return startOverWhenShorter() }
       walk = Walk(path: path, size: size, endsInPartialLine: byte != newline)
       // A later read then does not ask for the last byte again when this one gets no chunk.
-      saved?.value = walk
+      saved?.save(walk)
       read = readBack(&walk, on: machine, saved: saved)
     }
     switch read {
@@ -260,7 +269,7 @@ public enum SkillListing {
         for attachment in walk.found.reversed() { apply(attachment, to: &walk.state.commands) }
         walk.found = []
       }
-      saved?.value = walk
+      saved?.save(walk)
     }
     return .done
   }
@@ -289,7 +298,7 @@ public enum SkillListing {
         walk.state.offset += UInt64(whole.count)
         walk.unfinished = Data(tail)
       }
-      saved?.value = walk
+      saved?.save(walk)
     }
     return .done
   }

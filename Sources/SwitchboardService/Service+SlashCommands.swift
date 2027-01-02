@@ -100,8 +100,7 @@ extension Service {
     dispatchPrecondition(condition: .notOnQueue(queue))
     guard let transcript = findTranscript() else { return (nil, true) }
     let path = transcript.path
-    // A Linux host can hold two paths that Swift compares as equal strings.
-    let usable = cached.flatMap { $0.path.utf8.elementsEqual(path.utf8) ? $0.state : nil }
+    let usable = Self.state(of: cached, at: path)
     var state = usable ?? SkillListing.State()
     let read = transcript.skillListing(from: usable?.offset, into: &state, saved: walk)
     // Only a read that started over leaves an offset below the one it started from.
@@ -110,10 +109,18 @@ extension Service {
       guard entries[id] != nil else { return }
       if read, limit?.hasPassed != true {
         slashListings[id] = (path, state)
-      } else if outgrown, let saved = slashListings[id], saved.path == path, saved.state == cached?.state {
+      } else if outgrown, let saved = Self.state(of: slashListings[id], at: path), saved == cached?.state {
         slashListings[id] = nil
       }
     }
     return (state.commands, read)
+  }
+
+  /// The state of a cached listing when its path has the bytes of `path`. A Linux host can hold two paths that Swift
+  /// compares as equal strings.
+  private static func state(
+    of cached: (path: String, state: SkillListing.State)?, at path: String
+  ) -> SkillListing.State? {
+    cached.flatMap { $0.path.utf8.elementsEqual(path.utf8) ? $0.state : nil }
   }
 }

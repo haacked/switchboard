@@ -866,6 +866,27 @@ private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
     }
   }
 
+  /// A read of the first path starts over and fails, while the session's entry is another request's listing of the
+  /// second path with the same state.
+  @Test(arguments: SavedSearchTests.names + [["p1", "p1"]])
+  func aReadThatStartsOverAndFailsRemovesOnlyTheEntryOfItsOwnPath(names: [String]) throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      let paths = names.map { "/account/projects/\($0)/u-s1.jsonl" }
+      var earlier = SkillListing.State()
+      earlier.offset = 4096
+      service.queue.sync { service.slashListings["s1"] = (paths[1], earlier) }
+      let machine = BytePathMachine([(paths[0], initial("first"))], answersChunks: false)
+
+      let found = service.skillListing(
+        "s1", findTranscript: { ClaudeTranscript(path: paths[0], machine: machine) }, cached: (paths[0], earlier))
+
+      #expect(!found.read)
+      let left = service.queue.sync { service.slashListings["s1"]?.state }
+      #expect(left == (names[0].utf8.elementsEqual(names[1].utf8) ? nil : earlier))
+    }
+  }
+
   /// The host answers the first file's head, or that it can't read the file.
   @Test(arguments: SavedSearchTests.names, [true, false])
   func aSavedHeadAnswersOnlyForItsOwnPath(names: [String], firstIsReadable: Bool) {

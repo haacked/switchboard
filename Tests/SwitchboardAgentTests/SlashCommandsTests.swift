@@ -1099,13 +1099,27 @@ private final class LostByteMachine: ForwardingMachine, @unchecked Sendable {
     case lastByteOnly, finished
   }
 
-  /// Swift compares the first two paths as equal, and a Linux host holds them as two files.
-  @Test(
-    arguments: EarlierWalk.allCases, [["/p\u{E9}/t.jsonl", "/pe\u{301}/t.jsonl"], ["/p1/t.jsonl", "/p2/t.jsonl"]])
+  /// Each row is the two paths, then the second file's size beside the first one's. Swift compares the first two paths
+  /// as equal, and a Linux host holds them as two files.
+  static let otherPaths = [["/p\u{E9}/t.jsonl", "/pe\u{301}/t.jsonl"], ["/p1/t.jsonl", "/p2/t.jsonl"]].flatMap {
+    paths in ["shorter", "same", "longer"].map { paths + [$0] }
+  }
+
+  @Test(arguments: EarlierWalk.allCases, otherPaths)
   func aSavedWalkIsNotUsedForAPathWithOtherBytes(earlier: EarlierWalk, paths: [String]) {
-    let files = zip(paths, ["listed", "second"]).map {
-      (path: $0, text: joined([listingLine(attachment([$1], "- \($1): Listed"))]))
-    }
+    let blank = "\n\n"
+    let files = [
+      (
+        path: paths[0],
+        text: joined([listingLine(attachment(["listed"], "- listed: Listed"))])
+          + (paths[2] == "shorter" ? blank : "")
+      ),
+      (
+        path: paths[1],
+        text: joined([listingLine(attachment(["second"], "- second: Listed"))])
+          + (paths[2] == "longer" ? blank : "")
+      ),
+    ]
     let saved = SkillListing.SavedWalk()
     var state = SkillListing.State()
     let first = SkillListing.read(
