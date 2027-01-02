@@ -39,7 +39,8 @@ enum GitWords {
 /// A file member also returns nil, false, or none when its script ends with a status that the script
 /// does not choose: the host's timeout ended it, or the host could not run it. The machine reports
 /// that call to its `AnswerCheck` as a command that got no answer. It reports a `run` that a signal
-/// ended the same way, because the host's timeout ends a program with a signal.
+/// ended the same way, because the host's timeout ends a program with a signal. A `read` with a count
+/// above 0 is an answer whatever the status when every byte it asked for came back.
 ///
 /// It differs from `LocalMachine` in these ways. A missing program returns status 126 or 127
 /// where `LocalMachine` throws. A program that its timeout ends returns 143, or 137 after
@@ -153,6 +154,7 @@ struct SSHMachine: Machine {
 
   /// The command's stdout when it exits 0, and nil when it exits with `RemoteShellProtocol.noStatus`, which is
   /// how a file script answers no. Any other status is the script's answer only when stdout holds `complete` bytes.
+  /// A `complete` of 0 doesn't count, because empty stdout doesn't show that the script ran.
   /// Otherwise the result is nil and the check gets the call, as for a host that is not connected.
   private func output(_ what: String, _ command: [String], complete: Int? = nil) -> Data? {
     do {

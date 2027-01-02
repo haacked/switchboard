@@ -227,7 +227,7 @@ enum RemoteShellProtocol {
   ///
   /// With a count, the script ends with the status of `tail`, or of `head` when `head` fails. `tail` can fail after
   /// `head` printed every byte that the caller asked for, because `head` then closes the pipe. So a status other than
-  /// `noStatus` is a failed read only when fewer bytes than the count came back.
+  /// 0 and `noStatus` is a failed read only when fewer bytes than the count came back.
   static func read(_ path: String, from offset: UInt64, count: Int?) -> [String] {
     let start = offset >= UInt64(Int64.max) ? Int64.max : Int64(offset) + 1
     return script(
