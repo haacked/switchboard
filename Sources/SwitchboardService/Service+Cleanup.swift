@@ -148,9 +148,16 @@ extension Service {
     try refuseNotStarted(session)
     if let refusal = recreatingRefusal(session.id) ?? doneWorktreeRefusal(session.id) { throw refusal }
     let site = site(for: session)
-    let exists = try site.confirmed("the folder of \(session.id)") { $0.exists(session.cwd) }
-    guard !exists else { return }
-    guard try site.folderGone(session.cwd) else {
+    let gone: Bool
+    do {
+      if try site.confirmed("the folder of \(session.id)", { $0.exists(session.cwd) }) { return }
+      gone = try site.folderGone(session.cwd)
+    } catch {
+      // Every start checks the folder first, so the next one would wait for the same busy shell.
+      if (error as? HostUnread)?.unsent == true { noteUnsentStart(session.id) }
+      throw error
+    }
+    guard gone else {
       throw APIError("\(session.cwd) can't be read, so \(session.mention) can't start there.")
     }
     if entries[session.id]?.facts.cleanedUp != nil {

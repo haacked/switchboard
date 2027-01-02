@@ -13,8 +13,13 @@ struct HostEventStamp {
 
 extension Event {
   static let raisedFromKey = "host_t"
-  /// Holds the host's id of a hook event whose hook waits for an answer.
+  /// Holds the host's id of a prompt, and of a hook event whose hook waits for an answer.
   static let hostEventKey = "host_event"
+
+  /// The kind under which sbd records a host's hook for which `Service.isOfOlderTurn` is true, with the hook's payload
+  /// in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the payload's
+  /// fields are not at the top level.
+  static let lateHook = "late-hook"
 
   /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
   var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
@@ -301,6 +306,43 @@ extension Service {
     return try hook(
       ["session": .string(session), "payload": payload],
       stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
+  }
+
+  /// The hooks that start a turn without a prompt, open a prompt, or end a turn. A late one changes the state of the
+  /// newer turn. PostToolUse is left out, because sbd reads links and artifacts from a late one too.
+  private static let turnHooks: Set = [
+    "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
+  ]
+
+  /// Whether a host's main hook of `turnHooks` belongs to an earlier turn than that of the newest main prompt in the
+  /// log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again on
+  /// each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
+  /// from the prompt's shows nothing alone, because a hook can name a prompt that never reached sbd. One that is equal
+  /// shows that the hook is not late, also when someone set the host's clock back. It runs on the state queue.
+  func isOfOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
+    guard Self.turnHooks.contains(kind), payload["agent_id"]?.string == nil, let prompt = try newestMainPrompt(id),
+      let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init), stamp.id < asked
+    else { return false }
+    let turn = payload["prompt_id"]?.string
+    return turn == nil || turn != prompt.data["prompt_id"]?.string
+  }
+
+  /// Whether the host wrote the tail's reply before the newest main prompt ran, so it can't be the reply to that prompt.
+  /// The transcript still ends with that text when no later turn wrote any. Both times come from the host's own clock.
+  /// A prompt of another conversation says nothing about this transcript, as after a `/resume` in the pane. A reply
+  /// without a time counts as new. A failed read of the log counts as true, so the prompt stays unanswered. It runs on
+  /// the state queue.
+  func replyPredatesNewestPrompt(_ tail: TranscriptTail, of id: String) -> Bool {
+    guard let session = entries[id]?.session, session.host != nil, let written = tail.lastReplyAt else { return false }
+    do {
+      guard let prompt = try newestMainPrompt(id),
+        prompt.data["session_id"]?.string == session.claudeSessionId,
+        let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init)
+      else { return false }
+      return written < asked.ms
+    } catch {
+      return true
+    }
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only

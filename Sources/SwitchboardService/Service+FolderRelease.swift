@@ -397,7 +397,7 @@ extension Service {
     let name = paneName(id, pane)
     let terminals = try site.terminals()
     guard site.hostName != nil else { return terminals.kill(name) }
-    try site.confirmed("the close of \(name)") { _ in try terminals.close(name) }
+    try site.confirmed("the close of \(name)") { try terminals.close(name, on: $0) }
   }
 
   /// sbd itself, every pane's process on this Mac and each of its ancestors, and the tmux server of every pane, read

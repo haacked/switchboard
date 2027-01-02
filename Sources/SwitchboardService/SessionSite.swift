@@ -114,7 +114,7 @@ extension SessionSite {
 /// The site of one `scoped` call and its check.
 struct SiteScope {
   let site: any SessionSite
-  let require: () throws -> Void
+  let require: @Sendable () throws -> Void
 }
 
 extension SessionSite {
@@ -146,10 +146,13 @@ struct SitePath: Hashable {
   }
 }
 
-/// A remote host could not be read: its link is not connected, or a command got no answer.
+/// A remote host could not be read: its link is not connected, or a command was not sent or got no answer.
 struct HostUnread: Error, CustomStringConvertible {
   var hostName: String
   var why: String
+  /// True only when the command that failed was not sent and the host answered every other one. False when sbd can't
+  /// tell.
+  var unsent = false
   var description: String { "\(hostName) is not connected: \(why)" }
 }
 
@@ -318,7 +321,7 @@ final class UnlistedSite: SessionSite {
 
   init(hostName: String, why: String) {
     self.hostName = hostName
-    failure = HostUnread(hostName: hostName, why: why)
+    failure = HostUnread(hostName: hostName, why: why, unsent: true)
     machine = NoMachine(failure: failure)
   }
 
@@ -338,7 +341,8 @@ final class UnlistedSite: SessionSite {
   func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws { throw failure }
 }
 
-/// A machine that changes how `base` runs a program. It does everything else as `base` does.
+/// A machine that changes some of `base`'s members, such as how it runs a program. It does everything else as `base`
+/// does.
 protocol WrappingMachine: Machine {
   var base: any Machine { get }
 }

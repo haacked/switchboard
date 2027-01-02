@@ -206,8 +206,8 @@ final class HostLink: @unchecked Sendable {
   }
 
   /// The caller holds the lock.
-  private var notConnected: APIError {
-    APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
+  private var notConnected: HostCommandNotSent {
+    HostCommandNotSent(description: "\(config.name) is not connected: its link is \(current.state.rawValue)")
   }
 
   /// Runs `body` with a shell beside `shell()`, which is a second session of the current connection's ssh master. A

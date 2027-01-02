@@ -360,16 +360,22 @@ extension Service {
   /// transcript, so that the file checks and the folder search run off the queue.
   /// With a `limit`, it gives the transcript the machine that `limit.gate` returns.
   func transcriptFinder(_ id: String, within limit: HostReadLimit? = nil) -> () -> (any Conversation)? {
+    let base = site(for: entries[id]!.session).machine
+    let machine = limit?.gate(base) ?? base
+    // A host whose site is not ready has no known folder, so the finder searches nothing.
+    let find = transcriptLookup(id, account: try? conversationAccount(of: entries[id]!.session))
+    return { find(machine) }
+  }
+
+  /// As `transcriptFinder`, but the returned function searches on the machine that it gets, and gives it to the
+  /// transcript. It searches the folders of `account`, and none without one.
+  func transcriptLookup(_ id: String, account: String?) -> (any Machine) -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
-    // A host whose site is not ready has no known folder, so the finder searches nothing.
-    let account = try? conversationAccount(of: session)
-    let base = site(for: session).machine
-    let machine = limit?.gate(base) ?? base
     let conversation = adapter(for: session).conversation
-    let known = e.facts.transcriptPath.map { conversation.init(path: $0, machine: machine) }
-    return {
-      if let known, known.exists { return known }
+    let known = e.facts.transcriptPath
+    return { machine in
+      if let known = known.map({ conversation.init(path: $0, machine: machine) }), known.exists { return known }
       guard session.started, let account else { return nil }
       return conversation.find(session.claudeSessionId, account: account, cwd: session.cwd, on: machine)
     }

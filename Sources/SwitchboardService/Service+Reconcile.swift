@@ -445,7 +445,8 @@ extension Service {
   /// counts only when it is more than `quietMs` newer. An `ack` and an `unack` write nothing to the transcript, so
   /// the tail's time is compared with the session's last activity besides them. `endedCard` is the id that
   /// `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. `known` is what sbd held when
-  /// the read began, and the tail's reply is ignored when `isOvertaken` says so. It runs on the state queue.
+  /// the read began, and the tail's reply is ignored when `isOvertaken` says so. So is a reply for which
+  /// `replyPredatesNewestPrompt` is true. It runs on the state queue.
   func applyTail(
     _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil,
     known: KnownReply? = nil
@@ -453,6 +454,9 @@ extension Service {
     guard let e = entries[id] else { return }
     var tail = tail
     if let known, isOvertaken(tail, known, e, offset: offset) { tail.lastReply = nil }
+    if let reply = tail.lastReply, !e.facts.hasRead(reply), replyPredatesNewestPrompt(tail, of: id) {
+      tail.lastReply = nil
+    }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
     let newer = activity - e.facts.lastActivityBesidesAck > quietMs

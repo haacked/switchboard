@@ -127,22 +127,27 @@ enum RemoteShellProtocol {
   static func request(seq: Int, argv: [String], env: [String: String]?, input: Data?, timeout: Double?) throws
     -> Data
   {
-    guard let executable = argv.first, !executable.isEmpty else { throw APIError("a command needs a program to run") }
+    guard let executable = argv.first, !executable.isEmpty else {
+      throw HostCommandInvalid(description: "a command needs a program to run")
+    }
     var words = argv
     if let env {
       if let name = env.keys.first(where: { !isEnvironmentName($0) }) {
-        throw APIError("\(String(reflecting: name)) can't be the name of an environment variable")
+        throw HostCommandInvalid(
+          description: "\(String(reflecting: name)) can't be the name of an environment variable")
       }
       words =
         ["/usr/bin/env", "-i"] + env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         + ["/bin/sh", "-c", #"exec "$0" "$@""#] + argv
     }
     guard !words.contains(where: { $0.utf8.contains(0) }) else {
-      throw APIError("a command for a host can't hold a NUL byte")
+      throw HostCommandInvalid(description: "a command for a host can't hold a NUL byte")
     }
     var seconds = ""
     if let timeout {
-      guard timeout.isFinite, timeout > 0 else { throw APIError("a timeout must be a number of seconds above 0") }
+      guard timeout.isFinite, timeout > 0 else {
+        throw HostCommandInvalid(description: "a timeout must be a number of seconds above 0")
+      }
       seconds = String(format: "%.3f", max(1, (timeout * 1000).rounded()) / 1000)
     }
     let run = "sb_run \(seq) '\(seconds)' " + words.map(shellQuote).joined(separator: " ") + "\n"
