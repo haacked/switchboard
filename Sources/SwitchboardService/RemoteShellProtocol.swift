@@ -225,14 +225,14 @@ enum RemoteShellProtocol {
   /// `head -c 0` fails on macOS, so a count of 0 has its own branch. A shell ends with its own status when
   /// `exec` can't open the file, so the script checks that it can read the file first.
   ///
-  /// The script ends with status 1 when `tail` or `head` fails. With a count, `tail` can fail after `head` printed every
+  /// With a count, the script ends with status 1 when `tail` or `head` fails. `tail` can fail after `head` printed every
   /// byte that the caller asked for, because `head` then closes the pipe. So that status is a failed read only when
-  /// fewer bytes than the count came back.
+  /// fewer bytes than the count came back. Without a count, `exec` lets the timeout's signal end `tail` itself.
   static func read(_ path: String, from offset: UInt64, count: Int?) -> [String] {
     let start = offset >= UInt64(Int64.max) ? Int64.max : Int64(offset) + 1
     return script(
       #"[ -f "$1" ] && [ -r "$1" ] || exit \#(noStatus); exec <"$1"; "#
-        + #"if [ "$3" = all ]; then tail -c "+$2" || exit 1; elif [ "$3" -ne 0 ]; then exec 4>&1; "#
+        + #"if [ "$3" = all ]; then exec tail -c "+$2"; elif [ "$3" -ne 0 ]; then exec 4>&1; "#
         + #"s=$({ { tail -c "+$2"; echo $? >&3; } | head -c "$3" >&4; } 3>&1) && [ "$s" = 0 ] || exit 1; fi"#,
       [path, String(start), count.map { String($0) } ?? "all"])
   }
