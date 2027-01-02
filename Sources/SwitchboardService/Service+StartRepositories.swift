@@ -7,6 +7,12 @@ extension Service {
     SessionHost.repositories(at: folder, in: site.config.repos, home: try site.expand("~"))
   }
 
+  /// What a new session saves for `folder`, an absolute path on the host, or nil when the host's `repos` don't name it.
+  func startRepositories(at folder: String, on site: RemoteSite) throws -> Box<StartRepositories>? {
+    let names = try repositories(at: folder, on: site)
+    return names.isEmpty ? nil : Box(StartRepositories(folder: folder, names: names))
+  }
+
   /// Throws before the first launch of a session on a shared host when config.json changed which repositories it gives
   /// the session's folder, and the folder lacks a github.com remote for one that it gave the folder when sbd saved the
   /// session. While config.json gives the folder to the same repositories, it runs no command, so a checkout without
@@ -16,16 +22,12 @@ extension Service {
     let site = try remoteSite(key)
     let current = try repositories(at: saved.folder, on: site)
     guard Set(current.map { $0.lowercased() }) != Set(saved.names.map { $0.lowercased() }) else { return }
-    let remotes: Set<String>
-    do {
-      remotes = try site.scoped("the remotes of \(session.cwd)") {
+    let remotes = try notingUnsentStart(session.id) {
+      try site.scoped("the remotes of \(session.cwd)") {
         // The default limit of a git read is too long for the state queue.
         let quick = CheckedSite($0.site, machine: $0.site.machine, gitSeconds: RemoteSite.commandSeconds)
         return try githubRemotes(session.cwd, at: quick)
       }
-    } catch {
-      if (error as? HostUnread)?.unsent == true { noteUnsentStart(session.id) }
-      throw error
     }
     for name in saved.names where !remotes.contains(name.lowercased()) {
       throw APIError(

@@ -17,8 +17,9 @@ import Testing
   }
 
   /// A session in a folder on mini, as sbd saved it when the folder had the repositories `saved`.
-  private func session(_ folder: String, saved: [String], started: Bool = false) -> Session {
-    var s = Session(id: "s1", name: "s1", cwd: folder, claudeSessionId: "u-s1", created: 5)
+  /// `cwd` is its worktree, when it has one.
+  private func session(_ folder: String, cwd: String? = nil, saved: [String], started: Bool = false) -> Session {
+    var s = Session(id: "s1", name: "s1", cwd: cwd ?? folder, claudeSessionId: "u-s1", created: 5)
     s.host = "mini"
     s.started = started
     s.startRepositories = Box(StartRepositories(folder: folder, names: saved))
@@ -80,6 +81,26 @@ import Testing
     }
   }
 
+  /// The check finds the saved folder in `repos` and reads the remotes of the worktree.
+  @Test(.timeLimit(.minutes(2)), arguments: ["Acme/Ledger", "Acme/Charts"])
+  func aWorktreeSessionIsCheckedByItsSavedFolderAndItsOwnRemotes(now: String) throws {
+    let root = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let (folder, tree) = ("\(root)/repo", "\(root)/tree")
+    // While `repos` are unchanged, the worktree needs no remote.
+    let remote = now == "Acme/Ledger" ? "" : " && git -C tree remote add origin https://github.com/Acme/Ledger.git"
+    let git = gitShell("git init -q repo && git init -q tree\(remote)", in: root)
+    try git.run()
+    git.waitUntilExit()
+    try #require(git.terminationStatus == 0)
+
+    try withReadyService(host: ["repos": [now: .string(folder)]]) { _, service, _ in
+      let s = session(folder, cwd: tree, saved: ["Acme/Ledger"])
+
+      try onQueue(service) { try service.requireStartRepositories(s) }
+    }
+  }
+
   @Test(.timeLimit(.minutes(2)))
   func aFolderThatIsNoCheckoutIsRefusedOnceReposChanged() throws {
     let root = try makeShortTempFolder()
@@ -98,10 +119,45 @@ import Testing
     defer { try? FileManager.default.removeItem(atPath: root) }
     try withReadyService { _, service, _ in
       let site = try service.remoteSite(.host("mini"))
-      service.gitStalls.record(SitePath(root, at: site), command: "status", seconds: 120, now: nowMs())
+      service.gitStalls.record(
+        SitePath(root, at: site), command: "status", seconds: RemoteSite.commandSeconds, now: nowMs())
       let s = session(root, saved: ["Acme/Ledger"])
 
       #expect(throws: GitUnanswered.self) { try onQueue(service) { try service.requireStartRepositories(s) } }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)))
+  func aRemoteReadThatWasNotSentHoldsTheHostsStarts() throws {
+    let root = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let ssh = AnswerHookSSH()
+    try withReadyService(runtime: ssh.runtime) { _, service, _ in
+      let s = session(root, saved: ["Acme/Ledger"])
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: s) }
+      ssh.beforeSend(where: { $0.contains("remote") }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      #expect(throws: HostUnread.self) { try onQueue(service) { try service.requireStartRepositories(s) } }
+
+      #expect(ssh.ran)
+      #expect(service.queue.sync { service.siteHoldsStarts(service.entries["s1"]!, now: nowMs()) })
+    }
+  }
+
+  /// git prints the real path of the checkout, which `repos` don't name.
+  @Test(.timeLimit(.minutes(2)), arguments: ["o/n", "~/src"])
+  func aSpawnThroughASymlinkSavesTheRepositoriesOfTheFolderThatReposName(repository: String) throws {
+    try withReadyService(host: ["repos": ["o/n": "~/src"]], config: ["sessionNames": ["enabled": false]]) {
+      _, service, facts in
+      try makeListedCheckout("\(facts.home)/data/src")
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(facts.home)/src", withDestinationPath: "\(facts.home)/data/src")
+      let args: JSON = ["repository": .string(repository), "branch": "b1", "prompt": "hello", "host": "mini"]
+
+      let s = try onLargeStack { try service.spawn(args) }
+
+      let saved = service.queue.sync { service.entries[s.id]?.session.startRepositories?.value }
+      #expect(saved == StartRepositories(folder: "\(facts.home)/src", names: ["o/n"]))
     }
   }
 

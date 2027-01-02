@@ -23,6 +23,7 @@ extension Service {
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
     let checkout: String
     let named: String?
+    var startRepositories: Box<StartRepositories>?
     var use: SiteKey?
     defer { endSiteUse(use) }
     if let host, try isPerSession(host) {
@@ -40,6 +41,13 @@ extension Service {
         }
         return found
       }
+      if let host {
+        // git prints the checkout's real path, which `repos` don't name when they name a symlink or a subfolder.
+        let remote = try remoteSite(.host(host))
+        let typed = named.flatMap { Self.configuredCheckout($0, in: repos) } ?? spawn.repository
+        let folder = try remote.expand(SessionHost.hostFolder(typed, cwd: try remote.userHome()))
+        startRepositories = try self.startRepositories(at: folder, on: remote)
+      }
     }
 
     guard spawn.followup else {
@@ -48,7 +56,10 @@ extension Service {
           path: checkout, branch: spawn.branch, base: spawn.base, name: spawn.name, prompt: spawn.prompt,
           model: spawn.model, parent: parent.id, account: spawn.account, group: spawn.group,
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
-        promptBy: Self.promptAuthor(args))
+        promptBy: Self.promptAuthor(args)
+      ) {
+        if let startRepositories { $0.startRepositories = startRepositories }
+      }
       guard let wait = spawn.wait, let parent = child.parent else { return child }
       return try queue.sync {
         try armSessionWait(holder: parent, target: child.id, state: wait, origin: origin)

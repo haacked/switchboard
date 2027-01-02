@@ -158,8 +158,17 @@ extension Service {
     waits(e, after: e.session.siteKey.flatMap { siteStates[$0]?.unsentStart }, now: now)
   }
 
-  /// Starts the wait of `siteHoldsStarts` after a start or its folder check was not sent, unless the request's own limit
-  /// refused it.
+  /// Runs a host check that comes before the session's start, and calls `noteUnsentStart` when it was not sent. Every
+  /// start runs these checks, so the next one would wait for the same busy shell.
+  func notingUnsentStart<T>(_ id: String, _ check: () throws -> T) throws -> T {
+    do { return try check() } catch {
+      if (error as? HostUnread)?.unsent == true { noteUnsentStart(id) }
+      throw error
+    }
+  }
+
+  /// Starts the wait of `siteHoldsStarts` after a start or a host check before it was not sent, unless the request's own
+  /// limit refused it.
   func noteUnsentStart(_ id: String) {
     guard !HostReadLimit.requestPassed, let e = entries[id], let key = e.session.siteKey else { return }
     siteStates[key, default: SiteState()].unsentStart = StartRetry(
@@ -232,13 +241,14 @@ extension Service {
         do {
           try startClaude(id, prompt: nil, trigger: trigger)
           entries[id]?.startedFromQueue = since
-        } catch let error as HostUnread {
-          // Claude may run, or the host may answer later, so the start keeps its place until a read of the host.
+        } catch  where error is HostUnread || error is GitUnanswered {
+          // Claude may run, or the host or its git may answer later, so the start keeps its place.
+          let unread = error as? HostUnread
           entries[id]?.queuedSince = since
           entries[id]?.queuedTrigger = trigger
           entries[id]?.jumpedAt = jumped
           entries[id]?.unansweredStart = unanswered
-          if error.unsent, HostReadLimit.requestPassed {
+          if unread?.unsent == true, HostReadLimit.requestPassed {
             // The request's own limit refused the start, so the next tick tries this host's starts.
             logLine("can't start queued \(id) in this request: \(error)")
             break
@@ -247,7 +257,8 @@ extension Service {
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
           entries[id]?.unansweredStart = StartRetry(
             at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs),
-            unsent: error.unsent)
+            // Only a check before the start throws `GitUnanswered`, so no claude runs then.
+            unsent: unread?.unsent ?? true)
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
