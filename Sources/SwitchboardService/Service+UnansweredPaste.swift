@@ -151,11 +151,11 @@ extension Service {
   private func submitted(_ id: String, _ message: QueuedMessage, _ paste: UnansweredPaste) -> Bool? {
     let clears = SkillCommand.name(inPrompt: message.text) == "clear"
     let events = try? store.events(
-      since: paste.pasting.id, session: id, kinds: ["UserPromptSubmit", "SessionStart"])
+      since: paste.pasting.id, session: id, kinds: ["UserPromptSubmit", "SessionStart", Event.lateHook])
     return events?.contains { event in
       guard !event.fromSubagent, event.ranAt >= paste.pasting.t else { return false }
       if event.kind == "SessionStart" { return clears && event.data["source"]?.string == "clear" }
-      return InboxRequest.isPrompt(event.data["prompt"]?.string ?? "", ofPaste: message.text)
+      return InboxRequest.isPrompt(event.latePrompt ?? event.data["prompt"]?.string ?? "", ofPaste: message.text)
     }
   }
 
