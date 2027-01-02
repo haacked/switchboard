@@ -461,6 +461,11 @@ public final class Service {
   var startsRunning: [StartKey: DispatchGroup] = [:]
   /// The hosts whose `local-start-ask` runs git now. Only the state queue reads and writes it.
   var localStartAsks: Set<SiteKey> = []
+  /// The decision of each `localStart` card, by the card's id, whose `local_start_decided` event the store refused.
+  /// Only the state queue reads and writes it.
+  var unstoredLocalStartDecisions: [Int64: LocalStartDecision] = [:]
+  /// The `localStart` cards whose expiry the store refused at least once. Only the state queue reads and writes it.
+  var unstoredExpiries: Set<Int64> = []
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
   /// The merge waits, as `holder wait`, whose CI reader runs on `ciReaderQueue`. Only the state queue reads and

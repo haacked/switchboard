@@ -696,6 +696,55 @@ extension LocalStartBench {
     }
   }
 
+  /// How a claimed start ends while the store refuses its decision.
+  private enum Unstored: String, CaseIterable, CustomTestStringConvertible {
+    case approved, approvedWithAnError, failed
+
+    var testDescription: String { rawValue }
+    var decision: String { self == .failed ? "failed" : "approved" }
+  }
+
+  /// The card closed in memory, so the host must read the decision from there until sbd starts again.
+  @Test(.timeLimit(.minutes(1)), arguments: Unstored.allCases)
+  private func aDecisionThatTheStoreRefusedIsWhatTheHostReads(_ end: Unstored) throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+      if end == .approvedWithAnError { b.git.failStarts(of: .claude) }
+      if end == .failed { try refuseSessionSaves(b.home) }
+
+      let answer = try b.answer(card)
+
+      #expect(answer.ok == (end == .approved), "\(answer)")
+      #expect(try b.decisions(card).isEmpty)
+      #expect(try b.cards().isEmpty)
+      try b.expectStatus(card, end.decision)
+      #expect(try b.status(.number(Double(card)), from: "m2").error == "no request \(card) of yours")
+    }
+  }
+
+  /// An expiry that only memory holds would leave no event for the host's wait, and the card would open again after a
+  /// restart.
+  @Test(.timeLimit(.minutes(1)))
+  func anExpiryThatTheStoreRefusesLeavesTheCardOpen() throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+
+      b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
+      b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
+
+      try b.expectOpen(card)
+      try b.expectStatus(card, "pending")
+      #expect(b.service.queue.sync { b.service.unstoredExpiries } == [Int64(card)])
+      try allowEvents(b.home)
+      b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
+      #expect(try b.cards().isEmpty)
+      try b.expectStatus(card, "expired")
+      #expect(try b.ask("robin/m2", from: "m2").error?.contains("10 minutes") == true)
+    }
+  }
+
   // MARK: A start that fails after the session exists
 
   /// claude never started, and the session stays for the user. A failure would let the host ask for a second one.
@@ -1273,6 +1322,32 @@ extension FileManager {
       let b = try b.relaunched()
       #expect(try b.recovered(card).data["decision"] == "failed")
       #expect(try b.made().isEmpty)
+    }
+  }
+
+  /// The recovery found the session, and the user removes it while the recovery reads this Mac's panes.
+  @Test(.timeLimit(.minutes(1)))
+  func aSessionRemovedWhileTheRecoveryRunsFails() throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      b.git.failStarts(of: .claude)
+      try b.startWithoutDecision(card)
+      let saved = try #require(try b.made().first).id
+      b.git.failStarts(of: nil)
+      let starts = b.git.paneStarts.count
+      let b = try b.restarted()
+      nonisolated(unsafe) let service = b.service
+      b.git.onNextPaneRead { try onQueue(service) { try service.forgetSession(saved, resolving: []) } }
+
+      service.queue.sync { service.recoverLocalStarts() }
+
+      let decided = try b.recovered(card)
+      #expect(decided.data["decision"] == "failed")
+      #expect(decided.data["session"] == nil)
+      b.expectError(decided)
+      #expect(try b.made().isEmpty)
+      #expect(b.git.paneStarts.count == starts)
+      try b.expectStatus(card, "failed")
     }
   }
 

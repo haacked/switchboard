@@ -54,7 +54,13 @@ extension Service {
   /// which cards this Mac has.
   func localStartStatus(_ args: JSON, origin: RequestOrigin, sender: Sender) throws -> LocalStartStatus {
     let (key, caller) = try localStartCaller(origin, sender)
-    guard let id = args["card"]?.int.map(Int64.init) else { throw APIError("name a request by its number") }
+    guard let number = args["card"]?.double, number.rounded() == number else {
+      throw APIError("name a request by its number")
+    }
+    // `sb` sends the number as a Double, so a whole number can be one that no Int holds.
+    guard let id = Int64(exactly: number) else {
+      throw APIError("no request \(String(format: "%.0f", number)) of yours")
+    }
     return try queue.sync {
       try requireLocalStartCaller(caller, at: key)
       if entries[caller]?.facts.cards.contains(where: { $0.id == id && $0.kind == .localStart }) == true {
@@ -64,20 +70,29 @@ extension Service {
         guard let opened = try store.event(id: id), opened.session == caller, opened.kind == "local_start_proposed"
         else { return nil }
         return try store.decision(card: id, session: caller, kind: "local_start_decided")?
-          .data["decision"]?.string.flatMap(LocalStartDecision.init(rawValue:))
+          .data["decision"]?.string.flatMap(LocalStartDecision.init(rawValue:)) ?? unstoredLocalStartDecisions[id]
       }
       guard let decision else { throw APIError("no request \(id) of yours") }
       return LocalStartStatus(pending: id, decision: decision)
     }
   }
 
-  /// Records `expired` for each request whose time ran out. A claimed one is starting, so its start decides it. It runs
-  /// on the state queue.
+  /// Records `expired` for each request whose time ran out. A claimed one is starting, so its start decides it. A card
+  /// whose expiry the store refuses stays open, and the next call tries again. The host's wait reads the stored event,
+  /// and a restart would open the card again. It runs on the state queue.
   func expireLocalStarts(now: Int64) {
     let due = entries.values.flatMap { e in
       e.facts.cards.filter { $0.starting != true && $0.localStart.map { now >= $0.expires } == true }
     }
-    for card in due { record(card.session, "local_start_decided", decided(card, .expired)) }
+    for card in due {
+      do {
+        try recordStored(card.session, "local_start_decided", decided(card, .expired))
+      } catch  where unstoredExpiries.insert(card.id).inserted {
+        logLine("can't store the expiry of card \(card.id) of \(card.session): \(error)")
+      } catch {
+        // The log has the card's first failure, and this runs each second.
+      }
+    }
   }
 
   // MARK: The user's answer
@@ -109,18 +124,16 @@ extension Service {
     guard let claimed = try queue.sync(execute: { try claimLocalStart(args, caller: caller) }) else {
       return LocalStartStatus(pending: id, decision: .denied)
     }
-    let made: String
     do {
       try requireSamePlan(claimed)
-      made = try startOnce(claimed.start, origin: .mac, promptBy: claimed.promptBy, approved: true).id
+      _ = try startOnce(claimed.start, origin: .mac, promptBy: claimed.promptBy, approved: true)
     } catch {
-      queue.sync {
-        let left = approvedSession(claimed.mac.requestId)?.id
-        closeLocalStart(claimed.card, left == nil ? .failed : .approved, session: left, error: "\(error)")
-      }
+      _ = queue.sync { closeLocalStart(claimed, error: "\(error)") }
       throw error
     }
-    queue.sync { closeLocalStart(claimed.card, .approved, session: made) }
+    guard queue.sync(execute: { closeLocalStart(claimed, error: nil) }) == .approved else {
+      throw APIError(Self.removedDuringStart)
+    }
     return LocalStartStatus(pending: id, decision: .approved)
   }
 
@@ -186,8 +199,22 @@ extension Service {
     }
   }
 
+  private static let removedDuringStart = "the session was removed before its start ended"
+
+  /// Closes a claimed card as approved when the session of its start exists now, and as failed otherwise, and returns
+  /// which. The user can remove the session at any time before this. It runs on the state queue.
+  private func closeLocalStart(_ claimed: ClaimedLocalStart, error: String?) -> LocalStartDecision {
+    guard let left = approvedSession(claimed.mac.requestId)?.id else {
+      closeLocalStart(claimed.card, .failed, error: error ?? Self.removedDuringStart)
+      return .failed
+    }
+    closeLocalStart(claimed.card, .approved, session: left, error: error)
+    return .approved
+  }
+
   /// Records what became of a claimed card. The start can't be undone, so the card closes in memory also when the store
-  /// refuses the event, and the stored claim lets the next start of sbd record it. It runs on the state queue.
+  /// refuses the event, and the stored claim lets the next start of sbd record it. Until then, `localStartStatus`
+  /// answers from `unstoredLocalStartDecisions`. It runs on the state queue.
   private func closeLocalStart(
     _ card: Card, _ decision: LocalStartDecision, session: String? = nil, error: String? = nil
   ) {
@@ -196,7 +223,9 @@ extension Service {
         "card \(card.id) ended as \(decision.rawValue), and sbd removed \(card.session), which asked for it. Session: \(session ?? "none"). Error: \(error ?? "none")"
           .printable)
     }
-    record(card.session, "local_start_decided", decided(card, decision, session: session, error: error))
+    let event = record(card.session, "local_start_decided", decided(card, decision, session: session, error: error))
+    // The store gives each event that it keeps an id above 0.
+    if event.id <= 0 { unstoredLocalStartDecisions[card.id] = decision }
   }
 
   /// The data of a `local_start_decided` event. A host reads only `card` and `decision`.
@@ -241,7 +270,7 @@ extension Service {
     } catch {
       problem = "\(error)"
     }
-    queue.sync { closeLocalStart(card, .approved, session: made, error: problem) }
+    _ = queue.sync { closeLocalStart(claimed, error: problem) }
   }
 
   // MARK: Who asks

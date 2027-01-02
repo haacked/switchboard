@@ -233,6 +233,11 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
   @Test(arguments: [
     "Fix the login page \\", "a\\\\", "/Users/x/shot.png", "/Users/x/my shot.PNG", "'/Users/x/my shot.jpeg'",
     "\"/Users/x/shot.gif\" ", "`/x.webp`", "assets/shot.jpg", "file:///x/shot.png", "/a.png\n/b.png",
+    "assets/login\\ screen.png", "a\\ b\\\tc.GIF", "\"assets/login screen.png\"", "'my shot.jpeg'",
+    "`login screen.webp`",
+    "\u{201C}login screen.png\u{201D}", "\"Fix the logo in assets/logo.png\"",
+    "\"assets/Phil's screen.png\"", "'assets/Phil\u{2019}s login screen.png'",
+    "\u{2018}Phil\u{2019}s screen.png\u{2019}",
   ])
   func aPromptThatAPasteTurnsIntoSomethingElseIsRefused(_ prompt: String) throws {
     let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
@@ -240,7 +245,13 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     #expect(error.map { "\($0)" }?.contains("may not end with a backslash or be the path of an image") == true)
   }
 
-  @Test(arguments: ["Fix the logo in assets/logo.png", "/go fix logo.png.", "Use C:\\x here", "/x.png is wrong"])
+  /// A blank that no backslash escapes, outside one pair of quotes, makes the text more than a path.
+  @Test(arguments: [
+    "Fix the logo in assets/logo.png", "/go fix logo.png.", "Use C:\\x here", "/x.png is wrong",
+    "assets/login screen.png", "Fix assets/login\\ screen.png", "a\\\\ b.png", "\"Fix\" the \"logo.png\"",
+    "Say \"logo.png\"", "`Fix this, see logo.png'", "\u{2018}Fix\u{2019} the \u{2018}logo.png\u{2019}",
+    "assets/login\\ screen.txt",
+  ])
   func aPromptThatOnlyNamesAnImageIsTaken(_ prompt: String) throws {
     #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)
   }
@@ -273,6 +284,18 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     _ = try parse([field.rawValue: .string(String(repeating: "a", count: cap))])
 
     expectRefused([field.rawValue: .string(String(repeating: "a", count: cap + 1))])
+  }
+
+  /// Without a name, the branch names the session, so it then has the name's cap.
+  @Test(arguments: [(100, false, true), (101, false, false), (200, false, false), (101, true, true), (200, true, true)])
+  func theNameHasItsCapAlsoWhenItIsTheBranch(_ length: Int, _ named: Bool, _ taken: Bool) throws {
+    let branch = String(repeating: "a", count: length)
+    var args = required
+    args["branch"] = .string(branch)
+    if named { args["name"] = "fix login" }
+
+    guard taken else { return expectRefused([:], of: args) }
+    #expect(try parse([:], of: args).name == (named ? "fix login" : branch))
   }
 
   @Test func aRepositoryLongerThanAFolderNameIsRefused() {

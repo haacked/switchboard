@@ -204,14 +204,16 @@ import Testing
     #expect(Set(bench.ops) == ["local-start-pending"])
   }
 
-  /// A number that no card has still goes to sbd, which answers that the session has no such request.
-  @Test func pendingTakesTheLargestNumber() throws {
-    let bench = try Bench(errors: ["local-start-pending": "no request of yours"])
+  /// `sb` sends the number as a Double, so sbd gets 2^63 for the largest one. sbd answers it as it answers a number
+  /// that no card has, which `aWholeNumberOutsideTheRangeOfCardsGivesTheSameError` checks.
+  @Test func pendingSendsTheLargestNumberAsTheNearestDouble() throws {
+    let bench = try Bench(errors: ["local-start-pending": "no request 9223372036854775808 of yours"])
 
     let r = try bench.onHost(["spawn", "--pending", "9223372036854775807", "--timeout", "0"])
 
     #expect(r.status == 1, "\(text(r))")
-    #expect(r.stderr.contains("no request of yours"), "\(text(r))")
+    #expect(try bench.sent()["card"]?.double == 9_223_372_036_854_775_808.0)
+    #expect(r.stderr.contains("no request 9223372036854775808 of yours"), "\(text(r))")
   }
 
   /// sbd stops a host's `sb` after 600 s, so the longest wait that `sb` takes ends before that.

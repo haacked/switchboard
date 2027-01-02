@@ -12,6 +12,7 @@ final class LocalStartMachine: ForwardingMachine, @unchecked Sendable {
   private let lock = NSLock()
   private var count = 0
   private var hook: (words: [String], body: () throws -> Void)?
+  private var paneHook: (() throws -> Void)?
   private var started: [PaneStart] = []
   private var failing: Pane?
   private var panes = ""
@@ -34,6 +35,9 @@ final class LocalStartMachine: ForwardingMachine, @unchecked Sendable {
 
   /// Runs `body` before each git command that has all of `words` in its arguments, off the state queue.
   func onGit(_ words: String..., body: @escaping () throws -> Void) { lock.withLock { hook = (words, body) } }
+
+  /// Runs `body` once, before the next read of this Mac's panes. The caller makes that read off the state queue.
+  func onNextPaneRead(_ body: @escaping () throws -> Void) { lock.withLock { paneHook = body } }
 
   /// The panes that sbd asked tmux to start, those that `failStarts` failed included.
   var paneStarts: [PaneStart] { lock.withLock { started } }
@@ -77,6 +81,13 @@ final class LocalStartMachine: ForwardingMachine, @unchecked Sendable {
         return self.hook
       }
       if let hook, hook.words.allSatisfy(args.contains) { try hook.body() }
+    }
+    if args.contains("list-panes") {
+      let body = lock.withLock {
+        defer { paneHook = nil }
+        return paneHook
+      }
+      try body?()
     }
     if let answer = tmux(args, input) { return answer }
     return try LocalMachine().run(executable, args, env: env, input: input, timeout: timeout)

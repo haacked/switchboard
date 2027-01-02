@@ -759,9 +759,28 @@ private func expectRefused(
     }
   }
 
+  /// `sb` sends the number as a Double, so 9223372036854775807 arrives as 2^63, which no Int holds.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (9_223_372_036_854_775_808.0, "9223372036854775808"), (-1e19, "-10000000000000000000"),
+      (1e19, "10000000000000000000"),
+    ])
+  func aWholeNumberOutsideTheRangeOfCardsGivesTheSameError(card: Double, shown: String) throws {
+    try withBench { b in
+      _ = try b.opened()
+
+      #expect(try b.status(.number(card)).error == "no request \(shown) of yours")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)), arguments: [JSON.null, "1", 1.5, true, [1], ["id": 1]])
   func aCardThatIsNoNumberIsRefused(card: JSON) throws {
-    try withBench { b in expectRefused(try b.status(card)) }
+    try withBench { b in
+      let answer = try b.status(card)
+
+      #expect(answer.error == "name a request by its number")
+    }
   }
 
   // MARK: Answers and expiry

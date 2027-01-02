@@ -76,6 +76,11 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
       )
     }
     name = try text("name", max: Self.maxName) ?? branch
+    guard name.unicodeScalars.count <= Self.maxName else {
+      throw APIError(
+        "the branch names the session when the request has no name, and a name has at most \(Self.maxName) characters. Pass a --name"
+      )
+    }
     model = try text("model", max: Self.maxModel)
     if let model, model.hasPrefix("-") || !Self.isASCII(model, with: "._:/[]-") {
       throw APIError("the model isn't a model name of letters, digits, and . _ : / [ ] -")
@@ -110,11 +115,37 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
 
   /// Whether Claude Code could attach the image that the prompt names, in place of the text. It does so for a paste that
   /// is only a path. A path can hold blanks, so a prompt that starts as an absolute path and ends as an image counts.
+  /// So does one whose every blank follows a backslash, and one inside a single pair of quotes.
   private static func looksLikeImagePath(_ prompt: String) -> Bool {
-    let text = prompt.lowercased().trimmingCharacters(
-      in: CharacterSet(charactersIn: "\"'` \t\n\u{201C}\u{2018}\u{201D}\u{2019}"))
+    let pairs: [Character: Character] = [
+      "\"": "\"", "'": "'", "`": "`", "\u{201C}": "\u{201D}", "\u{2018}": "\u{2019}",
+    ]
+    let quotes = String(pairs.keys) + String(pairs.values)
+    let blanks = CharacterSet(charactersIn: " \t\n")
+    let whole = prompt.lowercased().trimmingCharacters(in: blanks)
+    let text = whole.trimmingCharacters(in: CharacterSet(charactersIn: quotes).union(blanks))
     guard [".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: text.hasSuffix) else { return false }
-    return text.hasPrefix("/") || !text.contains(where: \.isWhitespace)
+    // A closing quote inside the pair can be an apostrophe, and an opening one starts other quoted text.
+    let quoted =
+      whole.first.map { open in
+        whole.count > 1 && whole.last == pairs[open] && !whole.dropFirst().dropLast().contains(open)
+      } ?? false
+    return text.hasPrefix("/") || quoted || !hasUnescapedBlank(text)
+  }
+
+  /// Whether the text holds a blank that no backslash precedes. A terminal writes a path with a backslash before each.
+  private static func hasUnescapedBlank(_ text: String) -> Bool {
+    var escaped = false
+    for character in text {
+      if escaped {
+        escaped = false
+      } else if character == "\\" {
+        escaped = true
+      } else if character.isWhitespace {
+        return true
+      }
+    }
+    return false
   }
 
   /// Throws unless a card shows the text exactly as it is. `what` names the text in the error.
