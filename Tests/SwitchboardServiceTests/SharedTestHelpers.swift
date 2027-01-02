@@ -270,6 +270,13 @@ func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) 
   return try onLargeStack { try service.queue.sync { try body() } }
 }
 
+/// Runs `body` as if sbd recorded the spool of the host mini.
+func whileRecordingSpool(_ service: Service, _ body: () throws -> Void) rethrows {
+  service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].recordsSpool = true }
+  defer { service.queue.sync { service.siteStates[.host("mini")]?.recordsSpool = false } }
+  try body()
+}
+
 /// Runs `sql` on the database of the home.
 func changeSchema(_ home: Home, _ sql: String) throws {
   let r = try runCommand("/usr/bin/sqlite3", ["-cmd", ".timeout 5000", home.database, sql])

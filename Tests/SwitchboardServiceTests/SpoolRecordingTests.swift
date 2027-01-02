@@ -359,6 +359,38 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
     }
   }
 
+  /// The newer prompt came on the socket, and the older turn's hooks missed it.
+  @Test(.timeLimit(.minutes(1)))
+  func anOlderTurnInTheSpoolLeavesTheTurnOfThePromptFromTheSocket() throws {
+    try withReadyService { _, service, facts in
+      let older = { (n: Int, kind: String, fields: [String: JSON]) in
+        line(n, payload(n, kind: kind, ["prompt_id": "older"].merging(fields) { $1 }))
+      }
+      let spool =
+        older(10, "UserPromptSubmit", ["prompt": "Fix it."])
+        + older(20, "Stop", ["last_assistant_message": "Fixed."])
+      let folder = URL(fileURLWithPath: facts.folder)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try spool.write(to: folder.appendingPathComponent("spool.jsonl"))
+      try service.queue.sync {
+        service.entries["s1"] = Service.Entry(session: remoteSession("s1"))
+        let prompt = payload(5_000, kind: "UserPromptSubmit", ["prompt": "Is it ready?", "prompt_id": "newer"])
+        _ = try service.applyHostEvent("s1", hostEventId(5_000), prompt)
+      }
+      let site = try #require(service.sites.site(mini))
+
+      try #require(service.sites.queue(mini)).sync { try service.reconcileSpool(mini, site, facts) }
+
+      let found = try #require(service.queue.sync { service.entries["s1"]?.facts })
+      #expect(found.turnRunning)
+      #expect(found.promptSinceReply)
+      #expect(found.lastReply == nil)
+      let kinds = try service.queue.sync { try service.store.events(session: "s1") }.map(\.kind)
+      #expect(kinds == ["UserPromptSubmit", Event.lateHook, Event.lateHook])
+      #expect(FileManager.default.contents(atPath: "\(facts.folder)/spool.jsonl")?.isEmpty == true)
+    }
+  }
+
   /// A host writes its own spool, so a line there can name a kind that only sbd records. The line carries what a real
   /// proposal holds, so sbd would open its card.
   @Test(.timeLimit(.minutes(1)), arguments: localStartKinds)
