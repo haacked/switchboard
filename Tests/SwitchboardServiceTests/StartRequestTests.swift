@@ -8,29 +8,6 @@ import Testing
 
 private let prompt = "check the deploy"
 
-private func makeCheckout(_ path: String) throws {
-  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-  let p = gitShell(
-    "git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("o/n"))", in: path)
-  p.standardOutput = FileHandle.nullDevice
-  p.standardError = FileHandle.nullDevice
-  try p.run()
-  p.waitUntilExit()
-  try #require(p.terminationStatus == 0)
-}
-
-/// The config of this Mac, whose sessions run no claude or tmux and use a Claude account below `root`.
-private func macConfig(_ root: String) throws -> [String: JSON] {
-  let account = "\(root)/account"
-  try FileManager.default.createDirectory(atPath: account, withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(account)/.claude.json"))
-  let own: [String: JSON] = [
-    "claude": "/usr/bin/true", "tmux": "/usr/bin/true", "worktreeRoot": .string("\(root)/trees"),
-    "claudeConfigDirs": [.string(account)], "sessionNames": ["enabled": false],
-  ]
-  return offlineConfig.merging(own) { $1 }
-}
-
 private func new(_ service: Service, _ args: [String: JSON], origin: RequestOrigin = .mac) -> Response {
   service.handleOnLargeStack(Request(op: "new", args: .object(args)), origin: origin)
 }
@@ -362,7 +339,7 @@ private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> 
       exit 0
       """)
     let b = StartBench(bench: bench, service: service, facts: facts, root: root)
-    try makeCheckout(b.checkout)
+    try makeListedCheckout(b.checkout)
     try body(b)
   }
 }
@@ -867,7 +844,7 @@ private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> 
       #expect(error.contains(late), "\(error)")
       #expect(try savedIds(b.service).isEmpty)
 
-      try makeCheckout(late)
+      try makeListedCheckout(late)
       let made = try id(new(b.service, args))
 
       #expect(try savedIds(b.service) == [made])

@@ -65,6 +65,7 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, t INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS events_session ON events (session, id)",
+    "CREATE INDEX IF NOT EXISTS events_local_start_decided ON events (session, t) WHERE kind = 'local_start_decided'",
     "CREATE TABLE IF NOT EXISTS followup_imports (line TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS claude_sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS snapshots (session TEXT PRIMARY KEY, json TEXT NOT NULL)",
@@ -663,6 +664,18 @@ public final class Store {
       "\(Store.eventColumns) WHERE session = ? AND id > ? AND kind = ? AND json_extract(data, '$.card') = ? LIMIT 1",
       [session, card, kind, card], Store.event
     ).first
+  }
+
+  /// Whether the user denied a start on this Mac that one of the sessions asked for, or let it expire, after `since`.
+  /// The kind is a literal, because SQLite doesn't use the partial index for a bound one.
+  public func refusedLocalStart(sessions: [String], since: Int64) throws -> Bool {
+    guard !sessions.isEmpty else { return false }
+    let marks = Array(repeating: "?", count: sessions.count).joined(separator: ",")
+    let found = try query(
+      "SELECT 1 FROM events WHERE kind = 'local_start_decided' AND session IN (\(marks)) AND t > ? AND json_extract(data, '$.decision') IN ('denied', 'expired') LIMIT 1",
+      sessions as [Any] + [since]
+    ) { _ in true }
+    return !found.isEmpty
   }
 
   /// The operator report on the session that the action of the wait with this id recorded, or nil.

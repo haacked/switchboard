@@ -70,9 +70,7 @@ public enum AlwaysAllow {
 
   /// The categories of characters that break a sentence apart, reorder it, or
   /// hide in it, as a newline, a right-to-left override, or a zero-width space do.
-  static let misleading: Set<Unicode.GeneralCategory> = [
-    .control, .format, .lineSeparator, .paragraphSeparator,
-  ]
+  static let misleading: Set<Unicode.GeneralCategory> = HiddenText.categories.union([.control])
 
   /// Whether the text holds a scalar of `misleading`.
   static func misleads(_ text: some StringProtocol) -> Bool {

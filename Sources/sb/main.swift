@@ -45,7 +45,9 @@ let usage = """
                                   --host runs it on the remote host H of
                                   config.json, in a folder there that is
                                   absolute or starts with ~. --host local
-                                  runs it on this Mac
+                                  runs it on this Mac. Inside a session on a
+                                  host, --host local takes owner/name for the
+                                  folder and only asks, as spawn says
                                   --request-id repeats a start that failed or
                                   got no answer: it returns the session that an
                                   earlier try with the same ID made. sb prints
@@ -66,7 +68,17 @@ let usage = """
                                   repos, a name, or a folder on H. --host local
                                   runs it on this Mac. Without --host, it runs
                                   on its parent's host. A remote host takes
-                                  no --followup or --account
+                                  no --followup or --account. Inside a session
+                                  on a host, --host local starts nothing. It
+                                  asks the user in the Switchboard app and prints
+                                  the request's number. R is then owner/name,
+                                  and only --name, --base, --model, --no-auto,
+                                  and --plan-mode go with it
+    spawn --pending N [--timeout S]
+                                  on a host, wait up to S seconds (default 60,
+                                  at most 540) for the user's decision on this
+                                  session's request N, and print it: pending,
+                                  approved, denied, expired, or failed
     account                       list the Claude and Codex accounts, each with
                                   its agent, and the active one, which is a
                                   Claude account. Sessions run only on Claude
@@ -1518,6 +1530,10 @@ case "ls", "list":
       warnPollHealth()
     }
   }
+case "new" where asksForLocalStart(a):
+  // The box's folders name nothing on this Mac, so the argument is a repository.
+  guard let repository = a.positional.first else { die("new needs the owner/name of a repository with --host local") }
+  askLocalStart(a, repository: repository)
 case "new":
   guard let path = a.positional.first else { die("new needs a folder") }
   // With --host, the folder is on the host, which resolves its ~. sb passes it as typed.

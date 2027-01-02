@@ -855,11 +855,11 @@ public enum Triage {
 
   /// Whether a card of this kind stops the session's turn until the user
   /// answers it. A send card does not: the turn goes on, and the card expires.
-  /// An MCP server request and a script proposal do, because the session ends its turn to
+  /// An MCP server request, a script proposal, and a start on this Mac do, because the session ends its turn to
   /// wait for the user's decision.
   static func blocks(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .mcp, .script, .account, .projectServers: true
+    case .permission, .question, .trust, .mcp, .script, .localStart, .account, .projectServers: true
     case .send: false
     }
   }
@@ -1301,6 +1301,10 @@ public enum Triage {
         details: TriageDetails(
           openByDefault: true, toolInput: .init(tool: card.tool, text: proposal?.command ?? ""),
           notes: proposal.map(scriptNotes) ?? []))
+    case .localStart:
+      // Allow starts a session on this Mac with a host's prompt, so neither option is the default. The item holds no tool
+      // input, because the app then leaves the card's own text to the Details.
+      return approval(card.localStart.map { localStartSummary($0.value) } ?? "", recommended: false)
     case .permission:
       let plan = card.markdown
       return approval(
@@ -1387,6 +1391,14 @@ public enum Triage {
   static func scriptSummary(_ p: ScriptProposal) -> String {
     return
       "Claude asks to \(p.whatText) in \(p.targetName) (\(codeSpan(p.folder))), \(p.timingText). Nothing runs until you allow it."
+  }
+
+  /// What the item of a start on this Mac says. A session on the host chose its own name, so the name is escaped. A host
+  /// reads the item, so this reads nothing that sbd resolved on this Mac.
+  static func localStartSummary(_ p: LocalStartProposal) -> String {
+    let caller = MarkdownText.escaped(oneLine(p.callerName, max: LocalStartRequest.maxName))
+    return
+      "\(caller) on \(MarkdownText.escaped(p.host)) asks to start a session on this Mac: \(codeSpan(p.request.repository)) on the new branch \(codeSpan(p.request.branch)). Nothing starts until you allow it."
   }
 
   /// The proposal's reason, the command that an edit replaces, and the note about code in the session's folder.

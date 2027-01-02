@@ -1,7 +1,7 @@
 import Foundation
 
 /// A permission prompt or a question that the main session waits on, or a
-/// group message, MCP servers, or a script schedule that it asked for, which the user can answer
+/// group message, MCP servers, a script schedule, or a session on this Mac that it asked for, which the user can answer
 /// without opening the session.
 public struct Card: Codable, Equatable, Sendable, Identifiable {
   public enum Kind: String, Codable, Sendable {
@@ -16,6 +16,8 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case mcp
     /// A script schedule that a session proposed, which waits for the user to allow or deny it.
     case script
+    /// A session on this Mac that a session on a host asked for, which waits for the user to allow or deny it.
+    case localStart
     /// Claude Code's dialog that asks which account continues a session that started under another, which shows
     /// as claude resumes it.
     case account
@@ -34,7 +36,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       case .trust: "trust_closed"
       case .account: "account_closed"
       case .projectServers: "servers_closed"
-      case .permission, .question, .send, .mcp, .script: nil
+      case .permission, .question, .send, .mcp, .script, .localStart: nil
       }
     }
 
@@ -42,7 +44,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     public var denyExits: Bool {
       switch self {
       case .trust, .account: true
-      case .permission, .question, .send, .mcp, .script, .projectServers: false
+      case .permission, .question, .send, .mcp, .script, .localStart, .projectServers: false
       }
     }
 
@@ -50,7 +52,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     public var hasTerminalDialog: Bool {
       switch self {
       case .permission, .question, .trust, .account, .projectServers: true
-      case .send, .mcp, .script: false
+      case .send, .mcp, .script, .localStart: false
       }
     }
   }
@@ -80,6 +82,10 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// The proposal of a `script` card. Other kinds have none. It lives on the heap, because sbd evaluates cards on
   /// server threads with small stacks.
   public var scriptProposal: Box<ScriptProposal>?
+  /// The proposal of a `localStart` card. Other kinds have none. It lives on the heap for the same reason.
+  public var localStart: Box<LocalStartProposal>?
+  /// True once the user allowed a `localStart` card, while sbd starts its session.
+  public var starting: Bool?
   /// The session's permission mode when the PermissionRequest arrived, such
   /// as `default` or `auto`.
   public var permissionMode: String?
@@ -218,13 +224,13 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   public var showsTerminalDialog: Bool { kind.hasTerminalDialog && !deferred }
 
   /// Whether the card stays when its turn ends or its hook goes away: a
-  /// deferred question, a group message, an MCP server request, or a script proposal, which only
+  /// deferred question, a group message, an MCP server request, a script proposal, or a start on this Mac, which only
   /// a decision closes. A trust card or a new MCP servers card stays until
   /// claude starts, its dialog leaves, or the user answers the card. An account card stays until
   /// its dialog leaves.
   public var outlivesTurn: Bool {
     switch kind {
-    case .send, .trust, .mcp, .script, .account, .projectServers: true
+    case .send, .trust, .mcp, .script, .localStart, .account, .projectServers: true
     case .permission, .question: deferred
     }
   }
@@ -236,7 +242,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .account: accountDialog?.canPick != true
     case .projectServers: serversDialog?.isComplete != true
     case .permission, .question: hookClosed && !deferred && !findable
-    case .send, .mcp, .script: false
+    case .send, .mcp, .script, .localStart: false
     }
   }
 
@@ -249,6 +255,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .trust: "trust the folder \((summary as NSString).abbreviatingWithTildeInPath)"
     case .mcp: summary
     case .script: "approve a script: \(summary)"
+    case .localStart: "approve a session on this Mac: \(summary)"
     case .account: "choose which account continues the session"
     case .projectServers: "enable or reject \(summary)"
     }
@@ -263,7 +270,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .permission:
       FileCall(self) != nil
         || tool == "Bash" && input["command"]?.string?.contains(where: { !$0.isWhitespace }) == true
-    case .send, .trust, .mcp, .script, .account, .projectServers: false
+    case .send, .trust, .mcp, .script, .localStart, .account, .projectServers: false
     }
   }
 
@@ -538,14 +545,21 @@ extension SessionFacts {
       cardGone = nil
     case "send_pending":
       if let card = Card(groupMessage: event) { cards.append(card) }
-    case "send_decided", "mcp_decided", "script_decided":
-      let kinds: [String: Card.Kind] = ["send_decided": .send, "mcp_decided": .mcp, "script_decided": .script]
+    case "send_decided", "mcp_decided", "script_decided", "local_start_decided":
+      let kinds: [String: Card.Kind] = [
+        "send_decided": .send, "mcp_decided": .mcp, "script_decided": .script, "local_start_decided": .localStart,
+      ]
       guard let card, cards[card].kind == kinds[event.kind] else { return }
       cards.remove(at: card)
     case "mcp_request":
       if let card = Card(mcpRequest: event) { cards.append(card) }
     case "script_proposed":
       if let card = Card(scriptProposal: event) { cards.append(card) }
+    case "local_start_proposed":
+      if let card = Card(localStart: event) { cards.append(card) }
+    case "local_start_claimed":
+      guard let card, cards[card].kind == .localStart else { return }
+      cards[card].starting = true
     case "trust_closed":
       if d["left"]?.bool == true {
         // The dialog opens a card again when it shows again, as after a misread screen.

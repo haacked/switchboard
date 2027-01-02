@@ -70,7 +70,7 @@ To hand over standing work, such as a loop, write the instructions into memory, 
 
 ## Hosts
 
-`sb host ls` lists the remote hosts. `sb spawn --host mini --repo owner/name --branch haacked/fix-cache --prompt "…"`, or the `spawn` tool's `host`, starts a session on the host mini in a worktree of the checkout that mini's `repos` names. A session on a host starts its children there.
+`sb host ls` lists the remote hosts. `sb spawn --host mini --repo owner/name --branch haacked/fix-cache --prompt "…"`, or the `spawn` tool's `host`, starts a session on the host mini in a worktree of the checkout that mini's `repos` names. A session on a host starts its children there, and its `sb spawn --host local` starts nothing until the user allows the card that it opens in the Switchboard app.
 
 ## Work skills
 

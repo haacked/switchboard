@@ -21,7 +21,7 @@ struct UntrustedGit {
   ]
 
   fileprivate init(_ base: any SessionSite, settings: [(String, String)]) {
-    site = CheckedSite(base, machine: UntrustedMachine(base: base.machine, settings: settings))
+    site = CheckedSite(base, machine: UntrustedMachine(base: DiskOnlyGit(base: base.machine), settings: settings))
   }
 }
 
@@ -66,11 +66,9 @@ extension Service {
   }
 }
 
-/// A machine where each git command gets the settings, which come before those of every config file, and reads only
-/// what is on the disk.
-private struct UntrustedMachine: WrappingMachine {
+/// A machine where each git command reads only what is on the disk and connects to nothing.
+struct DiskOnlyGit: WrappingMachine {
   let base: any Machine
-  let settings: [(String, String)]
 
   func run(
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
@@ -79,6 +77,19 @@ private struct UntrustedMachine: WrappingMachine {
     // git otherwise fetches an object that a partial clone lacks. An older git doesn't know `GIT_NO_LAZY_FETCH`, and
     // the empty list of protocols stops its fetch.
     env.merge(["GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""]) { $1 }
+    return try base.run(executable, args, env: env, input: input, timeout: timeout)
+  }
+}
+
+/// A machine where each git command gets the settings, which come before those of every config file.
+private struct UntrustedMachine: WrappingMachine {
+  let base: any Machine
+  let settings: [(String, String)]
+
+  func run(
+    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+  ) throws -> CommandResult {
+    var env = env ?? ProcessInfo.processInfo.environment
     let first = env["GIT_CONFIG_COUNT"].flatMap(Int.init) ?? 0
     for (index, setting) in settings.enumerated() {
       env["GIT_CONFIG_KEY_\(first + index)"] = setting.0
