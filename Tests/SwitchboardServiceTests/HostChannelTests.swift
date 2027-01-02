@@ -169,10 +169,12 @@ private func withLink(
   try body(bench)
 }
 
-private func withSite(_ body: (SiteBench) throws -> Void) throws {
+/// `beforeSetup` runs before the site's setup looks for the host's tools.
+private func withSite(beforeSetup: (SiteBench) throws -> Void = { _ in }, _ body: (SiteBench) throws -> Void) throws {
   let b = try SiteBench()
   defer { b.close() }
   defer { b.bench.endStrays() }
+  try beforeSetup(b)
   try b.ready()
   try body(b)
 }
@@ -1311,6 +1313,185 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       try #require(opened.count == 3)
       let (git1, long1, long2) = (opened[0], opened[1], opened[2])
       #expect(pids(in: shells) == [master.pid, git1, git1, long1, master.pid, git1, git1, long2])
+    }
+  }
+}
+
+/// A git read on a host that gets no answer stops the reads of that repo, as one that runs past its timeout does.
+@Suite struct HostGitStallTests {
+  private struct Host {
+    let site: RemoteSite
+    let bench: LinkBench
+    let service: Service
+    let git: CountedProgram
+    let repo: String
+
+    /// The site with 1 s for each git read.
+    var brief: CheckedSite { CheckedSite(site, machine: site.machine, gitSeconds: 1) }
+    var stalls: [GitStall] { service.gitStalls.list(now: nowMs()) }
+
+    func status(at site: any SessionSite, limit: GitLimit = .read) throws -> CommandResult {
+      try service.runGit(repo, ["status"], at: site, limit: limit)
+    }
+
+    /// The error of a `git status` that records no stall and leaves the link connected.
+    func failureWithoutStall(
+      limit: GitLimit = .read, at site: (any SessionSite)? = nil, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> any Error {
+      let connection = bench.link.status.connection
+
+      let error = try #require(
+        #expect(throws: (any Error).self, sourceLocation: sourceLocation) {
+          try status(at: site ?? brief, limit: limit)
+        }, sourceLocation: sourceLocation)
+
+      #expect(!(error is GitUnanswered), "\(error)", sourceLocation: sourceLocation)
+      #expect(stalls.isEmpty, sourceLocation: sourceLocation)
+      #expect(bench.link.status.state == .connected, sourceLocation: sourceLocation)
+      #expect(bench.link.status.connection == connection, sourceLocation: sourceLocation)
+      return error
+    }
+  }
+
+  private func withHost(_ body: (Host) throws -> Void) throws {
+    var git: CountedProgram?
+    try withSite(beforeSetup: { git = try CountedProgram("box-bin/git", in: $0.bench) }) { b in
+      let git = try #require(git)
+      try #require(try b.site.git() == git.path)
+      let repo = "\(b.home)/repo"
+      try FileManager.default.createDirectory(atPath: "\(repo)/.git", withIntermediateDirectories: true)
+      try withService(config: ["gitTimeoutSeconds": 10]) { service, _ in
+        try body(Host(site: b.site, bench: b.bench, service: service, git: git, repo: repo))
+      }
+    }
+  }
+
+  // MARK: A stall
+
+  @Test(.timeLimit(.minutes(1)))
+  func anUnansweredReadRecordsOneStallOnTheHostAndLeavesTheLinkConnected() throws {
+    try withHost { host in
+      let connection = host.bench.link.status.connection
+      try host.bench.silenceNextChannel()
+
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+
+      let stall = try #require(host.stalls.first)
+      #expect(host.stalls.count == 1)
+      #expect(stall.repo == "\(host.repo)/.git")
+      #expect(stall.host == "mini")
+      #expect(stall.command == "status")
+      #expect(stall.seconds == 1)
+      #expect(host.git.shells.isEmpty)
+      #expect(host.bench.link.status.state == .connected)
+      #expect(host.bench.link.status.connection == connection)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func afterAnUnansweredReadOnlyAReadWithMoreTimeRuns() throws {
+    try withHost { host in
+      try host.bench.silenceNextChannel()
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      let refused = (runs: host.git.shells.count, sessions: host.bench.intercepted.count)
+      let longer = try host.status(at: host.site)
+
+      #expect(refused.runs == 0)
+      #expect(refused.sessions == 1, "the refused read opened an ssh session")
+      #expect(longer.stdout == "ran\n")
+      #expect(host.git.shells.count == 1)
+    }
+  }
+
+  /// The scope sends nothing after the unanswered read, so it can't look for the repo's `.git`. The stall then names the
+  /// folder of the read.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnansweredReadInAScopeThrowsHostUnreadAndRecordsTheStall() throws {
+    try withHost { host in
+      try host.bench.silenceNextChannel()
+
+      #expect {
+        try host.site.scoped("a git read") { scope in
+          try host.status(at: CheckedSite(scope.site, machine: scope.site.machine, gitSeconds: 1))
+        }
+      } throws: { isUnread($0) && !$0.sentNothingToHost }
+
+      #expect(host.stalls.map(\.host) == ["mini"])
+      #expect(host.stalls.map(\.repo) == [host.repo])
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      #expect(host.git.shells.isEmpty)
+      #expect(host.bench.intercepted.count == 1)
+    }
+  }
+
+  /// The link drops with its shared shell, so sbd can't look for the repo's `.git`. The stall then names the folder of
+  /// the read.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnansweredReadInTheSharedShellKeepsItsStallAfterAReconnect() throws {
+    try withHost { host in
+      try host.bench.refuseChannels()
+      let master = try #require(host.bench.masters().last)
+      kill(master.pid, SIGSTOP)
+
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      // A shell that SIGCONT resumes could run the git command that it has not read yet, so this kills the shell.
+      try host.bench.end(.drop)
+      try host.bench.reconnect(after: .drop)
+
+      #expect(host.stalls.map(\.repo) == [host.repo])
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      #expect(host.git.shells.isEmpty)
+    }
+  }
+
+  // MARK: No stall
+
+  /// What the git shell does with a read, other than to leave it unanswered.
+  enum Fault: String, CaseIterable, Sendable {
+    case diesDuringTheCommand, exitsWhileAChildHoldsItsOutput, startsAHeaderAndStops, startsAnAnswerAndStops
+    case neverShakesHands
+
+    fileprivate var script: String {
+      switch self {
+      case .diesDuringTheCommand: FakeShell.script(then: "\(FakeShell.awaitRequest)exit 0")
+      case .exitsWhileAChildHoldsItsOutput:
+        FakeShell.script(then: "\(FakeShell.awaitRequest)sleep 10 &\nexit 0")
+      case .startsAHeaderAndStops:
+        FakeShell.script(then: "\(FakeShell.awaitRequest)printf 'SB1 1 0'\ncat >/dev/null")
+      case .startsAnAnswerAndStops:
+        FakeShell.script(then: "\(FakeShell.awaitRequest)printf 'SB1 1 0 100 0\\nran'\ncat >/dev/null")
+      case .neverShakesHands: "cat >/dev/null"
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Fault.allCases)
+  func aReadThatFailsInAnotherWayRecordsNoStall(fault: Fault) throws {
+    try withHost { host in
+      let shell = "\(host.bench.home.path)/faulty-host"
+      try SiteBench.write(fault.script, to: shell)
+      try host.bench.interceptChannels("exec /bin/sh \(shellQuote(shell))")
+
+      let error = try host.failureWithoutStall()
+
+      #expect(error.sentNothingToHost == (fault == .neverShakesHands), "\(error)")
+      #expect(host.bench.intercepted.count == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func anUnansweredCommandWithAnotherLimitRecordsNoStall(network: Bool) throws {
+    try withHost { host in
+      try host.bench.silenceNextChannel()
+      // The site's own machine gives a command without a timeout 30 s.
+      let machine = TimedMachine(host.bench.link.machine(slack: 3, check: nil), fallback: 1)
+
+      let error = try host.failureWithoutStall(
+        limit: network ? .network(seconds: 1) : .unlimited, at: CheckedSite(host.site, machine: machine))
+
+      #expect("\(error)".contains("the host did not answer command"), "\(error)")
     }
   }
 }

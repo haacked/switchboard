@@ -951,7 +951,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     // The pipe of a fake that keeps its stdin takes the first part of the request, so the host may have read it.
     #expect {
       try t.run(["/bin/cat"], input: mixedBytes(2 * 1024 * 1024), deadline: 0.6)
-    } throws: { then != "sleep 30" || !$0.sentNothingToHost }
+    } throws: { !($0 is HostCommandUnanswered) && (then != "sleep 30" || !$0.sentNothingToHost) }
 
     #expect(Date().timeIntervalSince(started) < 10)
     #expect(t.events.waitForClose())

@@ -2,15 +2,17 @@ import Foundation
 import SwitchboardCore
 import os
 
-/// A git command that ran past its timeout, or that sbd did not start because an earlier one in the same repo did.
+/// A git read that ran past its timeout or got no answer from its host, or that sbd did not start because of an earlier
+/// such read in the same repo.
 struct GitUnanswered: Error, CustomStringConvertible {
   var description: String
 }
 
-/// The repos where a git read ran past its timeout. For `retryMs`, sbd starts no git read in such a repo that has no
-/// more time than the read that ran past it. A git process that waits on a slow disk can outlive SIGKILL. A new read
-/// there would add another stuck process, and each poll would wait out one more timeout. A read with more time, such
-/// as a removal's check after the poll's 30 s ran out, still runs.
+/// The repos where a git read ran past its timeout, or got no answer from its host. For `retryMs`, sbd starts no git read
+/// in such a repo that has no more time than that read. A git process that waits on a slow disk can outlive SIGKILL. A
+/// new read there would add another stuck process, and on a host the ssh session that the process can keep. Each poll
+/// would also wait out one more timeout. A read with more time, such as a removal's check after the poll's 30 s ran out,
+/// still runs.
 final class GitStalls: Sendable {
   static let retryMs: Int64 = 600_000
 
@@ -119,8 +121,9 @@ enum GitLimit {
 
 extension Service {
   /// Runs git in `cwd` at the site. With the `read` limit, it throws `GitUnanswered` when git runs past it, whatever
-  /// git's status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
-  /// without running git while that stall lasts. A command with another limit runs whatever the stalls are.
+  /// git's status, because the output may be cut off. It also throws that when a host gives a sent command no answer in
+  /// time. In both cases it records a stall for the repo, and throws `GitUnanswered` without running git while that
+  /// stall lasts. A command with another limit runs whatever the stalls are.
   func runGit(
     _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
   ) throws -> CommandResult {
@@ -136,8 +139,12 @@ extension Service {
     if let stall = gitStalls.stall(of: cwd, at: site, seconds: timeout, now: nowMs()) {
       throw GitUnanswered(description: stall.line(now: nowMs()))
     }
-    let r = try run(timeout: timeout)
-    guard r.timedOut else { return r }
+    do {
+      let r = try run(timeout: timeout)
+      if !r.timedOut { return r }
+    } catch let unanswered as HostCommandUnanswered {
+      logLine("host \(site.hostName ?? "this Mac"): \(unanswered)")
+    }
     let command = args.joined(separator: " ")
     let repo = gitStalls.repo(of: cwd, at: site)
     gitStalls.record(repo, command: command, seconds: timeout, now: nowMs())
