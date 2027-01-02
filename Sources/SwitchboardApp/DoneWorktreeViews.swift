@@ -46,7 +46,7 @@ struct GoneWorktreeView: View {
   var body: some View {
     VStack(spacing: 8) {
       Text(Self.message(session))
-        .foregroundStyle(.secondary)
+        .secondaryText()
         .multilineTextAlignment(.center)
         .textSelection(.enabled)
         .frame(maxWidth: 480)

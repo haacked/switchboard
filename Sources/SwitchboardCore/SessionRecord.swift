@@ -150,13 +150,16 @@ extension SessionRecord {
         continue
       }
       // The transcript can repeat the reply of the Stop beside it, without the whitespace around it. Two Stops with
-      // the same text are two replies.
+      // the same text are two replies. So is text that sbd found to be a new reply. Its prompt and its Stop can both
+      // arrive after it, so a Stop with its text replaces it like other text from the transcript.
       let repeats = !(isStop && lastIsStop) && found.last.map { trimmed($0.text) == trimmed(reply.text) } ?? false
-      if repeats && !isStop { continue }
+      let isMarked = !isStop && event.data[SessionFacts.repeatedReplyKey]?.bool == true
+      if repeats, !isStop, !isMarked { continue }
       if isStop && (repeats || lastIsMidTurn) { found.removeLast() }
       found.append(reply)
       lastIsStop = isStop
-      lastIsMidTurn = event.kind == "reconciled" && turns < 2
+      // The host wrote marked text at or after the newest prompt, so it is not the reply of an earlier turn.
+      lastIsMidTurn = event.kind == "reconciled" && (turns < 2 || isMarked)
       if isStop { turns = 0 }
     }
     return found

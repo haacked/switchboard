@@ -236,7 +236,7 @@ struct DoneRemovalSheet: View {
         Button("Cancel", role: .cancel) { model.doneRemoval = nil }.keyboardShortcut(.cancelAction)
       }
     case .confirming(let plan, let scope):
-      Text(DoneRemovalText.title(plan, scope: scope)).font(.headline)
+      Text(DoneRemovalText.title(plan, scope: scope)).font(TypeScale.heading.font)
       ScrollView {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(plan.remove, id: \.id) { item in
@@ -245,13 +245,13 @@ struct DoneRemovalSheet: View {
               Text(item.name + (item.pr.map { "  #\($0)" } ?? "")).fontWeight(.medium)
               Text("Deletes the \(DoneRemovalText.deletes(item))").secondaryCaption()
               if let working = DoneRemovalText.working(session) {
-                Text(working).captionFont().foregroundStyle(.orange)
+                Text(working).captionFont().foregroundStyle(ProblemTone.warning.text)
               }
               if let paused = DoneRemovalText.paused(session) {
-                Text(paused).captionFont().foregroundStyle(.orange)
+                Text(paused).captionFont().foregroundStyle(ProblemTone.warning.text)
               }
               if let worktree = item.worktree {
-                Text(worktree).captionFont(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(worktree).captionFont(.monospaced).secondaryText().textSelection(.enabled)
               }
             }
           }
@@ -280,7 +280,7 @@ struct SkipList: View {
 
   var body: some View {
     if !skips.isEmpty {
-      Text(title).font(.subheadline.bold()).padding(.top, 4)
+      Text(title).sectionLabel().padding(.top, 4)
       ForEach(skips, id: \.id) { skip in
         VStack(alignment: .leading, spacing: 2) {
           Text(skip.name).fontWeight(.medium).textSelection(.enabled)

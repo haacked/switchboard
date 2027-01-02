@@ -38,9 +38,7 @@ extension View {
   /// The raised sheet that holds the detail, on the window's shell color.
   func detailSheet() -> some View {
     frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Surface.detail)
-      .clipShape(RoundedRectangle(cornerRadius: 10))
-      .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Surface.line).allowsHitTesting(false) }
+      .borderedSurface(cornerRadius: 10)
   }
 
   /// The look of an icon button in the title bar's row or in a header.
@@ -164,7 +162,7 @@ struct WideView<Content: View>: View {
       .padding(.trailing, Spacing.large)
       .frame(height: WindowShell.titleBarHeight)
       .dragsWindow()
-      .foregroundStyle(Ink.primary, Ink.secondary, Ink.tertiary)
+      .surfaceInk()
       content.detailSheet().padding([.trailing, .bottom], WindowShell.sheetMargin)
       ShellStatus()
     }

@@ -63,6 +63,8 @@ enum TypeScale: CaseIterable {
   case name
   /// The goal in a session's brief.
   case goal
+  /// The title of a popover, a small dialog, a card, or an empty list.
+  case heading
   /// Summaries and the context of a decision.
   case summary
   /// Status, rows, and controls.
@@ -77,7 +79,7 @@ enum TypeScale: CaseIterable {
     case .name: 17
     case .goal: 15
     case .summary: 14
-    case .body: 13
+    case .heading, .body: 13
     case .secondary: 12
     case .sectionLabel: 11
     }
@@ -85,7 +87,7 @@ enum TypeScale: CaseIterable {
 
   var weight: Font.Weight {
     switch self {
-    case .question, .name, .sectionLabel: .semibold
+    case .question, .name, .heading, .sectionLabel: .semibold
     case .goal: .medium
     case .summary, .body, .secondary: .regular
     }
@@ -96,61 +98,72 @@ enum TypeScale: CaseIterable {
 
 /// The fonts of the text under or beside a view's main text.
 enum CaptionStyle {
-  case line, bold, monospaced, small, smallBold
+  case line, bold, monospaced
   /// The title above a section of a list or a card.
   case section
 
-  /// The font in a view that `appSurface` covers.
-  var scaledFont: Font {
+  var font: Font {
     switch self {
-    case .line, .small: TypeScale.secondary.font
-    case .bold, .smallBold: TypeScale.secondary.font.weight(.semibold)
+    case .line: TypeScale.secondary.font
+    case .bold: TypeScale.secondary.font.weight(.semibold)
     case .monospaced: TypeScale.secondary.font.monospaced()
     case .section: TypeScale.sectionLabel.font
     }
   }
-
-  /// The font in the other views.
-  var systemFont: Font {
-    switch self {
-    case .line: .caption
-    case .bold, .section: .caption.bold()
-    case .monospaced: .caption.monospaced()
-    case .small: .caption2
-    case .smallBold: .caption2.bold()
-    }
-  }
 }
 
-extension EnvironmentValues {
-  /// Whether captions use `TypeScale`. A view shared with the Board or a sheet keeps the system's caption fonts there.
-  @Entry var usesTypeScale = false
+/// A link button that looks disabled while it is. `linkText` alone keeps the link color then.
+private struct LinkButton: ViewModifier {
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content.buttonStyle(.link).linkText().opacity(isEnabled ? 1 : 0.5)
+  }
 }
 
 private struct CaptionFont: ViewModifier {
-  @Environment(\.usesTypeScale) private var scaled
   let style: CaptionStyle
 
-  func body(content: Content) -> some View { content.font(scaled ? style.scaledFont : style.systemFont) }
+  func body(content: Content) -> some View { content.font(style.font) }
 }
 
-/// Sets the font of a list row's text in a view that `appSurface` covers. The app crashes when the list compares
-/// two rows that hold the font themselves, so the row holds this modifier.
+/// Sets the font of a list row's text. The app crashes when the list compares two rows that hold the font themselves,
+/// so the row holds this modifier.
 private struct BodyFont: ViewModifier {
-  @Environment(\.usesTypeScale) private var scaled
-
-  func body(content: Content) -> some View {
-    if scaled { content.font(TypeScale.body.font) } else { content }
-  }
+  func body(content: Content) -> some View { content.font(TypeScale.body.font) }
 }
 
 extension View {
-  /// Draws the view on `surface`, with its captions in `TypeScale` and its text in `Ink`.
+  /// Draws the view on `surface`, with its text in `Ink`.
   func appSurface(_ surface: Color) -> some View {
     background(surface)
       .backgroundStyle(surface)
-      .environment(\.usesTypeScale, true)
-      .foregroundStyle(Ink.primary, Ink.secondary, Ink.tertiary)
+      .surfaceInk()
+  }
+
+  /// Draws text in the colors that are readable on each `Surface`.
+  func surfaceInk() -> some View { foregroundStyle(Ink.primary, Ink.secondary, Ink.tertiary) }
+
+  /// A box with rounded corners and a border, on the detail's surface. The border takes no clicks.
+  func borderedSurface(cornerRadius: CGFloat) -> some View {
+    appSurface(Surface.detail)
+      .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+      .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Surface.line).allowsHitTesting(false))
+  }
+
+  /// A raised box over other content. With `passesClicks`, clicks on the box itself reach the content under it.
+  func floatingSurface(cornerRadius: CGFloat, passesClicks: Bool = false) -> some View {
+    surfaceInk()
+      .background {
+        RoundedRectangle(cornerRadius: cornerRadius).fill(Surface.detail).stroke(Surface.line).shadow(radius: 4)
+          .allowsHitTesting(!passesClicks)
+      }
+  }
+
+  /// Draws a popover's content on the detail's surface. The surface reaches past the content, so it also fills the
+  /// popover's arrow.
+  func popoverSurface() -> some View {
+    appSurface(Surface.detail).background(Surface.detail.padding(-Spacing.xLarge))
   }
 
   /// Draws text in the secondary color that `appSurface` sets. `Text` has a `foregroundStyle` of its own, whose
@@ -160,7 +173,7 @@ extension View {
   /// `appSurface` sets the text color, which a link would otherwise take.
   func linkText() -> some View { foregroundStyle(Color(nsColor: .linkColor)) }
 
-  func linkButton() -> some View { buttonStyle(.link).linkText() }
+  func linkButton() -> some View { modifier(LinkButton()) }
 
   /// Draws a divider in the surfaces' line color.
   func surfaceLine() -> some View { overlay(Surface.line) }
@@ -169,32 +182,40 @@ extension View {
 
   /// The background and the text colors of a selected list row. The list's own selection uses the user's accent
   /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider. The list
-  /// gives its rows a font whose size follows the system's sidebar size setting, so a row on an app surface sets the
-  /// size of its text.
-  func sidebarRowChrome(selected: Bool) -> some View {
+  /// gives its rows a font whose size follows the system's sidebar size setting, so a row sets the size of its text.
+  /// With `reachesEdges`, the background fills the row, as the selection of a bordered list does.
+  func sidebarRowChrome(selected: Bool, reachesEdges: Bool = false) -> some View {
     modifier(BodyFont())
       .foregroundStyle(Ink.primary, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
       .environment(\.backgroundProminence, selected ? .increased : .standard)
       .listRowBackground(
-        RoundedRectangle(cornerRadius: Radius.small).fill(selected ? Surface.selection : .clear)
-          .padding(.horizontal, 9))
+        RoundedRectangle(cornerRadius: reachesEdges ? 0 : Radius.small).fill(selected ? Surface.selection : .clear)
+          .padding(.horizontal, reachesEdges ? 0 : 9))
   }
 
   /// The title above a section of a list or a card.
-  func sectionLabel() -> some View { captionFont(.section).foregroundStyle(.secondary) }
+  func sectionLabel() -> some View { captionFont(.section).secondaryText() }
 
   /// Caption-size text in the secondary color, for a line under or beside the main text.
   func secondaryCaption() -> some View {
-    captionFont().foregroundStyle(.secondary)
+    captionFont().secondaryText()
   }
 
-  /// A capsule badge in `color`. A tinted badge draws the color faintly behind text in the color, or behind primary
-  /// text when `plainText` is true, because colored text on its own tint is hard to read in a sentence. A filled badge
-  /// draws white text on the solid color, for a count that must stand out.
-  func pill(_ color: Color, size: PillSize = .small, filled: Bool = false, plainText: Bool = false) -> some View {
-    pill(
-      text: filled ? AnyShapeStyle(.white) : plainText ? AnyShapeStyle(.primary) : AnyShapeStyle(color),
-      background: filled ? color : color.opacity(Design.badgeTint), size: size)
+  /// Caption-size text that says what failed.
+  func failedCaption() -> some View { captionFont().foregroundStyle(ProblemTone.failed.text) }
+
+  /// The font, the least height, and the border of an editor for a prompt or a command.
+  func monospacedEditor(minHeight: CGFloat) -> some View {
+    font(TypeScale.body.font.monospaced())
+      .frame(minHeight: minHeight)
+      .editorBorder()
+  }
+
+  func editorBorder() -> some View { overlay(RoundedRectangle(cornerRadius: 4).stroke(Surface.line)) }
+
+  /// A capsule badge on a tint of `color`. The text is primary, because colored text on its own tint is hard to read.
+  func pill(_ color: Color, size: PillSize = .small) -> some View {
+    pill(text: .primary, background: color.opacity(Design.badgeTint), size: size)
   }
 
   /// A capsule badge in the colors of `state`.
@@ -206,7 +227,7 @@ extension View {
   func grayPill() -> some View { pill(text: Ink.secondary, background: Surface.chip) }
 
   func pill(text: some ShapeStyle, background: Color, size: PillSize = .small) -> some View {
-    captionFont(size == .small ? .smallBold : .bold)
+    captionFont(.bold)
       .padding(.horizontal, size == .small ? 5 : 6)
       .padding(.vertical, size == .small ? 1 : 2)
       .background(Capsule().fill(background))

@@ -141,8 +141,8 @@ struct DecisionStepView: View {
       Text("\(d.number)").monospacedDigit().secondaryText()
       VStack(alignment: .leading, spacing: 2) {
         InlineText(plain: d.header).fontWeight(.medium)
-        InlineText(plain: answer ?? "(unanswered)").font(.callout)
-          .foregroundStyle(answer == nil ? .primary : .secondary)
+        InlineText(plain: answer ?? "(unanswered)").captionFont()
+          .foregroundStyle(answer == nil ? Ink.primary : Ink.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
       .textSelection(.enabled)

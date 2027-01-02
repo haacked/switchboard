@@ -19,6 +19,7 @@ struct RequestReviewOption: View {
     ) { picking = true }
     .popover(isPresented: $picking, arrowEdge: .bottom) {
       ReviewerPicker(session: session, ref: ref, number: number)
+        .popoverSurface()
     }
   }
 }
@@ -37,7 +38,7 @@ struct ReviewerPicker: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("Request a review of \(session.prRef)").font(.headline)
+      Text("Request a review of \(session.prRef)").font(TypeScale.heading.font)
       if let error {
         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(ProblemTone.failed.text).lineLimit(4)
       } else if let suggestions {

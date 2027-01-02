@@ -18,7 +18,7 @@ struct SelfDrivingView: View {
             .padding(.horizontal, Design.listInset)
             .padding(.vertical, Spacing.xSmall)
             .help("sbd tries the release again until PostHog accepts it")
-          Divider()
+          Divider().surfaceLine()
         }
       }
       content
@@ -66,14 +66,14 @@ struct SelfDrivingView: View {
         ListDetailSplit(widthKey: "listWidth.selfDriving") {
           VStack(spacing: 0) {
             SelfDrivingListHeader(list: list, count: reports.count)
-            Divider()
+            Divider().surfaceLine()
             if reports.isEmpty { NoReports(list: list) } else { ReportRows(reports: reports) }
           }
         } detail: {
           if let report = model.currentReport {
             ReportDetail(report: report).id(report.id)
           } else {
-            Text("Pick a report").foregroundStyle(.secondary)
+            Text("Pick a report").secondaryText()
           }
         }
       }
@@ -110,12 +110,14 @@ private struct SelfDrivingListHeader: View {
   var body: some View {
     let urgent = model.urgentReportCount
     HStack(spacing: 6) {
-      Text("Self-driving").font(.headline)
-      if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(.secondary) }
+      Text("Self-driving").font(TypeScale.heading.font)
+      if count > 0 { Text("\(count)").monospacedDigit().secondaryText() }
       if urgent > 0 {
-        Text("\(urgent)").monospacedDigit().pill(.red, filled: true)
-          .help("\(urgent) of the shown reports are P0 or P1")
-          .accessibilityLabel("\(urgent) P0 or P1")
+        Text("\(urgent)").monospacedDigit().pill(
+          text: ProblemTone.failed.text, background: ProblemTone.failed.background
+        )
+        .help("\(urgent) of the shown reports are P0 or P1")
+        .accessibilityLabel("\(urgent) P0 or P1")
       }
       Spacer(minLength: Spacing.xSmall)
       if list.reading { ProgressView().controlSize(.small).accessibilityLabel("Reading the reports") }
@@ -128,6 +130,7 @@ private struct SelfDrivingListHeader: View {
       }
       if let url = URL(string: list.inboxURL) {
         Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+          .linkText()
           .help("Open the inbox in PostHog")
           .accessibilityLabel("Open the inbox in PostHog")
       }
@@ -167,7 +170,7 @@ private struct ReportRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(report.title)
           .fontWeight(.medium)
-          .foregroundStyle(report.isSuggestedReviewer ? .primary : .secondary)
+          .foregroundStyle(report.isSuggestedReviewer ? Ink.primary : Ink.secondary)
           .lineLimit(2)
         Text(report.repoAndAge.joined(separator: " · "))
           .secondaryCaption()
@@ -194,16 +197,16 @@ private struct PriorityBadge: View {
   var body: some View {
     Text(priority ?? "P?")
       .monospacedDigit()
-      .pill(Self.color(priority), plainText: true)
+      .pill(Self.color(priority))
       .accessibilityLabel(priority.map { "Priority \($0)" } ?? "No priority")
   }
 
   static func color(_ priority: String?) -> Color {
     switch priority {
-    case "P0", "P1": .red
-    case "P2": .yellow
-    case "P3": .blue
-    default: .secondary
+    case "P0", "P1": ProblemTone.failed.text
+    case "P2": ProblemTone.warning.text
+    case "P3": Hue.blue
+    default: Ink.secondary
     }
   }
 }
@@ -220,28 +223,28 @@ struct ReportDetail: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
           PriorityBadge(priority: report.priority)
-          Text(SelfDriving.plainTitle(report.title)).font(.title3.bold()).textSelection(.enabled)
+          Text(SelfDriving.plainTitle(report.title)).font(TypeScale.name.font).textSelection(.enabled)
         }
-        Text(verbatim: facts(loaded).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: facts(loaded).joined(separator: " · ")).secondaryCaption()
         if !report.tags.isEmpty {
-          Text(verbatim: report.tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+          Text(verbatim: report.tags.joined(separator: " · ")).secondaryCaption()
         }
         if let loaded, let claim = Self.claim(loaded) {
           HStack(spacing: Spacing.small) {
             Text(claim)
             if let pr = loaded.implementationPRURL, let url = URL(string: pr) {
-              Link("Pull Request", destination: url)
+              Link("Pull Request", destination: url).linkText()
             }
           }
-          .font(.caption)
+          .captionFont()
         }
       }
       .padding(Spacing.medium)
-      Divider()
+      Divider().surfaceLine()
       ScrollView {
         VStack(alignment: .leading, spacing: Spacing.small) {
           if case .failure(let error) = detail {
-            Text(error.description).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            Text(error.description).failedCaption().textSelection(.enabled)
           }
           if let loaded, !loaded.summary.isEmpty {
             MarkdownView(text: loaded.summary)
@@ -253,7 +256,7 @@ struct ReportDetail: View {
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      Divider()
+      Divider().surfaceLine()
       ReportFooter(report: report).padding(Spacing.medium)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -307,7 +310,7 @@ struct ReportFooter: View {
       }
       if let line = model.reportHolderLine(for: report.id, now: nowMs()) {
         HStack(spacing: Spacing.small) {
-          Text(line).font(.caption).textSelection(.enabled)
+          Text(line).captionFont().textSelection(.enabled)
           if let holder = model.takeoverHolder(for: report.id) {
             Button("Take Over…") { model.confirmingTakeover = report }
               .help("Ask before taking the report over. PostHog notifies \(holder.name)")
@@ -316,8 +319,7 @@ struct ReportFooter: View {
       }
       if let message = action?.message {
         Text(message)
-          .font(.caption)
-          .foregroundStyle(.red)
+          .failedCaption()
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
         if model.offersCheckout(for: report.id), let slug = report.repoSlug {
@@ -427,13 +429,13 @@ private struct NoReports: View {
   var body: some View {
     let hidden = list.reports.count
     VStack(spacing: Spacing.small) {
-      Text("No reports to work on.").font(.headline)
-      if let polled = list.polledAt { Text("Read \(ago(polled)) ago.").foregroundStyle(.secondary) }
+      Text("No reports to work on.").font(TypeScale.heading.font)
+      if let polled = list.polledAt { Text("Read \(ago(polled)) ago.").secondaryText() }
       if model.selfDrivingFlagsOnly, hidden > 0 {
         Text(
           hidden == 1 ? "1 report has none of the filter's tags." : "\(hidden) reports have none of the filter's tags."
         )
-        .foregroundStyle(.secondary)
+        .secondaryText()
         Button("Show All") { model.selfDrivingFlagsOnly = false }
       }
     }
@@ -450,9 +452,9 @@ struct SelfDrivingKeySetup: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(Self.status(list)).font(.headline)
+      Text(Self.status(list)).font(TypeScale.heading.font)
       if let error = list?.error, error.code != .noKey {
-        Text(error.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        Text(error.message).secondaryCaption().textSelection(.enabled)
       }
       Text(
         "Paste a PostHog personal API key in Settings ▸ Self-driving. It checks the key and saves it to your login Keychain."

@@ -65,7 +65,7 @@ struct ReplyDiagramsButton: View {
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
         .help(Self.help(for: kind))
-        .popover(isPresented: $showing, arrowEdge: .bottom) { DiagramList(sources: sources) }
+        .popover(isPresented: $showing, arrowEdge: .bottom) { DiagramList(sources: sources).popoverSurface() }
     }
   }
 

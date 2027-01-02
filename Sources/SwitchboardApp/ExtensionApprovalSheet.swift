@@ -136,7 +136,7 @@ extension View {
       item: Binding(get: { review }, set: { if $0 == nil, let review { model.cancelExtensionReview(review) } })
     ) {
       // A new identity makes the next review start with nothing seen and at the top of its list.
-      ExtensionApprovalSheet(review: $0).id($0.id).environmentObject(model)
+      ExtensionApprovalSheet(review: $0).id($0.id).sheetContent(model)
     }
   }
 }
@@ -173,11 +173,11 @@ struct ExtensionApprovalSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.medium) {
-      Text(review.title).font(.title2.bold())
-      Text(verbatim: review.extensionID).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+      Text(review.title).font(TypeScale.name.font)
+      Text(verbatim: review.extensionID).captionFont(.monospaced).lineLimit(1).truncationMode(.middle)
         .help(Text(verbatim: review.extensionID))
       Text("The extension can do only what this list says. An update that wants anything else asks you again.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .secondaryText().fixedSize(horizontal: false, vertical: true)
       // The list gives the count, the note, and a refusal their room. A higher sheet could push its buttons below the window.
       VStack(alignment: .leading, spacing: Spacing.medium) {
         if let changes = review.changeText { Text(changes).bold() }
@@ -189,7 +189,7 @@ struct ExtensionApprovalSheet: View {
           } icon: {
             Image(systemName: "exclamationmark.triangle.fill")
           }
-          .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+          .foregroundStyle(ProblemTone.failed.text).fixedSize(horizontal: false, vertical: true)
         }
       }
       .frame(height: 372)
@@ -313,7 +313,7 @@ private struct SectionView: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: Spacing.small) {
-      Text(verbatim: title).font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+      Text(verbatim: title).sectionLabel().accessibilityAddTraits(.isHeader)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 110, alignment: .leading).padding(.top, 6)
       VStack(alignment: .leading, spacing: Spacing.xSmall) {
@@ -332,10 +332,11 @@ private struct RowView: View {
 
   var body: some View {
     let label = ExtensionReview.label(of: row.mark)
-    let color: Color = row.mark == .added ? .green : row.mark == .removed ? .red : .secondary
+    let color: Color =
+      row.mark == .added ? Hue.greenText : row.mark == .removed ? ProblemTone.failed.text : Ink.secondary
     HStack(alignment: .top, spacing: Spacing.small) {
       if let label {
-        Label(label.word, systemImage: label.symbol).font(.caption.bold()).foregroundStyle(color)
+        Label(label.word, systemImage: label.symbol).captionFont(.bold).foregroundStyle(color)
           .frame(width: 80, alignment: .leading).padding(.top, 6)
       }
       VStack(alignment: .leading, spacing: Spacing.xSmall) {
@@ -343,7 +344,7 @@ private struct RowView: View {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(parts.indices, id: \.self) { i in
             Text(verbatim: parts[i])
-              .font(.callout.monospaced())
+              .captionFont(.monospaced)
               .textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity, alignment: .leading)

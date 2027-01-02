@@ -76,7 +76,7 @@ struct ScheduleItem: View {
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
       ScheduleTiming(caption: caption)
-      Text(caption.result).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(caption.result).secondaryCaption().fixedSize(horizontal: false, vertical: true)
       ScheduleActions(schedule: schedule, caption: caption).padding(.top, 2)
     }
   }
@@ -88,8 +88,8 @@ struct ScheduleTiming: View {
 
   var body: some View {
     Text(caption.timing)
-      .font(.caption)
-      .foregroundStyle(caption.status.needsAttention ? AttentionState.needsYou.badgeText : .secondary)
+      .captionFont()
+      .foregroundStyle(caption.status.needsAttention ? AttentionState.needsYou.badgeText : Ink.secondary)
       .fixedSize(horizontal: false, vertical: true)
   }
 }
@@ -169,6 +169,7 @@ struct SchedulesStrip: View {
           .accessibilityLabel("Schedules: \(text)")
           .popover(isPresented: $showing, arrowEdge: .bottom) {
             ScheduleList(session: session).padding(12).frame(width: 340)
+              .popoverSurface()
           }
           // Without the reset, the popover would open by itself when the next schedule arrives.
           .onDisappear { showing = false }

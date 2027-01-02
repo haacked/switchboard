@@ -46,10 +46,18 @@ private let id = "s1"
 
     func idle() { record("idle") }
 
-    /// Reads a transcript whose last reply claude wrote `clock` ms after `start`.
-    func applyTail(_ reply: String, clock: Int64) {
-      let tail = TranscriptTail(lastReply: reply, lastReplyAt: start + clock, lastActivity: nowMs() + 60_000)
-      service.queue.sync { service.applyTail(tail, to: id, offset: 0) }
+    /// Reads a transcript whose last reply claude wrote `clock` ms after `start`. `activity` is the clock of its last
+    /// line. Without one, that line is newer than everything that sbd recorded.
+    func applyTail(_ reply: String, clock: Int64?, activity: Int64? = nil, known: Service.KnownReply? = nil) {
+      let tail = TranscriptTail(
+        lastReply: reply, lastReplyAt: clock.map { start + $0 },
+        lastActivity: activity.map { start + $0 } ?? nowMs() + 60_000)
+      service.queue.sync { service.applyTail(tail, to: id, offset: 0, known: known) }
+    }
+
+    /// What sbd holds when it starts to read the transcript.
+    func startRead() throws -> Service.KnownReply {
+      try onQueue(service) { service.knownReply(try #require(service.entries[id])) }
     }
 
     /// What a restarted sbd reads from the log.
@@ -196,7 +204,7 @@ private let id = "s1"
   }
 
   /// The transcript still ends with the older turn's text when the newer turn wrote none.
-  @Test(arguments: OlderEnd.allCases, [(5_000, true), (35_000, false)] as [(Int64, Bool)])
+  @Test(arguments: OlderEnd.allCases, [(5_000, true), (30_000, false), (35_000, false)] as [(Int64, Bool)])
   func theTranscriptsTextCountsOnlyWhenItWasWrittenAfterThePrompt(
     _ end: OlderEnd, _ written: (clock: Int64, awaitsReply: Bool)
   ) throws {
@@ -271,6 +279,210 @@ private let id = "s1"
       #expect(try b.facts().lastReply == "From last week.")
     }
   }
+
+  // MARK: A reply with the text of the one before it
+
+  /// Claude answers a later prompt with the text of its last reply, and that Stop is lost (#1417).
+  @Test(arguments: ["OK", "Should I merge?"])
+  func aRepeatedReplyAnswersTheNewerPrompt(_ reply: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop(reply + "\n", "p1", clock: 1_000)
+      let first = try b.facts().lastReplyEvent
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      b.idle()
+
+      b.applyTail(reply, clock: 35_000, activity: 35_000)
+      b.applyTail(reply, clock: 35_000, activity: 35_000)
+
+      let facts = try b.facts()
+      #expect(!facts.promptSinceReply)
+      #expect(facts.lastReplyEvent != first)
+      #expect(facts.lastReply == reply)
+      #expect((facts.lastAsk?.value.stop == facts.lastReplyEvent) == (reply != "OK"))
+      let marked = try b.events("reconciled").filter { $0.data[SessionFacts.repeatedReplyKey]?.bool == true }
+      #expect(marked.map(\.id) == [facts.lastReplyEvent])
+      let replayed = try b.replayed()
+      #expect(!replayed.promptSinceReply)
+      #expect(replayed.lastReplyEvent == facts.lastReplyEvent)
+      #expect(replayed.lastAsk == facts.lastAsk)
+    }
+  }
+
+  @Test(arguments: [1_000, 29_999, nil] as [Int64?])
+  func theOldReplyIsNoReplyToTheNewerPrompt(_ written: Int64?) throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+
+      b.applyTail("Should I merge?", clock: written)
+
+      #expect(try b.facts().promptSinceReply)
+      #expect(try b.replayed().promptSinceReply)
+    }
+  }
+
+  @Test func aRepeatedReplyOfAnotherConversationIsNoReplyToThePrompt() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-older"], clock: 40_000)
+
+      b.applyTail("Should I merge?", clock: 45_000)
+
+      #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  /// What sbd recorded after the newer prompt before it read the transcript.
+  enum RecordedEnd: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case nothing, idle, stopWithoutText, stopThenStopWithoutText
+  }
+
+  /// Text with a time at or after the newer prompt answers it, whether or not it repeats the last reply. A transcript
+  /// is read once per connection, so the text must count also while the turn still runs. After a Stop without text,
+  /// sbd can't tell a repeat from the text that an earlier Stop of the same turn reported, so the repeat counts as read.
+  @Test(
+    arguments: RecordedEnd.allCases,
+    [("OK", 35_000, true), ("Done.", 35_000, true), ("OK", 1_000, false), ("OK", nil, false)]
+      as [(String, Int64?, Bool)])
+  func textWrittenAfterThePromptAnswersItWhateverSbdRecordedOfTheTurn(
+    _ end: RecordedEnd, _ tail: (reply: String, clock: Int64?, isNew: Bool)
+  ) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      switch end {
+      case .nothing: break
+      case .idle: b.idle()
+      case .stopWithoutText: try b.hook("Stop", ["prompt_id": "p2"], clock: 40_000)
+      case .stopThenStopWithoutText:
+        try b.stop("OK", "p2", clock: 35_000)
+        try b.hook("Stop", ["prompt_id": "p2"], clock: 36_000)
+      }
+      let stopped = end == .stopWithoutText || end == .stopThenStopWithoutText
+      let isNew = tail.isNew && !(stopped && tail.reply == "OK")
+      let before = try b.facts()
+
+      b.applyTail(tail.reply, clock: tail.clock)
+      if end == .nothing { b.idle() }
+
+      let facts = try b.facts()
+      #expect(!facts.turnRunning)
+      #expect((facts.lastReplyEvent != before.lastReplyEvent) == isNew)
+      #expect(facts.lastReply == (isNew ? tail.reply : before.lastReply))
+      #expect(facts.promptSinceReply == (!stopped && !isNew))
+      let replayed = try b.replayed()
+      #expect(replayed.lastReplyEvent == facts.lastReplyEvent)
+      #expect(replayed.promptSinceReply == facts.promptSinceReply)
+    }
+  }
+
+  /// While a turn runs, sbd records the transcript's text only with newer activity, whatever the text.
+  @Test(arguments: ["OK", "Done."])
+  func textReadWhileATurnRunsNeedsNewerActivity(_ reply: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+
+      b.applyTail(reply, clock: 35_000, activity: 0)
+
+      #expect(try b.events("reconciled").isEmpty)
+      #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  /// The session wrote a card in the second turn. sbd then missed that turn's Stop, and maybe the next turn's prompt.
+  @Test(arguments: [true, false])
+  func aRepeatedReplyEndsTheCardOfAnEarlierTurn(_ missedPrompt: Bool) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      b.record(Triage.sessionEvent, ["title": "Pick", "kind": "question", "summary": "It asks.", "options": []])
+      b.idle()
+      try #require(try b.facts().sessionSummary != nil)
+
+      // sbd records the card at the real time, which is 600,000 ms after `start`.
+      func line(_ role: String, _ content: String, clock: Int64) -> String {
+        let time = Date(timeIntervalSince1970: Double(b.start + clock) / 1000).ISO8601Format()
+        return #"{"type":"\#(role)","message":{"role":"\#(role)","content":\#(content)},"timestamp":"\#(time)"}"#
+      }
+      var lines = [line("assistant", #"[{"type":"text","text":"OK"}]"#, clock: 665_000)]
+      if missedPrompt { lines.insert(line("user", #""Go on.""#, clock: 660_000), at: 0) }
+      let dir = try tempFolder()
+      defer { try? FileManager.default.removeItem(atPath: dir) }
+      let path = "\(dir)/t.jsonl"
+      try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+      let transcript = ClaudeTranscript(path: path, machine: LocalMachine())
+
+      let known = try b.startRead()
+      let tail = transcript.tail()
+      let card = known.endedCard(tail, in: transcript, offset: 0)
+      b.service.queue.sync { b.service.applyTail(tail, to: id, offset: 0, endedCard: card, known: known) }
+
+      let facts = try b.facts()
+      #expect(!facts.promptSinceReply)
+      #expect((facts.sessionSummary == nil) == missedPrompt)
+    }
+  }
+
+  // MARK: A `/resume` during the read of the transcript
+
+  @Test func aReadOfTheConversationBeforeAResumeChangesNothing() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      let known = try b.startRead()
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-other"], clock: 40_000)
+      let before = try b.facts()
+
+      b.applyTail("Yes, it is ready.", clock: 35_000, known: known)
+
+      #expect(try b.events("reconciled").isEmpty)
+      let after = try b.facts()
+      #expect(after.lastReply == before.lastReply)
+      #expect(after.lastActivity == before.lastActivity)
+    }
+  }
+
+  /// A live SessionStart waits for the reconcile, so sbd applies the read before it. The facts are then those of a Stop
+  /// that arrived before the `/resume`.
+  @Test(arguments: [true, false])
+  func aReplyReadBeforeAResumeStaysAsAfterAnOnTimeStop(_ onTime: Bool) throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      if onTime {
+        try b.stop("Yes, it is ready.", "follow-up", clock: 35_000)
+      } else {
+        b.idle()
+        b.applyTail("Yes, it is ready.", clock: 35_000, known: try b.startRead())
+      }
+
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-other"], clock: 40_000)
+
+      let facts = try b.facts()
+      #expect(facts.lastReply == "Yes, it is ready.")
+      #expect(!facts.promptSinceReply)
+    }
+  }
+
+  @Test func aReadOfTheSameConversationCountsAfterAResumeOfIt() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      let known = try b.startRead()
+      try b.hook("SessionStart", ["source": "resume"], clock: 40_000)
+
+      b.applyTail("Yes, it is ready.", clock: 35_000, known: known)
+
+      #expect(try b.facts().lastReply == "Yes, it is ready.")
+    }
+  }
+
+  // MARK: A late end of a conversation
 
   /// A `/clear` or a relaunch starts another conversation, whose prompt can arrive before the end of the older one.
   @Test(arguments: ["clear", "other"])

@@ -93,7 +93,7 @@ private struct HeldLines: View {
   let text: String
 
   var body: some View {
-    Text(text).font(.body.monospaced()).lineLimit(HeldInputOverlay.lineLimit).truncationMode(.head)
+    Text(text).font(TypeScale.body.font.monospaced()).lineLimit(HeldInputOverlay.lineLimit).truncationMode(.head)
   }
 }
 
@@ -103,9 +103,7 @@ private struct HeldCard<Content: View>: View {
   var body: some View {
     content
       .padding(10)
-      .background {
-        RoundedRectangle(cornerRadius: 10).fill(.regularMaterial).shadow(radius: 4).allowsHitTesting(false)
-      }
+      .floatingSurface(cornerRadius: 10, passesClicks: true)
       .padding(16)
   }
 }

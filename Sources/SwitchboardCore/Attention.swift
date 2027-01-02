@@ -356,7 +356,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
   public var lastAsk: Box<LastAsk>?
   /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it.
-  /// `mainReply` and the reducer's `reconciled` case read it through `hasRead`, which tells that a `reconciled` event
+  /// `mainReply` and the reducer's `reconciled` case read it through `newReply`, which tells that a `reconciled` event
   /// carries it again.
   public var readReply: String?
   /// What sbd found for each draft's reply target.
@@ -738,7 +738,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       box = BoxFact(d).map(Box.init)
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
-      if let reply = d["lastReply"]?.string, !hasRead(reply) {
+      if let reply = newReply(event) {
         // A Stop without text left its own summary undone, so the text that follows it can get that one. After any
         // other reply the text can come from the middle of a turn whose hooks sbd missed. The key becomes 0, so the
         // text gets no summary, and a late summary of the earlier reply matches nothing.

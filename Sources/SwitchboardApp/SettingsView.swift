@@ -16,21 +16,43 @@ struct SettingsView: View {
         .tabItem { Label("Terminal", systemImage: "terminal") }
         .tag(SettingsTab.terminal)
       IssueSetupView()
+        .appSurface(Surface.list)
         .tabItem { Label("Issues", systemImage: MainView.issues.symbol) }
         .tag(SettingsTab.issues)
       SelfDrivingSetupView()
+        .appSurface(Surface.list)
         .tabItem { Label("Self-driving", systemImage: MainView.selfDriving.symbol) }
         .tag(SettingsTab.selfDriving)
       ExtensionSettingsView()
+        .appSurface(Surface.list)
         .tabItem { Label("Extensions", systemImage: "puzzlepiece.extension") }
         .tag(SettingsTab.extensions)
       AdvancedSettings()
         .tabItem { Label("Advanced", systemImage: "gearshape.2") }
         .tag(SettingsTab.advanced)
     }
+    .background(Surface.list)
     // On the window's root, because the main window can change the tab while a sheet is open.
     .extensionApprovalSheet(model, for: .settings)
     .background(WindowPresence { if model.settingsShown != $0 { model.settingsShown = $0 } })
+  }
+}
+
+/// The grouped form of a Settings tab.
+struct SettingsForm<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    Form {
+      // The form draws its separators in a text color that is set on the form itself.
+      Group { content }.surfaceInk()
+    }
+    .formStyle(.grouped)
+    // The system's background would cover the surface.
+    .scrollContentBackground(.hidden)
+    .background(Surface.list)
+    .frame(width: 500)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 
@@ -67,7 +89,7 @@ private struct WindowPresence: NSViewRepresentable {
 
 struct SettingsOfflineNote: View {
   var body: some View {
-    Text("sbd isn't running, so these settings can't change.").foregroundStyle(.secondary)
+    Text("sbd isn't running, so these settings can't change.").secondaryText()
   }
 }
 
@@ -80,7 +102,7 @@ struct GeneralSettings: View {
 
   var body: some View {
     let offline = model.unreachable != nil
-    Form {
+    SettingsForm {
       if offline { SettingsOfflineNote() }
       Section {
         let cap = Binding(get: { model.liveLimit?.cap ?? capDraft }, set: { model.setLiveCap($0) })
@@ -106,7 +128,7 @@ struct GeneralSettings: View {
         Text(
           "The most claude processes that run at once on this Mac. Starts past the cap wait in a queue. With no cap, every start runs at once."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
       Section {
         Toggle(
@@ -117,7 +139,7 @@ struct GeneralSettings: View {
         Text(
           "Sessions that already exist keep their mode. `sb new --no-auto` starts one session without auto mode."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
       Section {
         Toggle(
@@ -126,7 +148,7 @@ struct GeneralSettings: View {
         )
         .disabled(offline || model.openShellByDefault == nil)
         Text("Sessions that already exist keep their shell. Session ▸ Open Shell opens one later.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
       }
       Section {
         let days = model.autoRemove?.days ?? 0
@@ -154,7 +176,7 @@ struct GeneralSettings: View {
         Text(
           "sbd removes a session once it has been Done this long, with its worktree or the files that it saved from it, and with its branch when its PR merged. It skips a session whose worktree has uncommitted or unpushed work, or that has an open to-do."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
       Section {
         Toggle(
@@ -163,12 +185,12 @@ struct GeneralSettings: View {
         )
         .disabled(offline || model.doneWorktrees.map { $0.problem != nil } ?? true)
         Text(DoneWorktreeSettingText.caption(model.doneWorktrees, error: model.doneWorktreesError))
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
       }
       Section {
         let rows = AccountMenu.rows(accounts: model.activeAccountChoices, usage: model.usage)
         if rows.isEmpty {
-          LabeledContent("Account for new sessions") { Text("Not listed yet").foregroundStyle(.secondary) }
+          LabeledContent("Account for new sessions") { Text("Not listed yet").secondaryText() }
         } else {
           Picker(
             "Account for new sessions",
@@ -185,18 +207,15 @@ struct GeneralSettings: View {
         Text(
           "New sessions use this account unless their project names one. To move existing sessions, use the account menu in the rail."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
       if !offline {
         Section("GitHub") { PRUpdatesView(text: PRUpdatesRow.text(model.prSources, now: nowMs())) }
       }
       if let error = model.settingsError {
-        Text(error).font(.caption).foregroundStyle(.red)
+        Text(error).failedCaption()
       }
     }
-    .formStyle(.grouped)
-    .frame(width: 500)
-    .fixedSize(horizontal: false, vertical: true)
     .announcesRefusal(model.settingsError)
     .onAppear { model.loadSettings() }
     // A read while sbd was down left the cap and the toggle disabled.
@@ -234,7 +253,7 @@ struct PRUpdatesView: View {
     VStack(alignment: .leading, spacing: 4) {
       InlineText(Self.codeSpans(text.title), links: false)
       if let detail = text.detail {
-        InlineText(Self.codeSpans(detail), links: false).font(.caption).foregroundStyle(.secondary)
+        InlineText(Self.codeSpans(detail), links: false).secondaryCaption()
       }
     }
     .fixedSize(horizontal: false, vertical: true)
@@ -265,7 +284,7 @@ struct TerminalSettings: View {
   }
 
   var body: some View {
-    Form {
+    SettingsForm {
       Section {
         Picker("Font", selection: $family) {
           Text(TerminalFont.systemFamilyName).tag(TerminalFont.systemFamily)
@@ -286,12 +305,9 @@ struct TerminalSettings: View {
         Text(
           "Every Claude terminal and shell in the app uses this font. The list shows the installed fixed-width fonts."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
     }
-    .formStyle(.grouped)
-    .frame(width: 500)
-    .fixedSize(horizontal: false, vertical: true)
     .onAppear { families = TerminalFont.installedFamilies() }
     // SwiftUI keeps the views of a closed Settings window, so the tab can outlive a change to the installed fonts.
     .onReceive(NotificationCenter.default.publisher(for: NSFont.fontSetChangedNotification)) { _ in
@@ -306,7 +322,7 @@ struct AdvancedSettings: View {
   @State private var exists = false
 
   var body: some View {
-    Form {
+    SettingsForm {
       Section {
         LabeledContent("config.json") {
           Text(url.path).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
@@ -323,12 +339,9 @@ struct AdvancedSettings: View {
             ? "Restart sbd after you edit it by hand (`sb service install` restarts it). The settings in this window apply without a restart."
             : "No config.json yet. Every setting has its default."
         )
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
       }
     }
-    .formStyle(.grouped)
-    .frame(width: 500)
-    .fixedSize(horizontal: false, vertical: true)
     .onAppear { exists = FileManager.default.fileExists(atPath: url.path) }
   }
 }

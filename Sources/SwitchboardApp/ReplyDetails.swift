@@ -216,7 +216,7 @@ struct CardDetails: View {
         case .recentEvents:
           CaptionedSection(caption: "Recent events") {
             ForEach(events, id: \.id) { e in
-              Text("\(ago(e.t)) · \(e.kind)").captionFont(.monospaced).foregroundStyle(.secondary)
+              Text("\(ago(e.t)) · \(e.kind)").captionFont(.monospaced).secondaryText()
             }
           }
         }

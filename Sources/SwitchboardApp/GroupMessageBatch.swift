@@ -21,7 +21,7 @@ struct GroupMessageBatch: View {
   var body: some View {
     if cards.count > 1 {
       HStack {
-        Text("\(cards.count) project messages wait for you").font(.headline)
+        Text("\(cards.count) project messages wait for you").font(TypeScale.heading.font)
         Spacer()
         Button("Send All") { answerAll("allow") }
         Button("Cancel All") { answerAll("deny") }

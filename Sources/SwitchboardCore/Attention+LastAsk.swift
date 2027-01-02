@@ -30,31 +30,35 @@ extension SessionFacts {
 
   /// The text of the main session's reply that `event` carries, or nil. `apply` calls it before it writes `lastReply`.
   ///
-  /// A reply is a Stop with text, or text that a `reconciled` event carries while no turn runs and that sbd has not
-  /// read, as `hasRead` says. Text is at least one character that is not whitespace. Text that
-  /// a `reconciled` event carries while a turn runs can come from the middle of the turn. A turn's end without a Stop,
-  /// as after Escape or an API error, is no reply. Neither is an event that carries `agent_id`, which a subagent sent.
+  /// A reply is a Stop with text, or the `newReply` of a `reconciled` event while no turn runs. Text is at least one
+  /// character that is not whitespace. Text that a `reconciled` event carries while a turn runs can come from the middle
+  /// of the turn. A turn's end without a Stop, as after Escape or an API error, is no reply. Neither is an event that
+  /// carries `agent_id`, which a subagent sent.
   func mainReply(_ event: Event) -> String? {
     guard !event.fromSubagent else { return nil }
-    let text: String?
     switch event.kind {
-    case "Stop":
-      text = event.data["last_assistant_message"]?.string
-    case "reconciled" where !turnRunning:
-      text = event.data["lastReply"]?.string
-      if let text, hasRead(text) { return nil }
-    default:
-      return nil
+    case "Stop": return event.data["last_assistant_message"]?.string?.nonBlank
+    case "reconciled" where !turnRunning: return newReply(event)
+    default: return nil
     }
-    return text?.nonBlank
+  }
+
+  /// The field of a `reconciled` event that is true when its `lastReply` is a new reply with the text of the last one.
+  public static let repeatedReplyKey = "repeatedReply"
+
+  /// The text of a `reconciled` event when it is a new reply: text that sbd has not read, as `hasRead` says, or a
+  /// repeat that `repeatedReplyKey` marks.
+  func newReply(_ event: Event) -> String? {
+    guard let text = event.data["lastReply"]?.string?.nonBlank else { return nil }
+    return !hasRead(text) || event.data[Self.repeatedReplyKey]?.bool == true ? text : nil
   }
 
   /// Whether sbd already read `text` as the last main reply. It equals `lastReply` once the whitespace around each is
   /// trimmed, because a Stop keeps that whitespace and the transcript's text has none. When `lastReply` has no text,
   /// it equals `readReply` the same way: a Stop without text clears `lastReply`, and the transcript then still ends
   /// at `readReply`. When `lastReply` has other text, the session wrote `text` after it. Blank text is never a reply,
-  /// so it counts as read. The reducer's `reconciled` case writes no reply fact for text that sbd has read, and
-  /// `Service.applyTail` records no event for it.
+  /// so it counts as read. A new reply can repeat the text of the last one. Only the time of its line in the transcript
+  /// shows that, so `Service.applyTail` checks the time and marks the event, and `newReply` reads the mark.
   public func hasRead(_ text: String) -> Bool {
     func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
     guard !text.isBlank else { return true }

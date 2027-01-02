@@ -20,7 +20,7 @@ struct QueueBadge: View {
     if let word = pr.queueWord, let phrase = pr.queuePhrase {
       Label(word, systemImage: "arrow.triangle.merge")
         .labelStyle(.titleAndIcon)
-        .captionFont(.smallBold)
+        .captionFont(.bold)
         .lineLimit(1)
         .fixedSize()
         .foregroundStyle(

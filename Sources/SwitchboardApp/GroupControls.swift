@@ -28,7 +28,7 @@ struct NewGroupRow: View {
       } label: {
         Label("New Project", systemImage: "plus")
       }
-      .buttonStyle(.link)
+      .linkButton()
       .help("Create an empty project, then move sessions into it")
       .accessibilityIdentifier("new-group")
     }

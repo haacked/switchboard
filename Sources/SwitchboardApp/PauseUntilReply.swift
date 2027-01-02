@@ -83,7 +83,7 @@ struct PauseUntilReplySheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Pause \(model.sessionNames.name(state.session)) until a Slack reply").font(.headline)
+      Text("Pause \(model.sessionNames.name(state.session)) until a Slack reply").font(TypeScale.heading.font)
       TextField("Slack message link", text: $text)
         .textFieldStyle(.roundedBorder)
         .focused($linkFocused)
@@ -92,7 +92,7 @@ struct PauseUntilReplySheet: View {
       Text(
         "The session moves to Needs you when someone answers in the thread. Only replies after the pause count."
       )
-      .font(.callout).foregroundStyle(.secondary)
+      .secondaryCaption()
       .fixedSize(horizontal: false, vertical: true)
       if state.phase == .checking { SlackCheckProgress() }
       RefusalLabel(refusal: state.refusal)
@@ -120,7 +120,7 @@ struct SlackCheckProgress: View {
     HStack(spacing: 6) {
       ProgressView().controlSize(.small)
       Text(Self.text)
-        .font(.caption).foregroundStyle(.secondary)
+        .secondaryCaption()
     }
     .accessibilityElement(children: .combine)
     .onAppear { AccessibilityNotification.Announcement(Self.text).post() }
