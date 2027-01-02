@@ -277,27 +277,19 @@ public enum Transcript {
   /// The transcript of a session: <account>/projects/<folder>/<id>.jsonl.
   /// Claude names the folder after the session's cwd, as `ClaudeFolder.name`
   /// does. A symlink can change the cwd. So when that folder lacks the
-  /// transcript, this looks in every folder in <account>/projects.
+  /// transcript, this looks in every folder in <account>/projects, or only in
+  /// the one that `knownFolder` names.
   /// The account, the cwd, and the transcript are on `machine`.
   public static func find(
-    _ sessionId: String, account: String, cwd: String, on machine: any Machine
-  ) -> String? {
-    find(sessionId, account: account, cwd: cwd, on: machine, folders: machine.list)
-  }
-
-  /// As `find` above, but when the cwd's folder lacks the transcript, this
-  /// looks in the folders that `folders` names. `folders` gets the path of
-  /// <account>/projects and returns folder names, not paths. It runs only
-  /// when the cwd's folder lacks the transcript.
-  public static func find(
-    _ sessionId: String, account: String, cwd: String, on machine: any Machine,
-    folders: (String) -> [String]
+    _ sessionId: String, account: String, cwd: String, knownFolder: String? = nil, on machine: any Machine
   ) -> String? {
     let projects = "\(account)/projects"
-    let named = "\(projects)/\(ClaudeFolder.name(cwd))/\(sessionId).jsonl"
+    let file = "\(sessionId).jsonl"
+    let named = "\(projects)/\(ClaudeFolder.name(cwd))/\(file)"
     if machine.exists(named) { return named }
-    return folders(projects).map { "\(projects)/\($0)/\(sessionId).jsonl" }.first(
-      where: machine.exists)
+    guard let knownFolder else { return machine.find(file, inFoldersOf: projects) }
+    let known = "\(projects)/\(knownFolder)/\(file)"
+    return machine.exists(known) ? known : nil
   }
 
   /// Whether the transcript at `path` is the one of the claude conversation `conversation`.
@@ -612,11 +604,9 @@ public struct ClaudeTranscript: Conversation {
   }
 
   public static func find(
-    _ id: String, account: String, cwd: String, on machine: any Machine, folders: (String) -> [String]
+    _ id: String, account: String, cwd: String, on machine: any Machine
   ) -> ClaudeTranscript? {
-    Transcript.find(id, account: account, cwd: cwd, on: machine, folders: folders).map {
-      ClaudeTranscript(path: $0, machine: machine)
-    }
+    Transcript.find(id, account: account, cwd: cwd, on: machine).map { ClaudeTranscript(path: $0, machine: machine) }
   }
 
   public static func isFile(_ path: String, of id: String) -> Bool { Transcript.isFile(path, of: id) }

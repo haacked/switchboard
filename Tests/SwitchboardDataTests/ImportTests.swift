@@ -329,44 +329,22 @@ private let toolUseBlock: JSON = ["type": "tool_use", "id": "t1", "name": "Bash"
     #expect(Transcript.find(id, account: "\(dir)/missing", cwd: "/Users/me/a") == nil)
   }
 
-  @Test func findListsNoFoldersWhenTheCwdsFolderHoldsTheSession() throws {
+  @Test func findLooksOnlyInTheCwdsFolderAndTheKnownFolder() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let projects = "\(dir)/projects"
     let id = UUID().uuidString.lowercased()
-    try FileManager.default.createDirectory(atPath: "\(projects)/-Users-me-a", withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: "\(projects)/-Users-me-a/\(id).jsonl", contents: nil)
-
-    var listed: [String] = []
-    let found = Transcript.find(id, account: dir, cwd: "/Users/me/a") {
-      listed.append($0)
-      return []
+    func find(known: String) -> String? {
+      Transcript.find(id, account: dir, cwd: "/Users/me/a", knownFolder: known, on: LocalMachine())
     }
+    try write(Data(), to: "\(projects)/-Users-me-b/\(id).jsonl")
 
-    #expect(found == "\(projects)/-Users-me-a/\(id).jsonl")
-    #expect(listed.isEmpty)
-  }
+    #expect(find(known: "-Users-me-c") == nil)
+    #expect(find(known: "-Users-me-b") == "\(projects)/-Users-me-b/\(id).jsonl")
 
-  @Test func findLooksOnlyInTheFoldersThatItIsGiven() throws {
-    let dir = try tempFolder()
-    defer { try? FileManager.default.removeItem(atPath: dir) }
-    let projects = "\(dir)/projects"
-    let id = UUID().uuidString.lowercased()
-    for folder in ["-Users-me-b", "-Users-me-c"] {
-      try FileManager.default.createDirectory(atPath: "\(projects)/\(folder)", withIntermediateDirectories: true)
-    }
-    FileManager.default.createFile(atPath: "\(projects)/-Users-me-b/\(id).jsonl", contents: nil)
+    try write(Data(), to: "\(projects)/-Users-me-a/\(id).jsonl")
 
-    var listed: [String] = []
-    #expect(
-      Transcript.find(id, account: dir, cwd: "/Users/me/a") {
-        listed.append($0)
-        return ["-Users-me-c"]
-      } == nil)
-    #expect(listed == [projects])
-    #expect(
-      Transcript.find(id, account: dir, cwd: "/Users/me/a") { _ in ["-Users-me-b"] }
-        == "\(projects)/-Users-me-b/\(id).jsonl")
+    #expect(find(known: "-Users-me-b") == "\(projects)/-Users-me-a/\(id).jsonl")
   }
 }
 

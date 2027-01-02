@@ -309,6 +309,9 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   func isFolder(_ path: String) -> Bool { reads && files.isFolder(path) }
   func modified(_ path: String) -> Date? { reads && files.exists(path) ? world.modified(path) : nil }
   func list(_ folder: String) -> [String] { reads ? files.list(folder).sorted() : [] }
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    reads ? files.find(name, inFoldersOf: parent) : nil
+  }
   func createFolder(_ path: String) throws {
     guard reads else { throw Died() }
     try files.createFolder(path)

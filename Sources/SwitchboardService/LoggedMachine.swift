@@ -70,6 +70,11 @@ struct LoggedMachine: Machine {
     return base.list(folder)
   }
 
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    log.append("find", ["name": .string(name), "parent": .string(parent)])
+    return base.find(name, inFoldersOf: parent)
+  }
+
   func createFolder(_ path: String) throws {
     log.append("createFolder", ["path": .string(path)])
     try base.createFolder(path)

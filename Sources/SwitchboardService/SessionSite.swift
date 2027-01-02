@@ -311,6 +311,7 @@ final class UnlistedSite: SessionSite {
     func isFolder(_ path: String) -> Bool { false }
     func modified(_ path: String) -> Date? { nil }
     func list(_ folder: String) -> [String] { [] }
+    func find(_ name: String, inFoldersOf parent: String) -> String? { nil }
     func createFolder(_ path: String) throws { throw failure }
     func signal(_ pid: Int, _ signal: Int32) {}
   }
@@ -354,6 +355,7 @@ extension WrappingMachine {
   func isFolder(_ path: String) -> Bool { base.isFolder(path) }
   func modified(_ path: String) -> Date? { base.modified(path) }
   func list(_ folder: String) -> [String] { base.list(folder) }
+  func find(_ name: String, inFoldersOf parent: String) -> String? { base.find(name, inFoldersOf: parent) }
   func createFolder(_ path: String) throws { try base.createFolder(path) }
   func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
 }

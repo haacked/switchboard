@@ -23,7 +23,10 @@ struct SlowHost {
 
   var account: String { "\(home)/.claude" }
   var project: String { "\(home)/work/.claude" }
-  var transcript: String { "\(account)/projects/elsewhere/u-s1.jsonl" }
+  var projects: String { "\(account)/projects" }
+  var transcript: String { "\(projects)/elsewhere/u-s1.jsonl" }
+  /// The transcript in the folder that Claude names after the session's cwd.
+  var cwdTranscript: String { "\(projects)/\(ClaudeFolder.name("\(home)/work"))/u-s1.jsonl" }
 
   init(_ b: SiteBench, _ service: Service, _ facts: BoxFacts) throws {
     (self.b, self.service, home) = (b, service, facts.home)
@@ -61,6 +64,12 @@ struct SlowHost {
     defer { try? file.close() }
     try file.seekToEnd()
     try file.write(contentsOf: Data(text.utf8))
+  }
+
+  func makeProjects(_ names: [String]) throws {
+    for name in names {
+      try FileManager.default.createDirectory(atPath: "\(projects)/\(name)", withIntermediateDirectories: true)
+    }
   }
 
   /// One file in each folder that the request scans, and a skill folder without a SKILL.md.
@@ -137,6 +146,11 @@ struct SlowHost {
   /// The skill and command files that the host was asked to read since `clearLog`, with a path for each read.
   var skillReads: [String] {
     commands.filter { $0.isRead && $0.path.hasSuffix(".md") }.map(\.path)
+  }
+
+  /// The project folders and transcripts that the host was asked about since `clearLog`, less the reads of a file.
+  var transcriptLookups: [String] {
+    commands.filter { !$0.isRead && ($0.path == projects || $0.path.hasSuffix(".jsonl")) }.map(\.path)
   }
 
   // MARK: The request
@@ -413,10 +427,8 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
   }
 
   /// Sends a request that fails at the path, which is `lastFile` without one, then lets the host answer again. It
-  /// returns the other paths that the host was asked for, out of those that `asked` takes from its log.
-  private func failOnce(
-    _ failure: Failure, _ host: SlowHost, at path: String? = nil, asked: (SlowHost) -> [String] = { $0.skillReads }
-  ) throws -> Set<String> {
+  /// returns the other skill and command files that the host was asked to read.
+  private func failOnce(_ failure: Failure, _ host: SlowHost, at path: String? = nil) throws -> Set<String> {
     let path = path ?? host.lastFile
     try host.clearLog()
     let usual = host.service.slashReadSeconds
@@ -443,8 +455,8 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     host.answerAgain()
     host.service.slashReadSeconds = usual
     #expect(!answer.ok)
-    let read = Set(asked(host))
-    try #require(read.contains(path), "the request never reached \(path)")
+    try #require(host.commands.contains { $0.path == path }, "the request never reached \(path)")
+    let read = Set(host.skillReads)
     if failure == .droppedLink {
       try host.reconnect()
       try host.setUp()
@@ -597,87 +609,71 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
 
   private static let found = listing(["listed": "from the transcript"], initial: true)
 
-  /// The transcripts that the host was asked about since `clearLog`.
-  private func lookups(_ host: SlowHost) -> [String] {
-    host.commands.filter { !$0.isRead && $0.path.hasSuffix(".jsonl") }.map(\.path)
-  }
-
-  private func transcriptInCwdFolder(_ host: SlowHost) -> String {
-    "\(host.account)/projects/\(ClaudeFolder.name("\(host.home)/work"))/u-s1.jsonl"
-  }
-
-  /// Makes eight project folders without a transcript. Returns the path that the transcript would have in each, in the
-  /// order that a search asks for them.
-  private func makeProjects(_ host: SlowHost) throws -> [String] {
-    for i in 1...8 {
-      try FileManager.default.createDirectory(
-        atPath: "\(host.account)/projects/p\(i)", withIntermediateDirectories: true)
-    }
-    #expect(host.request().ok)
-    let search = lookups(host).filter { $0 != transcriptInCwdFolder(host) }
-    try #require(Set(search).count == 8 && search.count == 8, "\(search)")
-    try host.clearLog()
-    return search
-  }
-
-  /// The transcript is in the folder whose check fails, or in a later one.
-  @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases, [3, 5])
-  func theNextRequestSearchesOnlyTheFoldersThatTheHostDidNotAnswer(failure: Failure, holder: Int) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases)
+  func theNextRequestSearchesAgainAfterASearchWithNoAnswer(failure: Failure) throws {
     try withSlowHost { host in
-      let search = try makeProjects(host)
-      try write(Self.found, to: search[holder])
-      let answered = try failOnce(failure, host, at: search[3], asked: lookups).intersection(search)
-      try #require(!answered.isEmpty)
+      try write(Self.found, to: host.transcript)
+      _ = try failOnce(failure, host, at: host.projects)
 
       #expect(try rows(host.request())["listed"] == "from the transcript")
-
-      let asked = lookups(host)
-      #expect(answered.isDisjoint(with: asked), "\(asked)")
-      // The held check can still get its answer after its request ran out of time.
-      if failure != .outOfTime { #expect(asked.contains(search[3])) }
+      #expect(host.transcriptLookups.filter { $0 == host.projects }.count == 1)
     }
+  }
+
+  /// The first request fails after the host answered that no folder holds the transcript.
+  @Test(.timeLimit(.minutes(1)))
+  func aTranscriptThatAppearsInASearchedFolderBetweenTwoAttemptsIsFound() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      try host.makeProjects(["p1", "p2"])
+      _ = try failOnce(.noAnswer, host)
+      try write(Self.found, to: "\(host.projects)/p2/u-s1.jsonl")
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+    }
+  }
+}
+
+/// The search for a transcript that is not in the folder that Claude names after the cwd.
+@Suite struct SlowHostTranscriptSearchTests {
+  private func hasTranscript(_ host: SlowHost) throws -> Bool {
+    let session = remoteSession("s1", cwd: "\(host.home)/work")
+    return try host.service.queue.sync { try host.service.hasTranscript(session) }
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func aTranscriptThatAppearsWhereClaudeWritesItIsFound(atTheRecordedPath: Bool) throws {
+  func oneCommandChecksEveryProjectFolder(hasRecordedPath: Bool) throws {
     try withSlowHost { host in
-      let search = try makeProjects(host)
-      let path = atTheRecordedPath ? "\(host.home)/recorded/u-s1.jsonl" : transcriptInCwdFolder(host)
-      if atTheRecordedPath {
-        host.service.queue.sync { host.service.entries["s1"]!.facts.transcriptPath = path }
+      try host.makeProjects((1...20).map { "p\($0)" })
+      var checkedFirst: Set = [host.cwdTranscript]
+      if hasRecordedPath {
+        let recorded = "\(host.home)/recorded/u-s1.jsonl"
+        host.service.queue.sync { host.service.entries["s1"]!.facts.transcriptPath = recorded }
+        checkedFirst.insert(recorded)
       }
-      try #require(try failOnce(.noAnswer, host, at: search[3], asked: lookups).contains(path))
-      try write(Self.found, to: path)
-
-      #expect(try rows(host.request())["listed"] == "from the transcript")
-    }
-  }
-
-  @Test(.timeLimit(.minutes(1)))
-  func theRequestAfterASuccessSearchesEveryFolderAgain() throws {
-    try withSlowHost { host in
-      let search = try makeProjects(host)
-      try write(Self.found, to: search[7])
-      _ = try failOnce(.noAnswer, host, at: search[3], asked: lookups)
-      #expect(host.request().ok)
       try host.clearLog()
 
-      #expect(try rows(host.request())["listed"] == "from the transcript")
+      #expect(try rows(host.request()).isEmpty)
 
-      #expect(Set(search).isSubset(of: lookups(host)), "\(lookups(host))")
+      let lookups = host.transcriptLookups
+      #expect(lookups.last == host.projects)
+      #expect(Set(lookups.dropLast()) == checkedFirst)
+      #expect(lookups.count == checkedFirst.count + 1, "\(lookups)")
     }
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aNewConversationIsFoundInAFolderThatLackedTheOldOne() throws {
+  func theLookupBeforeALaunchThrowsWhenTheSearchGetsNoAnswer() throws {
     try withSlowHost { host in
-      let search = try makeProjects(host)
-      let answered = try failOnce(.noAnswer, host, at: search[3], asked: lookups).intersection(search)
-      let folder = (try #require(answered.first) as NSString).deletingLastPathComponent
-      try write(Self.found, to: "\(folder)/u-s2.jsonl")
-      host.service.queue.sync { host.service.entries["s1"]!.session.claudeSessionId = "u-s2" }
+      try host.makeProjects(["p1"])
+      try write("{}\n", to: host.transcript)
+      try host.leaveUnanswered(host.projects)
 
-      #expect(try rows(host.request())["listed"] == "from the transcript")
+      #expect { try hasTranscript(host) } throws: { isUnread($0) }
+
+      try #require(host.commands.contains { $0.path == host.projects }, "the lookup never searched")
+      host.answerAgain()
+      #expect(try hasTranscript(host))
     }
   }
 }
@@ -793,82 +789,14 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
   }
 }
 
-/// A host whose project folders the test names. It compares paths by their bytes, as a Linux host does.
-private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
-  private let folders: [String]
-  private let transcript: [UInt8]
-  private let lock = NSLock()
-  private var unanswered: [UInt8]?
-  private var gotNoAnswer = false
-  private var checks: [[UInt8]] = []
-
-  init(folders: [String], transcript: String, unanswered: String? = nil) {
-    self.folders = folders
-    self.transcript = Array(transcript.utf8)
-    self.unanswered = unanswered.map { Array($0.utf8) }
-  }
-
-  /// Whether the host was asked if the path exists.
-  func wasAsked(_ path: String) -> Bool { lock.withLock { checks.contains(Array(path.utf8)) } }
-
-  func requireAnswered() throws {
-    if lock.withLock({ gotNoAnswer }) { throw APIError("a command got no answer") }
-  }
-
-  func list(_ folder: String) -> [String] { folders }
-
-  func exists(_ path: String) -> Bool {
-    lock.withLock {
-      let path = Array(path.utf8)
-      checks.append(path)
-      if path == unanswered { gotNoAnswer = true }
-      return !gotNoAnswer && path == transcript
-    }
-  }
-}
-
-/// The transcripts that a search saved as missing, for folders whose names differ.
-@Suite struct SavedSearchTests {
-  /// Swift compares the first two names as equal, and a Linux host holds them as two folders.
-  static let names = [["p\u{E9}", "pe\u{301}"], ["p1", "p2"]]
-
-  private func path(_ folder: String) -> String { "/account/projects/\(folder)/u-s1.jsonl" }
-
-  private func search(_ progress: SlashReadProgress, on machine: ProjectsMachine) -> String? {
-    let site = CheckedSite(ServiceSitesTests.HostSite(folder: ""), machine: machine)
-    let scope = SiteScope(site: site, require: { try machine.requireAnswered() })
-    return Transcript.find("u-s1", account: "/account", cwd: "/work", on: progress.savingSearch(in: scope))
-  }
-
-  @Test(arguments: names, [0, 1])
-  func aSearchFindsTheTranscriptInTheFolderThatHoldsIt(names: [String], holder: Int) throws {
-    let machine = ProjectsMachine(folders: names, transcript: path(names[holder]))
-
-    let found = search(SlashReadProgress(site: .host("mini")), on: machine)
-
-    #expect(found.map { Array($0.utf8) } == Array(path(names[holder]).utf8))
-  }
-
-  /// The first request got an answer for the first folder and none for the second, which holds the transcript.
-  @Test(arguments: names)
-  func theNextSearchAsksOnlyForTheFolderThatGotNoAnswer(names: [String]) throws {
-    let progress = SlashReadProgress(site: .host("mini"))
-    let holder = path(names[1])
-    #expect(search(progress, on: ProjectsMachine(folders: names, transcript: holder, unanswered: holder)) == nil)
-    let machine = ProjectsMachine(folders: names, transcript: holder)
-
-    let found = search(progress, on: machine)
-
-    #expect(found.map { Array($0.utf8) } == Array(holder.utf8))
-    #expect(!machine.wasAsked(path(names[0])))
-  }
-}
-
 /// What a read saved for one path, and a second path with other bytes.
 @Suite struct SavedPathBytesTests {
+  /// Swift compares the first two names as equal, and a Linux host holds them as two folders.
+  private static let names = [["p\u{E9}", "pe\u{301}"], ["p1", "p2"]]
+
   private func initial(_ name: String) -> String { listing([name: "x"], initial: true) }
 
-  @Test(arguments: SavedSearchTests.names)
+  @Test(arguments: names)
   func theListingOfAnEarlierRequestIsUsedOnlyForItsOwnPath(names: [String]) throws {
     try withService { service, _ in
       let paths = names.map { "/account/projects/\($0)/u-s1.jsonl" }
@@ -885,7 +813,7 @@ private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
 
   /// A read of the first path starts over and fails, while the session's entry is another request's listing of the
   /// second path with the same state.
-  @Test(arguments: SavedSearchTests.names + [["p1", "p1"]])
+  @Test(arguments: names + [["p1", "p1"]])
   func aReadThatStartsOverAndFailsRemovesOnlyTheEntryOfItsOwnPath(names: [String]) throws {
     try withService { service, _ in
       try service.addLive("s1", name: "s1")
@@ -905,7 +833,7 @@ private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
   }
 
   /// The host answers the first file's head, or that it can't read the file.
-  @Test(arguments: SavedSearchTests.names, [true, false])
+  @Test(arguments: names, [true, false])
   func aSavedHeadAnswersOnlyForItsOwnPath(names: [String], firstIsReadable: Bool) {
     let paths = names.map { "/account/skills/\($0)/SKILL.md" }
     let machine = BytePathMachine((firstIsReadable ? [(paths[0], "first")] : []) + [(paths[1], "second")])

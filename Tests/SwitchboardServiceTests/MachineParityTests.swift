@@ -179,6 +179,45 @@ private func withBothMachines(
     }
   }
 
+  /// Each parent has at most one folder that holds the file, because the two machines check folders in other orders.
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
+  func findReturnsTheSamePath(program: String) throws {
+    try withBothMachines(program) { local, ssh, folder in
+      var cases: [(parent: String, found: String?)] = []
+      for (i, name) in (ParityFolder.oddNames + [".hidden", "..twodots", "*", "line\n"]).enumerated() {
+        let parent = "\(folder.root)/parent \(i)"
+        try write("x", to: "\(parent)/\(name)/the file")
+        try write("x", to: "\(parent)/another/a file")
+        cases.append((parent, "\(parent)/\(name)/the file"))
+      }
+      let links = "\(folder.root)/links"
+      try write("x", to: "\(folder.root)/holder/the file")
+      try FileManager.default.createDirectory(atPath: "\(links)/dangling", withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(links)/dangling/the file", withDestinationPath: "\(folder.root)/nowhere")
+      cases.append((links, nil))
+      let linked = "\(folder.root)/linked"
+      try FileManager.default.createDirectory(atPath: linked, withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(linked)/link", withDestinationPath: "\(folder.root)/holder")
+      cases.append((linked, "\(linked)/link/the file"))
+      // The file is in the parent and above it, and a folder's own file has the file's name only one level deeper.
+      let decoy = "\(folder.root)/decoy/projects"
+      for path in ["\(decoy)/the file", "\(folder.root)/decoy/the file", "\(decoy)/a/b/the file"] {
+        try write("x", to: path)
+      }
+      cases.append((decoy, nil))
+      for name in ["missing", "digits", "empty-folder", "unreadable-folder", "broken-link"] {
+        cases.append(("\(folder.root)/\(name)", nil))
+      }
+
+      for c in cases {
+        #expect(local.find("the file", inFoldersOf: c.parent) == c.found, "local \(label(c.parent, in: folder))")
+        #expect(ssh.find("the file", inFoldersOf: c.parent) == c.found, "ssh \(label(c.parent, in: folder))")
+      }
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func createFolderDoesTheSame(program: String) throws {
     try withBothMachines(program) { local, ssh, folder in

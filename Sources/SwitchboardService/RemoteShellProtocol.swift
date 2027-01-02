@@ -251,12 +251,23 @@ enum RemoteShellProtocol {
       #"[ -e "$1" ] || [ -L "$1" ] || exit \#(noStatus); exec stat \#(statArguments(format)) -- "$1""#, [path])
   }
 
+  /// The start of a script that loops over each name in the folder `$1`, as `$f`.
+  private static let eachName =
+    #"cd -- "$1" 2>/dev/null || exit \#(noStatus); for f in * .*; do case $f in .|..) continue;; esac; "#
+
   /// Prints each name in the folder with a NUL after it.
   static func list(_ folder: String) -> [String] {
     script(
-      #"cd -- "$1" 2>/dev/null || exit \#(noStatus); for f in * .*; do case $f in .|..) continue;; esac; "#
-        + #"[ -e "$f" ] || [ -L "$f" ] || continue; printf '%s\0' "$f"; done"#,
+      eachName + #"[ -e "$f" ] || [ -L "$f" ] || continue; printf '%s\0' "$f"; done"#,
       [folder])
+  }
+
+  /// Prints the name of a folder in `parent` that holds `name`. It starts no program for a folder, so many folders cost
+  /// little more than one.
+  static func find(_ name: String, inFoldersOf parent: String) -> [String] {
+    script(
+      eachName + #"[ -e "$f/$2" ] || continue; printf '%s' "$f"; exit; done; exit \#(noStatus)"#,
+      [parent, name])
   }
 
   static func createFolder(_ path: String) -> [String] { script(#"exec mkdir -p -- "$1""#, [path]) }

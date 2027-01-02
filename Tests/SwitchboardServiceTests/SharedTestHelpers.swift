@@ -91,6 +91,7 @@ extension InertMachine {
   func isFolder(_ path: String) -> Bool { false }
   func modified(_ path: String) -> Date? { nil }
   func list(_ folder: String) -> [String] { [] }
+  func find(_ name: String, inFoldersOf parent: String) -> String? { nil }
   func createFolder(_ path: String) throws {}
   func signal(_ pid: Int, _ signal: Int32) {}
 }

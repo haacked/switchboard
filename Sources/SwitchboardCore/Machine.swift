@@ -28,6 +28,10 @@ public protocol Machine: Sendable {
   /// The names in the folder, or none when it can't be read.
   func list(_ folder: String) -> [String]
 
+  /// The path of a file called `name` in one of the folders directly in `parent`, or nil when none of them holds one.
+  /// A host checks every folder in one command, so a machine that wraps another one passes the call on.
+  func find(_ name: String, inFoldersOf parent: String) -> String?
+
   /// Creates the folder and the missing folders above it.
   func createFolder(_ path: String) throws
 
@@ -85,6 +89,10 @@ public struct LocalMachine: Machine {
 
   public func list(_ folder: String) -> [String] {
     (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+  }
+
+  public func find(_ name: String, inFoldersOf parent: String) -> String? {
+    list(parent).lazy.map { "\(parent)/\($0)/\(name)" }.first(where: exists)
   }
 
   public func createFolder(_ path: String) throws {

@@ -52,7 +52,7 @@ struct ClaudeFolderTests {
     #expect(!ClaudeFolder.holds(transcript, startedIn: "/private/tmp/work/sub", realPath: nil))
   }
 
-  @Test func findLooksInTheFolderNamedAfterALongOrNonASCIICwdWithoutListingFolders() throws {
+  @Test func findLooksInTheFolderNamedAfterALongOrNonASCIICwdWithoutASearchOfEveryFolder() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let id = UUID().uuidString.lowercased()
@@ -62,14 +62,17 @@ struct ClaudeFolderTests {
       try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
       FileManager.default.createFile(atPath: "\(folder)/\(id).jsonl", contents: nil)
 
-      var listed: [String] = []
-      let found = Transcript.find(id, account: dir, cwd: cwd) {
-        listed.append($0)
-        return []
-      }
+      let found = Transcript.find(id, account: dir, cwd: cwd, on: UnlistableMachine())
 
       #expect(found == "\(folder)/\(id).jsonl")
-      #expect(listed.isEmpty)
     }
+  }
+}
+
+/// This Mac, except that a search of a folder's folders fails the test.
+private struct UnlistableMachine: ForwardingMachine {
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    Issue.record("the search looked in every folder of \(parent)")
+    return nil
   }
 }

@@ -94,6 +94,11 @@ private final class FixedMachine: Machine, @unchecked Sendable {
     return fails ? [] : FixedMachine.names
   }
 
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    note("find \(name) \(parent)")
+    return fails ? nil : "\(parent)/folder/\(name)"
+  }
+
   func createFolder(_ path: String) throws {
     note("createFolder \(path)")
     if fails { throw Failure() }
@@ -104,7 +109,7 @@ private final class FixedMachine: Machine, @unchecked Sendable {
 
 /// One call of each member of `Machine`, with the words that its log line must hold.
 private enum Member: String, CaseIterable {
-  case run, read, size, exists, isFolder, modified, list, createFolder, signal
+  case run, read, size, exists, isFolder, modified, list, find, createFolder, signal
 
   func call(_ machine: any Machine) throws {
     switch self {
@@ -115,6 +120,7 @@ private enum Member: String, CaseIterable {
     case .isFolder: _ = machine.isFolder("/box/folder")
     case .modified: _ = machine.modified("/box/file.jsonl")
     case .list: _ = machine.list("/box/folder")
+    case .find: _ = machine.find("file.jsonl", inFoldersOf: "/box/folder")
     case .createFolder: try machine.createFolder("/box/new folder")
     case .signal: machine.signal(4242, SIGTERM)
     }
@@ -126,6 +132,7 @@ private enum Member: String, CaseIterable {
     case .read: ["/box/file.jsonl", "12", "34"]
     case .size, .exists, .modified: ["/box/file.jsonl"]
     case .isFolder, .list: ["/box/folder"]
+    case .find: ["file.jsonl", "/box/folder"]
     case .createFolder: ["/box/new folder"]
     case .signal: ["4242", String(SIGTERM)]
     }
@@ -275,6 +282,7 @@ private enum Member: String, CaseIterable {
       #expect(machine.isFolder("/box/folder"))
       #expect(machine.modified("/box/file.jsonl") == FixedMachine.date)
       #expect(machine.list("/box/folder") == FixedMachine.names)
+      #expect(machine.find("file.jsonl", inFoldersOf: "/box") == "/box/folder/file.jsonl")
     }
   }
 
@@ -289,6 +297,7 @@ private enum Member: String, CaseIterable {
       #expect(!machine.isFolder("/box/folder"))
       #expect(machine.modified("/box/file.jsonl") == nil)
       #expect(machine.list("/box/folder").isEmpty)
+      #expect(machine.find("file.jsonl", inFoldersOf: "/box") == nil)
     }
   }
 

@@ -127,20 +127,16 @@ public struct CodexRollout: Conversation {
 // MARK: The conversation
 
 extension CodexRollout {
-  /// The rollout of the thread in the home `account`, newest day folder first. `folders` lists the year and month
-  /// folders. A thread id is never empty, because Codex makes one when its thread starts.
-  public static func find(
-    _ id: String, account: String, cwd: String, on machine: any Machine, folders: (String) -> [String]
-  ) -> CodexRollout? {
+  /// The rollout of the thread in the home `account`, newest day folder first. A thread id is never
+  /// empty, because Codex makes one when its thread starts.
+  public static func find(_ id: String, account: String, cwd: String, on machine: any Machine) -> CodexRollout? {
     guard !id.isEmpty else { return nil }
-    return withoutActuallyEscaping(folders) { folders in
-      for day in days("\(account)/sessions", folders: folders) {
-        if let name = machine.list(day).filter({ isFile($0, of: id) }).max() {
-          return CodexRollout(path: "\(day)/\(name)", machine: machine)
-        }
+    for day in days("\(account)/sessions", on: machine) {
+      if let name = machine.list(day).filter({ isFile($0, of: id) }).max() {
+        return CodexRollout(path: "\(day)/\(name)", machine: machine)
       }
-      return nil
     }
+    return nil
   }
 
   public static func isFile(_ path: String, of id: String) -> Bool {
@@ -153,7 +149,7 @@ extension CodexRollout {
   public static func hasArchive(_ id: String, named: String?, account: String, on machine: any Machine) -> Bool {
     guard isThreadId(id) else { return false }
     if let named, isFile(named, of: id), machine.exists(named + ".zst") { return true }
-    return days("\(account)/sessions", folders: machine.list).contains { day in
+    return days("\(account)/sessions", on: machine).contains { day in
       machine.list(day).contains { thread(ofRollout: $0, ext: ".jsonl.zst") == id }
     }
   }
@@ -407,9 +403,9 @@ extension CodexRollout {
   }
 
   /// The day folders under `sessions`, newest first. It lists a folder only when the walk reaches it.
-  static func days(_ sessions: String, folders: @escaping (String) -> [String]) -> some Sequence<String> {
+  static func days(_ sessions: String, on machine: any Machine) -> some Sequence<String> {
     func numbered(_ folder: String) -> [String] {
-      folders(folder).filter { !$0.isEmpty && $0.allSatisfy(\.isNumber) }.sorted(by: >).map { "\(folder)/\($0)" }
+      machine.list(folder).filter { !$0.isEmpty && $0.allSatisfy(\.isNumber) }.sorted(by: >).map { "\(folder)/\($0)" }
     }
     return numbered(sessions).lazy.flatMap(numbered).flatMap(numbered)
   }

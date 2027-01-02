@@ -122,7 +122,7 @@ private func withBench(scripts: Bool = true, _ body: (SiteBench) throws -> Void)
       #expect(kept.branch.head == before.branch.head)
       #expect(kept.branch.key == before.branch.key)
       #expect(kept.branch.gitDir == before.branch.gitDir)
-      #expect(shared.configs.isEmpty && shared.projects.isEmpty, "a poll that got no answer shares nothing")
+      #expect(shared.configs.isEmpty, "a poll that got no answer shares nothing")
 
       try FileManager.default.removeItem(atPath: "\(b.home)/\(shape.hasPrefix("git") ? "git-status" : "script-status")")
       refresh(p, s)
@@ -253,30 +253,35 @@ private func withBench(scripts: Bool = true, _ body: (SiteBench) throws -> Void)
     }
   }
 
-  /// The box lists another project folder below the same account folder.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func onePollListsTheProjectFoldersOfEachSite(macFirst: Bool) throws {
+  /// This Mac and the box share the account folder's path, and the box has no folder there.
+  @Test(.timeLimit(.minutes(1)))
+  func thePollSearchesForATranscriptOnTheSessionsOwnSite() throws {
     try withBench { b in
       try b.ready()
       let account = "\(b.home)/account"
       let folder = "\(account)/projects/real"
-      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-      for id in ["mac", "box"] { try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(folder)/u-\(id).jsonl")) }
-      try b.set("box-list", "elsewhere\0")
+      for id in ["mac", "box"] { try write("{}\n", to: "\(folder)/u-\(id).jsonl") }
       try withHostService { service, _ in
         let p = poller(service)
         let cwd = "\(b.home)/work"
         let onMac = watched("mac", cwd: cwd, at: service.mac, configDir: account)
         let onBox = watched("box", cwd: cwd, at: b.site, configDir: account)
-        var shared = GitHubPoller.Shared()
-
-        for s in macFirst ? [onMac, onBox] : [onBox, onMac] {
+        func refresh(_ s: GitHubPoller.Watched) {
+          var shared = GitHubPoller.Shared()
           p.queue.sync { p.refreshLocal(s, all: false, now: nowMs(), shared: &shared) }
         }
+        try b.set("no-folders", "")
+
+        for s in [onMac, onBox] { refresh(s) }
 
         #expect(p.tracked["mac"]?.transcript.path == "\(folder)/u-mac.jsonl")
         #expect(p.tracked["box"] != nil)
-        #expect(p.tracked["box"]?.transcript.path == nil, "the box lists no folder that holds the transcript")
+        #expect(p.tracked["box"]?.transcript.path == nil, "the box answered that it has no project folder")
+
+        try FileManager.default.removeItem(atPath: "\(b.home)/no-folders")
+        refresh(onBox)
+
+        #expect(p.tracked["box"]?.transcript.path == "\(folder)/u-box.jsonl")
       }
     }
   }

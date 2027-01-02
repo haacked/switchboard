@@ -379,6 +379,7 @@ final class ScriptShell: HostShell {
       }
       #expect(machine.isFolder("-folder"))
       #expect(machine.list("-folder") == ["-child"])
+      #expect(machine.find("-child", inFoldersOf: ".") == "./-folder/-child")
       try machine.createFolder("-p")
       try machine.createFolder("-new/-sub")
       #expect(isDirectory(folder + "/-p"))
@@ -396,6 +397,8 @@ final class ScriptShell: HostShell {
         "a\ntouch \(marker)\n", "; touch \(marker)", "| touch \(marker)", "$HOME",
         "'\u{301}; touch \(marker); '\u{301}",
       ]
+      try FileManager.default.createDirectory(atPath: folder + "/child", withIntermediateDirectories: false)
+      try write("x", to: folder + "/child/x")
       let t = try TestShell.start(program)
       defer { t.shell.close() }
       let machine = SSHMachine(shell: { t.shell })
@@ -408,6 +411,8 @@ final class ScriptShell: HostShell {
         _ = machine.isFolder(path)
         _ = machine.modified(path)
         _ = machine.list(path)
+        _ = machine.find("x", inFoldersOf: path)
+        _ = machine.find(name, inFoldersOf: folder)
       }
 
       #expect(!FileManager.default.fileExists(atPath: marker))
@@ -447,6 +452,7 @@ final class ScriptShell: HostShell {
     #expect(!machine.isFolder("/etc"))
     #expect(machine.modified("/etc/hosts") == nil)
     #expect(machine.list("/etc") == [])
+    #expect(machine.find("hosts", inFoldersOf: "/") == nil)
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
@@ -465,6 +471,7 @@ final class ScriptShell: HostShell {
     #expect(!machine.isFolder("/etc"))
     #expect(machine.modified("/etc/hosts") == nil)
     #expect(machine.list("/etc") == [])
+    #expect(machine.find("hosts", inFoldersOf: "/") == nil)
   }
 
   @Test(.timeLimit(.minutes(1))) func aSignalToAHostThatIsNotConnectedSendsNothing() throws {

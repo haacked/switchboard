@@ -113,6 +113,9 @@ struct GatedMachine: Machine {
   func isFolder(_ path: String) -> Bool { allowed && base.isFolder(path) }
   func modified(_ path: String) -> Date? { allowed ? base.modified(path) : nil }
   func list(_ folder: String) -> [String] { allowed ? base.list(folder) : [] }
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    allowed ? base.find(name, inFoldersOf: parent) : nil
+  }
   func createFolder(_ path: String) throws {
     try require()
     try base.createFolder(path)
