@@ -1790,9 +1790,7 @@ private let defaultSignals = """
       let boxHome = "\(b.home)/box"
       try FileManager.default.createDirectory(atPath: boxHome, withIntermediateDirectories: true)
       try FileManager.default.createSymbolicLink(atPath: "\(boxHome)/.sb", withDestinationPath: b.home)
-      let facts = BoxFacts(
-        epoch: 1, home: boxHome, shell: "/bin/sh", user: "", lang: "", tmux: "/usr/bin/true", git: "/usr/bin/true",
-        python: b.python, clockOffsetMs: 0)
+      let facts = stubBoxFacts(home: boxHome, python: b.python)
       let wrapper = "\(b.home)/bin/sb"
       try Data(BoxShim.wrapper(for: facts).utf8).write(to: URL(fileURLWithPath: wrapper))
       chmod(wrapper, 0o700)
