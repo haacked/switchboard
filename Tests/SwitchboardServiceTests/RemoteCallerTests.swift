@@ -3022,6 +3022,26 @@ private func answer(_ facts: BoxFacts) throws {
     }
   }
 
+  /// The process 1 is never signalled, so the stop of a session on this Mac fails with another error.
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, "mini"])
+  func aPassedLimitRefusesOnlyTheStopOfASessionOnAHost(host: String?) throws {
+    try withStoppedMembers(script: "exit 0") { service, facts in
+      try onQueue(service) {
+        service.entries["m1"] = Service.Entry(session: remoteSession("m1", cwd: facts.home, host: host))
+        var read = Service.Snapshot()
+        read.taken = nowMs()
+        read.connection = facts.epoch
+        read.panes[service.paneName("m1", .claude)] = live(1)
+        read.claudePids["m1"] = 1
+        if host == nil { service.install(read) } else { service.install(read, onSite: .host("mini")) }
+
+        #expect {
+          try HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { try service.stop("m1", reason: "test") }
+        } throws: { "\($0)".contains("reached its limit") == (host != nil) }
+      }
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aProjectResumeDoesNotReportAPauseThatEndedAsKept() throws {
     let refuseOnce = "[ -e \"$0.refused\" ] || { : >\"$0.refused\"; echo refused >&2; exit 1; }"
