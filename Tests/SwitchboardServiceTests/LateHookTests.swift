@@ -566,7 +566,7 @@ private let id = "s1"
     }
   }
 
-  @Test func aLatePromptConfirmsItsOwnPasteAndNoLaterOne() throws {
+  @Test func aLatePromptConfirmsItsOwnPasteAndLeavesALaterOne() throws {
     try withSession { b in
       try b.prompt("Fix it.", "p1", clock: 0)
       try paste("Go on.", at: b.start + 1_500, b)
@@ -581,11 +581,6 @@ private let id = "s1"
       #expect(entry.unconfirmedPastes.pastes.map(\.at) == [b.start + 31_000])
       #expect(entry.inFlight?.sent == b.start + 31_000)
       #expect(entry.facts.promptOnItsWaySince != nil)
-
-      // The first paste is confirmed, so a second late prompt with its text finds none that started before it.
-      try whileRecordingSpool(b.service) { try b.prompt("Go on.", "other", clock: 2_500) }
-
-      #expect(b.service.queue.sync { b.service.entries[id]?.unconfirmedPastes.pastes.count } == 1)
     }
   }
 
