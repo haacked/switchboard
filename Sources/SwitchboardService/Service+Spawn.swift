@@ -55,7 +55,9 @@ extension Service {
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
         promptBy: Self.promptAuthor(args)
       ) {
-        if let startRepositories { $0.startRepositories = startRepositories }
+        // `startSession` saved the repositories of git's top folder. The request named another folder when it named a
+        // subfolder or a symlink.
+        $0.startRepositories = startRepositories
       }
       guard let wait = spawn.wait, let parent = child.parent else { return child }
       return try queue.sync {

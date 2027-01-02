@@ -8,7 +8,7 @@ import Testing
   @Test(arguments: [
     ("/home/u/src", true), ("/home/u/src/", true), ("/home//u/./src", true), ("~/src", true), ("~/src/", true),
     ("src", true), ("./src", true), ("~/x/../src", true), ("~", false), ("~u/src", false), ("/home/u/src/app", false),
-    ("/home/u/src2", false), ("/home/u", false), ("/src", false),
+    ("/home/u/src2", false), ("/home/u", false), ("/src", false), ("/home/u/link/../src", true),
   ])
   func aFolderMatchesEachWayThatReposTypeIt(configured: String, matches: Bool) {
     let found = SessionHost.repositories(at: "/home/u/src", in: ["Acme/Ledger": configured], home: "/home/u")
@@ -144,20 +144,50 @@ import Testing
     }
   }
 
-  /// git prints the real path of the checkout, which `repos` don't name.
-  @Test(.timeLimit(.minutes(2)), arguments: ["o/n", "~/src"])
-  func aSpawnThroughASymlinkSavesTheRepositoriesOfTheFolderThatReposName(repository: String) throws {
-    try withReadyService(host: ["repos": ["o/n": "~/src"]], config: ["sessionNames": ["enabled": false]]) {
-      _, service, facts in
-      try makeListedCheckout("\(facts.home)/data/src")
-      try FileManager.default.createSymbolicLink(
-        atPath: "\(facts.home)/src", withDestinationPath: "\(facts.home)/data/src")
+  struct Spawn: CustomTestStringConvertible, Sendable {
+    var testDescription: String
+    /// Whether `src`, which `repos` name, is a symlink to the checkout at `data/src`.
+    var linked = false
+    /// `owner/name`, or a path below the test's folder.
+    var repository: String
+    var saves = true
+  }
+
+  /// git prints the top folder of the checkout, at its real path. `repos` name that folder when the request named a
+  /// subfolder of it, and they don't when they name a symlink. The test's folder is a real path, because the host's
+  /// home is below /tmp, which is a symlink on macOS.
+  @Test(
+    .timeLimit(.minutes(2)),
+    arguments: [
+      Spawn(testDescription: "owner/name", repository: "o/n"),
+      Spawn(testDescription: "the folder that repos name", repository: "src"),
+      Spawn(testDescription: "a subfolder", repository: "src/docs", saves: false),
+      Spawn(testDescription: "owner/name, through a symlink", linked: true, repository: "o/n"),
+      Spawn(testDescription: "the symlink that repos name", linked: true, repository: "src"),
+      Spawn(testDescription: "a subfolder, through a symlink", linked: true, repository: "src/docs", saves: false),
+      Spawn(testDescription: "the real folder behind a symlink", linked: true, repository: "data/src", saves: false),
+    ])
+  func aSpawnSavesTheRepositoriesOfTheFolderItLookedUp(_ spawn: Spawn) throws {
+    let made = try makeShortTempFolder()
+    // Foundation drops /private from a resolved path, and git doesn't.
+    let resolved = try #require(realpath(made, nil))
+    defer { free(resolved) }
+    let root = String(cString: resolved)
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let checkout = spawn.linked ? "\(root)/data/src" : "\(root)/src"
+    try makeListedCheckout(checkout)
+    try FileManager.default.createDirectory(atPath: "\(checkout)/docs", withIntermediateDirectories: true)
+    if spawn.linked { try FileManager.default.createSymbolicLink(atPath: "\(root)/src", withDestinationPath: checkout) }
+    let repository = spawn.repository == "o/n" ? "o/n" : "\(root)/\(spawn.repository)"
+    let host: [String: JSON] = ["repos": ["o/n": .string("\(root)/src")]]
+
+    try withReadyService(host: host, config: ["sessionNames": ["enabled": false]]) { _, service, _ in
       let args: JSON = ["repository": .string(repository), "branch": "b1", "prompt": "hello", "host": "mini"]
 
       let s = try onLargeStack { try service.spawn(args) }
 
       let saved = service.queue.sync { service.entries[s.id]?.session.startRepositories?.value }
-      #expect(saved == StartRepositories(folder: "\(facts.home)/src", names: ["o/n"]))
+      #expect(saved == (spawn.saves ? StartRepositories(folder: "\(root)/src", names: ["o/n"]) : nil))
     }
   }
 
