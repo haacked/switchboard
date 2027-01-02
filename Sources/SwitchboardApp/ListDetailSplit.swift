@@ -33,20 +33,21 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
   private let listMin: CGFloat
   private let listIdeal: CGFloat
   private let detailMin: CGFloat
-  private let showsDivider: Bool
+  /// Whether the list has its own surface and a divider. Without them, it sits on the window's shell.
+  private let separatesList: Bool
   private let list: () -> ListContent
   private let detail: () -> Detail
 
   init(
     widthKey: String, listMin: CGFloat = Self.listMinWidth, listIdeal: CGFloat = Self.listIdealWidth,
-    detailMin: CGFloat = Self.detailMinWidth, showsDivider: Bool = true,
+    detailMin: CGFloat = Self.detailMinWidth, separatesList: Bool = true,
     @ViewBuilder list: @escaping () -> ListContent, @ViewBuilder detail: @escaping () -> Detail
   ) {
     _stored = AppStorage(widthKey)
     self.listMin = listMin
     self.listIdeal = listIdeal
     self.detailMin = detailMin
-    self.showsDivider = showsDivider
+    self.separatesList = separatesList
     self.list = list
     self.detail = detail
   }
@@ -59,7 +60,7 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
     let base = listWidth(stored.map { CGFloat($0) })
     let width = listWidth(base + dragOffset)
     HStack(spacing: 0) {
-      list().frame(width: width)
+      list().frame(width: width).appSurface(separatesList ? Surface.list : Surface.shell)
       // The detail comes later in the stack. Without the z-index, the detail covers the right part of the drag area.
       divider(base: base, width: width).zIndex(1)
       detail().frame(minWidth: detailMin, maxWidth: .infinity, maxHeight: .infinity)
@@ -75,7 +76,7 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
 
   private func divider(base: CGFloat, width: CGFloat) -> some View {
     Divider().surfaceLine()
-      .opacity(showsDivider ? 1 : 0)
+      .opacity(separatesList ? 1 : 0)
       .frame(width: Self.dividerWidth)
       .overlay {
         Color.clear

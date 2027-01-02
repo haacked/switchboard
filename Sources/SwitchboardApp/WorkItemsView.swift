@@ -134,7 +134,6 @@ private struct WorkItemsPane: View {
             WorkItemRows(source: source, sections: content.sections, current: current?.id)
               .overlay { NoWorkItems(source: source, content: content) }
           }
-          .appSurface(Surface.list)
           .clickAnchor("items-list")
         } detail: {
           Group {

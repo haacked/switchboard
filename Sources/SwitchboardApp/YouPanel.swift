@@ -243,7 +243,7 @@ struct YouProfileForm: View {
         TextEditor(text: text(\.notes))
           .font(TypeScale.body.font)
           .frame(height: 110)
-          .overlay(RoundedRectangle(cornerRadius: 4).stroke(Surface.line))
+          .editorBorder()
           .accessibilityLabel("How I like to work")
       }
       .disabled(you.profile == nil)

@@ -49,7 +49,6 @@ struct LoopsView: View {
           Divider().surfaceLine()
           LoopRows(rows: rows, now: now)
         }
-        .appSurface(Surface.list)
       } detail: {
         if let row = model.currentLoop(in: rows) {
           // The pane focuses the loop it shows. A pause that moves the loop in the order then keeps it here.

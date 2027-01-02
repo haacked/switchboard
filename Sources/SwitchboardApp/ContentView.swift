@@ -46,7 +46,7 @@ struct ContentView: View {
       ListDetailSplit(
         widthKey: "listWidth.main", listMin: WindowShell.listMinWidth,
         listIdeal: WindowShell.listIdealWidth(isWideWindow: isWideWindow), detailMin: WindowShell.detailMinWidth,
-        showsDivider: false
+        separatesList: false
       ) {
         ListColumn(shown: showsList ? view : nil)
       } detail: {

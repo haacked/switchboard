@@ -69,7 +69,6 @@ struct SelfDrivingView: View {
             Divider().surfaceLine()
             if reports.isEmpty { NoReports(list: list) } else { ReportRows(reports: reports) }
           }
-          .appSurface(Surface.list)
         } detail: {
           if let report = model.currentReport {
             ReportDetail(report: report).id(report.id)

@@ -44,7 +44,6 @@ struct IssuesView: View {
             if sections.isEmpty { IssuesNothingMatches(list: list) } else { IssueRows(sections: sections) }
           }
           .frame(maxHeight: .infinity)
-          .appSurface(Surface.list)
         } detail: {
           if let row = model.currentIssue {
             IssueDetail(row: row).id(row.id)

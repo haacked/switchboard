@@ -254,7 +254,7 @@ private enum Floating: String, CaseIterable, CustomTestStringConvertible {
   @Test(arguments: Mode.allCases)
   func aSelectedRowOfABorderedListCoversTheListsOwnSelection(mode: Mode) throws {
     let list = List(selection: .constant("a" as String?)) {
-      Text("Tickets").sidebarRowChrome(selected: true, inset: 0).tag("a")
+      Text("Tickets").sidebarRowChrome(selected: true, reachesEdges: true).tag("a")
     }
     .listStyle(.bordered)
     let size = CGSize(width: 200, height: 120)

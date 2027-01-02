@@ -183,14 +183,14 @@ extension View {
   /// The background and the text colors of a selected list row. The list's own selection uses the user's accent
   /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider. The list
   /// gives its rows a font whose size follows the system's sidebar size setting, so a row sets the size of its text.
-  /// A list whose selection reaches its edges passes 0 as `inset`.
-  func sidebarRowChrome(selected: Bool, inset: CGFloat = 9) -> some View {
+  /// With `reachesEdges`, the background fills the row, as the selection of a bordered list does.
+  func sidebarRowChrome(selected: Bool, reachesEdges: Bool = false) -> some View {
     modifier(BodyFont())
       .foregroundStyle(Ink.primary, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
       .environment(\.backgroundProminence, selected ? .increased : .standard)
       .listRowBackground(
-        RoundedRectangle(cornerRadius: inset == 0 ? 0 : Radius.small).fill(selected ? Surface.selection : .clear)
-          .padding(.horizontal, inset))
+        RoundedRectangle(cornerRadius: reachesEdges ? 0 : Radius.small).fill(selected ? Surface.selection : .clear)
+          .padding(.horizontal, reachesEdges ? 0 : 9))
   }
 
   /// The title above a section of a list or a card.
@@ -208,8 +208,10 @@ extension View {
   func monospacedEditor(minHeight: CGFloat) -> some View {
     font(TypeScale.body.font.monospaced())
       .frame(minHeight: minHeight)
-      .overlay(RoundedRectangle(cornerRadius: 4).stroke(Surface.line))
+      .editorBorder()
   }
+
+  func editorBorder() -> some View { overlay(RoundedRectangle(cornerRadius: 4).stroke(Surface.line)) }
 
   /// A capsule badge on a tint of `color`. The text is primary, because colored text on its own tint is hard to read.
   func pill(_ color: Color, size: PillSize = .small) -> some View {
