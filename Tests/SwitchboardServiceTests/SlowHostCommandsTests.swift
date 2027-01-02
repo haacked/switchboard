@@ -311,6 +311,23 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
+  /// Without the name from its SKILL.md, a skill has the name of its folder.
+  @Test(.timeLimit(.minutes(1)))
+  func aSkillFileThatTailCannotReadFailsTheRequest() throws {
+    try withSlowHost { host in
+      try write("---\nname: named-skill\n---\n", to: "\(host.account)/skills/a-folder/SKILL.md")
+      let broken = "\(host.b.home)/broken-bin"
+      try FileManager.default.createDirectory(atPath: broken, withIntermediateDirectories: true)
+      try SiteBench.write("#!/bin/sh\nexit 1\n", to: "\(broken)/tail")
+      try host.fault("case $4 in */SKILL.md) PATH=\(shellQuote(broken)):$PATH; export PATH ;; esac\n")
+
+      #expect(!host.request().ok)
+      host.answerAgain()
+
+      #expect(try Set(rows(host.request()).keys) == ["named-skill"])
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aTranscriptReadWithNoAnswerFailsTheRequest() throws {
     try withSlowHost { host in

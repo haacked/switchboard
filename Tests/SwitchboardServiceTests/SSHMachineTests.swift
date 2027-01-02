@@ -9,6 +9,31 @@ private func write(_ text: String, to path: String) throws {
   try Data(text.utf8).write(to: URL(fileURLWithPath: path))
 }
 
+/// A host whose /bin/sh is `program`, which runs the file scripts. Any other command runs as it is.
+final class ScriptShell: HostShell {
+  private let base: any HostShell
+  private let program: String
+
+  init(_ base: any HostShell, program: String) {
+    self.base = base
+    self.program = program
+  }
+
+  var pid: Int32 { base.pid }
+  var isRunning: Bool { base.isRunning }
+  var isOpen: Bool { base.isOpen }
+  var ready: RemoteShellProtocol.Ready? { base.ready }
+
+  func run(
+    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
+  ) throws -> RemoteResult {
+    let argv = argv.first == "/bin/sh" ? [program] + argv.dropFirst() : argv
+    return try base.run(argv, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
+  }
+
+  func close() { base.close() }
+}
+
 /// The commands of a request with a `HostReadLimit.request`.
 @Suite struct LimitedCommandTests {
   /// The answer of a command comes at most `SSHMachine`'s slack after the end of its timeout.
@@ -159,7 +184,7 @@ private func write(_ text: String, to path: String) throws {
       try write("0123456789", to: path)
       let t = try TestShell.start(program)
       defer { t.shell.close() }
-      let machine = SSHMachine(shell: { t.shell })
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: program) })
       let cases: [(UInt64, Int?, String)] = [
         (0, nil, "0123456789"), (4, nil, "456789"), (2, 3, "234"), (0, 0, ""), (8, 100, "89"), (10, nil, ""),
         (10, 5, ""), (500, nil, ""), (500, 5, ""), (9, 1, "9"), (0, 10, "0123456789"),
@@ -182,7 +207,7 @@ private func write(_ text: String, to path: String) throws {
       try write("0123456789", to: path)
       let t = try TestShell.start(program)
       defer { t.shell.close() }
-      let machine = SSHMachine(shell: { t.shell })
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: program) })
 
       #expect(machine.read(path, from: UInt64.max, count: nil) == Data())
       #expect(machine.read(path, from: UInt64(Int64.max), count: 4) == Data())
@@ -198,11 +223,103 @@ private func write(_ text: String, to path: String) throws {
       try bytes.write(to: URL(fileURLWithPath: path))
       let t = try TestShell.start(program)
       defer { t.shell.close() }
-      let machine = SSHMachine(shell: { t.shell })
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: program) })
 
       #expect(machine.read(path, from: 0, count: nil) == bytes)
       #expect(machine.read(path, from: 250, count: 3) == Data([250, 251, 252]))
       #expect(machine.size(path) == 256)
+    }
+  }
+
+  /// A shell whose `tool` runs the script instead. The shell's own `head -c <count> <file>` still works.
+  private func withTool(
+    _ tool: String, _ script: String, program: String, _ body: (ScriptShell, String) throws -> Void
+  ) throws {
+    try withRemoteShellTempFolder { folder in
+      let bin = folder + "/bin"
+      try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+      try SiteBench.write(
+        "#!/bin/sh\n[ $# -le 2 ] || exec /usr/bin/\(tool) \"$@\"\n\(script)\n", to: "\(bin)/\(tool)")
+      let t = try TestShell.start(program, environment: ["PATH": "\(bin):/usr/bin:/bin"])
+      defer { t.shell.close() }
+      try body(ScriptShell(t.shell, program: program), folder + "/file")
+      #expect(t.events.closes.isEmpty)
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: remoteShellPrograms,
+    [
+      ["tail", "exit 1"], ["tail", "printf 012; exit 1"], ["tail", "printf 012; kill -KILL $$"],
+      ["tail", "printf 012; exit 3"], ["head", "exit 1"], ["head", "printf 012; exit 1"], ["head", "exit 3"],
+    ])
+  func aReadWhoseToolFailsIsNoAnswer(program: String, tool: [String]) throws {
+    try withTool(tool[0], tool[1], program: program) { shell, path in
+      try write("0123456789", to: path)
+      let check = AnswerCheck()
+
+      let script = RemoteShellProtocol.read(path, from: 0, count: 10)
+      #expect(try shell.run(script, env: nil, input: nil, timeout: nil, deadline: 60).status == 1)
+      #expect(SSHMachine(shell: { shell }, check: check).read(path, from: 0, count: 10) == nil)
+
+      #expect(check.failure != nil)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
+  func aWholeFileReadWhoseTailFailsIsNoAnswer(program: String) throws {
+    try withTool("tail", "printf 012; exit 1", program: program) { shell, path in
+      try write("0123456789", to: path)
+      let check = AnswerCheck()
+
+      #expect(SSHMachine(shell: { shell }, check: check).read(path, from: 0, count: nil) == nil)
+
+      #expect(check.failure != nil)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
+  func aTimeoutEndsTheTailOfAWholeFileRead(program: String) throws {
+    try withTool("tail", "echo $$ >\"$0.pid\"; exec /bin/sleep 50", program: program) { shell, path in
+      try write("0123456789", to: path)
+
+      let script = RemoteShellProtocol.read(path, from: 0, count: nil)
+      let status = try shell.run(script, env: nil, input: nil, timeout: 5, deadline: 30).status
+
+      #expect(status == 143)
+      let saved = try String(
+        contentsOfFile: "\((path as NSString).deletingLastPathComponent)/bin/tail.pid", encoding: .utf8)
+      let pid = try #require(pid_t(saved.trimmingCharacters(in: .whitespacesAndNewlines)))
+      #expect(waitUntil(seconds: 5) { kill(pid, 0) != 0 })
+    }
+  }
+
+  /// `head` closes the pipe while `tail` still writes. SIGPIPE then ends `tail`, or `tail` fails with status 1 on a host
+  /// whose shell ignores SIGPIPE.
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, ["", "trap '' PIPE; "])
+  func aShortReadOfALongFileIsAnAnswer(program: String, trap: String) throws {
+    try withTool("tail", "\(trap)exec /usr/bin/tail \"$@\"", program: program) { shell, path in
+      let bytes = mixedBytes(4_000_000)
+      try bytes.write(to: URL(fileURLWithPath: path))
+      let check = AnswerCheck()
+
+      #expect(SSHMachine(shell: { shell }, check: check).read(path, from: 5, count: 1000) == bytes[5..<1005])
+
+      #expect(check.failure == nil, "\(String(describing: check.failure))")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, [0, 5])
+  func aReadOfAMissingFileIsAnAnswer(program: String, count: Int) throws {
+    try withRemoteShellTempFolder { folder in
+      let t = try TestShell.start(program)
+      defer { t.shell.close() }
+      let check = AnswerCheck()
+
+      let shell = ScriptShell(t.shell, program: program)
+      #expect(SSHMachine(shell: { shell }, check: check).read(folder + "/none", from: 0, count: count) == nil)
+
+      #expect(check.failure == nil)
     }
   }
 
@@ -214,7 +331,7 @@ private func write(_ text: String, to path: String) throws {
       #expect(mkfifo(fifo, 0o600) == 0)
       let t = try TestShell.start(program)
       defer { t.shell.close() }
-      let machine = SSHMachine(shell: { t.shell })
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: program) })
       let started = Date()
 
       #expect(machine.read(fifo, from: 0, count: nil) == nil)
