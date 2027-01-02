@@ -166,7 +166,7 @@ extension Service {
   }
 
   /// Whether `siteHoldsStarts` holds a start that sbd makes on its own. A start for a client's request is never held.
-  /// Only a client's request has the trigger `session`, and one that names a project has no `HostReadLimit.request`.
+  /// Only a client's request has the trigger `session`, and one that resumes a project has no `HostReadLimit.request`.
   func holdsOwnStart(_ id: String, trigger: LaunchTrigger, now: Int64) -> Bool {
     HostReadLimit.request?.isOwn != false && !trigger.userCaused && trigger != .session
       && entries[id].map { siteHoldsStarts($0, now: now) } == true
