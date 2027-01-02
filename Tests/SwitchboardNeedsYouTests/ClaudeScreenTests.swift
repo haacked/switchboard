@@ -387,6 +387,25 @@ private let toolScreens: [ToolScreen] = [
     #expect(results(&watch, [card], screens) == [[], redraw ? [] : [card.id]])
   }
 
+  /// The third check shows the dialog, so only the misses after it count.
+  @Test func aCardThatAwaitsItsHookStaysUntilItsDialogWasSeenAndLeft() throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    card.hookClosed = true
+    let screens = [try gone(), try gone(), try shown(), try gone(), try gone()]
+    let left = screens.map { watch.check([card], awaitingHooks: [card.id], screen: $0) }
+    #expect(left == [[], [], [], [], [card.id]])
+  }
+
+  @Test func aCardThatAwaitsItsHookLeavesAnotherCardsMissesAlone() throws {
+    var watch = DialogWatch()
+    var (waiting, other) = (bashCard(capturedCommand), bashCard("rm other.txt"))
+    other.id = 5
+    (waiting.hookClosed, other.hookClosed) = (true, true)
+    let left = try (0..<2).map { _ in watch.check([waiting, other], awaitingHooks: [waiting.id], screen: try gone()) }
+    #expect(left == [[], [5]])
+  }
+
   /// A late hook takes its card after a restart of sbd, and then the link to its host drops.
   @Test func aHookThatOpensAgainEndsTheRunOfMisses() throws {
     var watch = DialogWatch()

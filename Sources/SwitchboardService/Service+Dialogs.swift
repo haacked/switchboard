@@ -57,14 +57,21 @@ extension Service {
     let screens = due.map { ($0.id, try? $0.site.screen($0.pane)) }
     queue.sync {
       for case (let id, let screen?) in screens {
-        guard let cards = entries[id]?.facts.cards, let left = entries[id]?.dialogs.check(cards, screen: screen)
-        else { continue }
-        for card in left {
-          var data: [String: JSON] = ["card": .number(Double(card))]
-          if let request = held[card], !request.hookGone() { data["allowed"] = true }
-          record(id, "dialog_closed", .object(data))
-        }
+        closeGoneDialogs(of: id, screen: screen)
       }
+    }
+  }
+
+  /// Checks the session's cards against one screen of its Claude pane. It runs on the state queue.
+  func closeGoneDialogs(of id: String, screen: String) {
+    let awaiting = cardsAwaitingHooks(of: id)
+    guard let cards = entries[id]?.facts.cards,
+      let left = entries[id]?.dialogs.check(cards, awaitingHooks: awaiting, screen: screen)
+    else { return }
+    for card in left {
+      var data: [String: JSON] = ["card": .number(Double(card))]
+      if let request = held[card], !request.hookGone() { data["allowed"] = true }
+      record(id, "dialog_closed", .object(data))
     }
   }
 
