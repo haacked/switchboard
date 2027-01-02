@@ -737,9 +737,19 @@ private let listedPR = FakeGraphQL.PR(id: "PR_77", repo: "secret/listed", number
 
 // MARK: The launch
 
-/// A `Service` whose host mini runs through the bench's ssh wrapper, with setup done.
+/// Connects the host and runs its setup.
+private func ready(_ host: String, in service: Service) throws -> BoxFacts {
+  let link = try #require(service.sites.link(.host(host)))
+  link.connect()
+  #expect(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
+  return try #require(service.sites.site(.host(host))).prepare()
+}
+
+/// A `Service` whose host mini runs through the bench's ssh wrapper, with setup done. `otherHost` names a second host
+/// with the same settings and the same home, which the test connects with `ready`.
 func withReadyService(
-  host extra: [String: JSON] = [:], config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+  host extra: [String: JSON] = [:], otherHost: String? = nil, config: [String: JSON] = [:],
+  runtime: ServiceRuntime = ServiceRuntime(),
   _ body: (SiteBench, Service, BoxFacts) throws -> Void
 ) throws {
   try withBench { b in
@@ -748,16 +758,15 @@ func withReadyService(
       "claude": "/usr/bin/true",
     ]
     host.merge(extra) { $1 }
-    try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config, runtime: runtime)
-    {
+    var hosts: [String: JSON] = ["mini": .object(host)]
+    if let otherHost {
+      hosts[otherHost] = .object(host.merging(["destination": .string("haacked@\(otherHost).local")]) { $1 })
+    }
+    try withHostService(hosts: hosts, ssh: "\(b.home)/ssh-wrapper", config: config, runtime: runtime) {
       service, home in
       try FileManager.default.createDirectory(
         atPath: "\(home.path)/ssh-stub/home", withIntermediateDirectories: true)
-      let link = try #require(service.sites.link(.host("mini")))
-      link.connect()
-      #expect(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
-      let facts = try #require(service.sites.site(.host("mini"))).prepare()
-      try body(b, service, facts)
+      try body(b, service, try ready("mini", in: service))
     }
   }
 }
@@ -1738,16 +1747,19 @@ private func withRemovalService(_ body: (SiteBench, Service, BoxFacts) throws ->
 }
 
 /// Holds the session in the service, with the host's snapshot installed on a connection whose reconcile finished,
-/// so the session does not read `.unknown`.
-private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts, snapshot: Service.Snapshot = .init())
-{
+/// so the session does not read `.unknown`. `facts` are that host's.
+private func hold(
+  _ entry: Service.Entry, in service: Service, _ facts: BoxFacts, onHost host: String = "mini",
+  snapshot: Service.Snapshot = .init()
+) {
+  let site = SiteKey.host(host)
   service.queue.sync {
     service.entries[entry.session.id] = entry
     var read = snapshot
     read.taken = nowMs()
     read.connection = facts.epoch
-    service.siteStates[.host("mini"), default: SiteState()].reconciledOn = facts.epoch
-    service.install(read, onSite: .host("mini"))
+    service.siteStates[site, default: SiteState()].reconciledOn = facts.epoch
+    service.install(read, onSite: site)
   }
 }
 
@@ -2186,7 +2198,8 @@ private func startsRead(_ service: Service) -> Bool {
 /// A site whose tmux runs `script` for the command of `pane` that starts claude, with the stopped session s1 there.
 /// The tmux notes each command that starts claude, of either kind, in `<tmux>.starts`.
 private func withStartingPane(
-  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+  _ pane: ClaudePane, script: String, otherHost: String? = nil, config: [String: JSON] = [:],
+  runtime: ServiceRuntime = ServiceRuntime(),
   _ change: (inout Service.Entry) -> Void,
   _ body: (Service, BoxFacts) throws -> Void
 ) throws {
@@ -2206,7 +2219,7 @@ private func withStartingPane(
     """
   try writeStub("\(folder)/tmux", tmux)
   let host: [String: JSON] = ["tmux": .string("\(folder)/tmux"), "repos": ["o/r": "~/r"]]
-  try withReadyService(host: host, config: config, runtime: runtime) {
+  try withReadyService(host: host, otherHost: otherHost, config: config, runtime: runtime) {
     _, service, facts in
     let cwd = "\(facts.home)/work"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -2610,13 +2623,13 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// Holds the stopped session s2 on the host, in the folder of s1.
+  /// Holds the stopped session s2 on the host, in the folder of s1. `facts` are that host's.
   private func holdSecond(
-    in service: Service, _ facts: BoxFacts, _ change: (inout Service.Entry) -> Void
+    in service: Service, _ facts: BoxFacts, onHost host: String = "mini", _ change: (inout Service.Entry) -> Void
   ) {
-    var second = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
+    var second = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work", host: host))
     change(&second)
-    hold(second, in: service, facts)
+    hold(second, in: service, facts, onHost: host)
   }
 
   /// As `holdSecond`, with a queued first start.
@@ -2723,14 +2736,19 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// A host with the stopped sessions s1 and s2 of the project g1, which a project message reaches in that order.
+  /// The stopped sessions s1 and s2 of the project g1, which a project message reaches in that order. s1 is on the
+  /// host mini. s2 is there too, or on `secondHost`, whose tmux is the same script.
   private func withStoppedMembers(
-    script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+    script: String, secondHost: String? = nil, config: [String: JSON] = [:],
+    runtime: ServiceRuntime = ServiceRuntime(),
     _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    try withStartingPane(.missing, script: script, config: config, runtime: runtime, { $0.session.group = "g1" }) {
+    try withStartingPane(
+      .missing, script: script, otherHost: secondHost, config: config, runtime: runtime, { $0.session.group = "g1" }
+    ) {
       service, facts in
-      holdSecond(in: service, facts) { $0.session.group = "g1" }
+      let there = try secondHost.map { try ready($0, in: service) } ?? facts
+      holdSecond(in: service, there, onHost: secondHost ?? "mini") { $0.session.group = "g1" }
       try service.queue.sync {
         service.groups["g1"] = SessionGroup(id: "g1", name: "P", created: 1)
         for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
@@ -2777,11 +2795,11 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// The host answers the start of s1 after the request's limit.
-  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func aProjectMessageTriesNoStartAfterItsLimit(byCard: Bool) throws {
+  /// The host answers the start of s1 after the request's limit. The limit also covers a member on another host.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true], [String?.none, "other"])
+  func aProjectMessageTriesNoStartAfterItsLimit(byCard: Bool, secondHost: String?) throws {
     let slowOnce = "[ -e \"$0.slept\" ] || { : >\"$0.slept\"; /bin/sleep 2.5; }"
-    try withStoppedMembers(script: slowOnce, config: ["hostReadSeconds": 2]) { service, facts in
+    try withStoppedMembers(script: slowOnce, secondHost: secondHost, config: ["hostReadSeconds": 2]) { service, facts in
       #expect(try sendToProject(service, byCard: byCard) == bothQueued)
 
       #expect(startCommands(facts) == 1, "sbd tried the start of s2 after the limit")
