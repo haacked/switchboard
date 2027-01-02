@@ -182,6 +182,11 @@ private func held(_ cards: Card...) -> SessionSummary {
   return s
 }
 
+/// Where a held question shows: as the item's own card, under the item's own card, and above the terminals.
+enum QuestionPlace: CaseIterable, Sendable {
+  case inboxOwn, inboxOther, terminals
+}
+
 /// One card of each kind, and each kind of permission prompt.
 enum HeldCard: String, CaseIterable, CustomTestStringConvertible, Sendable {
   case bash, otherTool, plan, planFile, question, trust, account, servers, mcp, script, send
@@ -263,6 +268,9 @@ struct CallInput: Sendable, CustomTestStringConvertible {
 
   @MainActor var card: Card { callCard(tool, input, mode: mode) }
 
+  /// Whether the card's box draws a plan.
+  var hasPlan: Bool { input[tool == "Write" ? "content" : "plan"] == .string(planText) }
+
   private static let prompts: JSON = [["tool": "Bash", "prompt": "run tests"]]
 
   static let all = [
@@ -285,6 +293,19 @@ struct CallInput: Sendable, CustomTestStringConvertible {
     CallInput(
       testDescription: "plan file", tool: "Write", input: ["file_path": "/p/plan.md", "content": .string(planText)],
       mode: "plan", other: ["file_path": "/p/plan.md"]),
+    CallInput(
+      testDescription: "plan beside a command", tool: "ExitPlanMode",
+      input: ["plan": .string(planText), "command": "make check"], mode: "plan", other: ["command": "make check"]),
+    CallInput(
+      testDescription: "plan beside a description", tool: "ExitPlanMode",
+      input: ["plan": .string(planText), "description": "Moves it"], mode: "plan", other: nil),
+    // A blank description has no line of its own.
+    CallInput(
+      testDescription: "plan beside a blank description", tool: "ExitPlanMode",
+      input: ["plan": .string(planText), "description": "   "], mode: "plan", other: ["description": "   "]),
+    CallInput(
+      testDescription: "command beside an empty description", tool: "Bash",
+      input: ["command": "make all", "description": ""], other: ["description": ""]),
     // The box shows the whole input of a plan call without plan text.
     CallInput(
       testDescription: "plan without text", tool: "ExitPlanMode", input: ["plan": "", "allowedPrompts": prompts],
@@ -404,6 +425,19 @@ enum ApprovalShape: String, CaseIterable, CustomTestStringConvertible, Sendable 
     let other = ApprovedText(text: try #require(call.card.otherInput))
 
     try expectWholeCalls([[other]], above: "Allow", in: card)
+  }
+
+  /// The box and Other input hold every field in the raw view too.
+  @Test(arguments: CallInput.all.filter(\.hasPlan))
+  func aPlansRawViewIsItsWholeInput(_ call: CallInput) async throws {
+    let whole = JSON.object(call.input).prettyText
+    let card = InboxCard(held(call.card))
+
+    try await card.press("Show raw input")
+    await settle { card.shows(whole) }
+
+    #expect(call.card.details == whole)
+    try expectWholeCalls([[ApprovedText(text: whole)]], above: "Allow", in: card)
   }
 
   /// The plan's raw input is the whole JSON, and it also shows above the buttons.
@@ -691,6 +725,66 @@ private let deny: [String: JSON] = ["behavior": "deny"]
     draft.typed[0].text = ""
     await settle { picked() }
     #expect(picked())
+  }
+
+  /// The typed row has the mark in every place that shows the question, so typed text never leaves a question
+  /// without a marked answer.
+  @Test(arguments: QuestionPlace.allCases, [false, true])
+  func theTypedRowIsMarkedWhileItsTextIsTheAnswer(_ place: QuestionPlace, multiSelect: Bool) async throws {
+    var question = questionCard(multiSelect ? 1 : 2, multiSelect: multiSelect)
+    question.id = 30
+    let s = place == .inboxOwn ? held(question) : held(callCard("Bash", ["command": "make all"]), question)
+    let model = appliedModel([s])
+    let draft = model.draft(for: question)
+    let hosted =
+      place == .terminals
+      ? HostedView(CardList(cards: [question]).environmentObject(model).frame(width: 700))
+      : InboxCard(model, id: "s1").hosted
+    func markedFields() -> Int {
+      hosted.currentElements().filter { ["AXTextField", "AXTextArea"].contains($0.role) && $0.isSelected }.count
+    }
+    func apple() -> HostedElement? { hosted.currentElements().buttons("apple 1").first }
+
+    #expect(try #require(apple()).press())
+    await settle { apple()?.isSelected == true }
+    #expect(markedFields() == 0)
+
+    draft.typed[0].text = "a pear"
+    await settle { markedFields() == 1 }
+    #expect(markedFields() == 1)
+    #expect(apple()?.isSelected == false)
+    if place != .inboxOwn {
+      // The mark is drawn before the field, which starts at the options' edge without it.
+      let field = try #require(
+        hosted.window.contentView?.firstDescendant(
+          NSTextField.self, where: { $0.isEditable && $0.placeholderString == "Or type an answer" }))
+      let edge = try #require(apple()?.frame).minX
+      #expect(hosted.window.convertToScreen(field.convert(field.bounds, to: nil)).minX >= edge + 12)
+    }
+
+    draft.typed[0].text = ""
+    await settle { markedFields() == 0 }
+    #expect(markedFields() == 0)
+    #expect(apple()?.isSelected == true)
+  }
+
+  /// A question that answers on a click marks no row, so its typed row has no mark either.
+  @Test(arguments: QuestionPlace.allCases)
+  func aQuestionThatAnswersOnAClickMarksNoTypedRow(_ place: QuestionPlace) async throws {
+    var question = questionCard()
+    question.id = 30
+    let s = place == .inboxOwn ? held(question) : held(callCard("Bash", ["command": "make all"]), question)
+    let model = appliedModel([s])
+    let hosted =
+      place == .terminals
+      ? HostedView(CardList(cards: [question]).environmentObject(model).frame(width: 700))
+      : InboxCard(model, id: "s1").hosted
+
+    model.draft(for: question).typed[0].text = "a pear"
+    await settle { hosted.currentElements().contains { $0.shownValue == "a pear" } }
+
+    #expect(hosted.currentElements().contains { $0.shownValue == "a pear" })
+    #expect(!hosted.currentElements().contains { ["AXTextField", "AXTextArea"].contains($0.role) && $0.isSelected })
   }
 
   /// The typed text hides the marks of the earlier picks, so a click starts from no mark.

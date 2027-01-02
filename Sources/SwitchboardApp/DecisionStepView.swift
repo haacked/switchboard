@@ -590,6 +590,7 @@ struct OtherAnswer: View {
       }
     }
     .help(disabledReason ?? "Press \(decision.options.count + 1) or O")
+    .clickAnchor("card-typed-answer")
   }
 
   /// Return sends too, so it checks the pending question that turns the Answer button off.

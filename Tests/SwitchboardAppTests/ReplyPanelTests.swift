@@ -152,12 +152,17 @@ enum ReplyClosing: CaseIterable, Sendable {
     return s
   }
 
-  @Test(arguments: ["docket row", "unstarted follow-up"])
-  func aSessionWithNothingForThePanelHasNoLink(_ kind: String) {
-    let card = InboxCard(quiet(kind))
+  /// The setting is in the stage's own store, so the test process's defaults don't decide the link.
+  @Test(arguments: ["docket row", "unstarted follow-up"], [false, true])
+  func aSessionWithNothingForThePanelHasNoLink(_ kind: String, recentEvents: Bool) async throws {
+    let settings = [CardDetails.recentEventsKey: recentEvents]
+    try await withStage(.inboxCard, session: quiet(kind), stored: settings) { stage in
+      await stage.rest()
 
-    #expect(card.shows("It counts retries."))
-    #expect(ReplyNames.links.allSatisfy { card.elements.buttons($0).isEmpty })
+      #expect(stage.elements.contains { $0.shows("It counts retries.") })
+      let links = ReplyNames.links.filter { !stage.elements.buttons($0).isEmpty }
+      #expect(links == (recentEvents ? [ReplyNames.stepsLink] : []))
+    }
   }
 
   @Test(

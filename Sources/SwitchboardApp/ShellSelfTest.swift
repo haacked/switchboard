@@ -719,8 +719,8 @@ import SwitchboardCore
 
     /// The anchors whose names start with `prefix`, each with whether it lies inside the window and `container`. They
     /// go by name, or with `drawnOrder` from the top of the window down. Each anchor scrolls into view before it is
-    /// read. Without `scrolls`, nothing scrolls, and an anchor that a scroll view cuts is out, so the answer says what
-    /// shows at one moment.
+    /// read. Without `scrolls`, nothing scrolls, and an anchor that a scroll view cuts is out, so the answer is one
+    /// scroll position's. An anchor under another view, such as the side panel over the content, still counts as in.
     static func anchors(prefix: String, container: String?, drawnOrder: Bool = false, scrolls: Bool = true) -> String {
       var found: [(text: String, anchor: ClickAnchorView)] = []
       for root in roots {

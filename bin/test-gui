@@ -90,10 +90,12 @@
 # shows the card's command and its Allow button, clicks Allow, and checks through sb that the script is stored and
 # the card is closed.
 # The card check opens two Inbox cards at 1024 pt. On a card with decisions it checks that the question, the named
-# steps, and the buttons show inside the window at the same moment, that the link opens the reply in the side panel
-# with the reply's text and Escape closes it, that a click on a step opens it and Skip there skips its decision, and
-# that Ask about this opens, keeps its field through the Escape that closes the reply, and closes on the next one. On an approval it checks that the question, the command's box, and Allow show
-# inside the window and that Allow answers the hook.
+# steps, and the buttons show inside the window at one scroll position that leaves the last option out, that the link
+# opens the reply's part in the side panel and Escape closes it, that a click on a step opens it and Skip there skips
+# its decision, and that Ask about this opens, keeps its field through the Escape that closes the reply, and closes on
+# the next one, which brings the message field back. On an approval it checks that the question, the command's box,
+# and Allow show inside the window and that Allow answers the hook. The app's test commands read where a view is and
+# not its text.
 # The loops check opens New Loop… on the Loops view, picks Script in its Runs picker, and checks that the editor shows
 # the command and timeout fields and no account field. It then adds a script loop from the Manager's shell pane, runs
 # it once through sb, clicks the loop's Output… button, and checks that the Output sheet shows the run's log and its
@@ -1919,14 +1921,16 @@ check_card() {
   wait_for 20 session_has_card "$allow" || fail "the permission hook made no card"
 
   shows() { [ "$(app where)" = "inbox(Optional(\"$1\"))" ]; }
-  # `anchors-shown` doesn't scroll, so the names that it puts in are in the window at the same moment.
+  # `anchors-shown` doesn't scroll, so the names that it puts in are in the window at one scroll position.
   card_shows() { # <anchor…>
     local name
     result=$(app anchors-shown card-)
     for name in "$@"; do [[ ",$result," == *",$name:in,"* ]] || return 1; done
   }
   panel_is() { [ "$(app side-panel)" = "$1" ]; }
+  # Only a panel that has a reply draws the reply's part.
   reply_drawn() { result=$(app anchors-shown session-reply-); [[ ",$result," == *",session-reply-text:in,"* ]]; }
+  message_field_takes() { [ "$(app fill "Message Claude…|$1")" = filled ]; }
   answered() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n)] | length == 1' >/dev/null; }
   skipped() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n and .skip == true)] | length == 1' >/dev/null; }
 
@@ -1934,12 +1938,17 @@ check_card() {
   app_pid=$!
   wait_for 60 shows "$decide" || fail "the app did not show the Inbox item of $decide: $(app where)"
   pinned
+  # A view over the card doesn't put an anchor out, so the reply must be closed for the read.
+  panel_is closed || fail "the reply is open before a click on its link: $(app side-panel)"
   wait_for 20 card_shows card-question card-step-1 card-step-2 card-step-review card-skip card-ask card-back card-next card-read-reply ||
     fail "the decision card does not show its question, steps, and buttons inside the window: $result"
+  # The last option is under the pane's edge. A read that scrolls to each anchor would put it in.
+  [[ ",$result," == *",card-typed-answer:out,"* ]] ||
+    fail "the read of the decision card did not leave the typed answer out, so it scrolled or the card fits the pane: $result"
   app snapshot "$shots/decisions.png" >/dev/null
   wait_for 10 pressed card-read-reply || fail "the app could not click the link to the reply: $result"
   wait_for 10 panel_is reply || fail "the link did not open the reply in the side panel: $(app side-panel)"
-  wait_for 10 reply_drawn || fail "the side panel does not show the reply's text inside the window: $result"
+  wait_for 10 reply_drawn || fail "the side panel does not show the reply's part inside the window: $result"
   app snapshot "$shots/reply.png" >/dev/null
   app escape >/dev/null
   wait_for 10 panel_is closed || fail "Escape did not close the reply: $(app side-panel)"
@@ -1957,8 +1966,10 @@ check_card() {
   wait_for 10 panel_is closed || fail "Escape did not close the reply beside the question field: $(app side-panel)"
   card_shows card-ask-close || fail "the Escape that closed the reply closed the question field too: $result"
   app escape >/dev/null
-  ask_closed() { result=$(app anchors card-ask); [[ $result != *card-ask-close* ]]; }
-  wait_for 10 ask_closed || fail "Escape did not close the question field: $result, focus on $(app focus)"
+  ask_closed() { card_shows card-question card-skip card-ask && [[ $result != *card-ask-close* ]]; }
+  wait_for 10 ask_closed ||
+    fail "Escape did not close the question field and leave the decision in view: $result, focus on $(app focus)"
+  message_field_takes later || fail "the message field did not come back in the question field's place"
   app width restore >/dev/null
   end_app
 
@@ -1967,7 +1978,7 @@ check_card() {
   wait_for 60 shows "$allow" || fail "the app did not show the Inbox item of $allow: $(app where)"
   pinned
   wait_for 20 card_shows card-question card-command card-allow ||
-    fail "the approval does not show its question, its command, and Allow inside the window: $result"
+    fail "the approval does not show its question, its command's box, and Allow inside the window: $result"
   app snapshot "$shots/approval.png" >/dev/null
   wait_for 10 pressed card-allow || fail "the app could not click Allow: $result"
   allowed() { jq -e '[.. | .behavior? // empty] == ["allow"]' "$shots/allow.out" >/dev/null 2>&1; }
@@ -1975,7 +1986,7 @@ check_card() {
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: card (the question, steps, and buttons show together at 1024 pt, the reply opens with its text and closes, Skip and Allow reach sbd, the approval shows its command)"
+  echo "ok: card (the question, steps, and buttons show at one scroll position at 1024 pt, the reply's part opens and closes, Skip and Allow reach sbd, the approval shows its command's box)"
 }
 
 if wants card; then check_card; fi

@@ -275,15 +275,23 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       .map { String($0.trimmingCharacters(in: .whitespaces).prefix(40)) }.filter { !$0.isEmpty }
   }
 
-  /// What the user approves: a Bash command, or the tool's whole input as
-  /// JSON. The summary cuts both short. `otherInput` has the rest of a call with a command or a plan.
+  /// What the user approves: the command of a call that has one, or the tool's whole input as JSON. A plan call's is
+  /// the whole input, because its box draws the plan in the command's place. The summary cuts both short.
+  /// `otherInput` has the rest of a call with a command or a plan.
   public var details: String {
-    if let command = input["command"]?.string { return command }
+    if markdown == nil, let command = input["command"]?.string { return command }
     return input.prettyText
   }
 
+  /// Claude's own description of the call, or nil when it gave none or a blank one.
+  public var claudesDescription: String? {
+    guard let text = input["description"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
+    else { return nil }
+    return text
+  }
+
   /// The input that a card's box leaves out, as JSON, or nil when it leaves out none. The box shows the plan alone of
-  /// a call that has one, and else the `command` alone of a call that has one. The result has no description, which a
+  /// a call that has one, and else the `command` alone of a call that has one. The result has no description that a
   /// card shows on its own line.
   public var otherInput: String? {
     let plan = markdown == nil ? nil : Self.markdownField(tool, planMode: planMode)
@@ -291,7 +299,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       return nil
     }
     fields[shown] = nil
-    if input["description"]?.string != nil { fields["description"] = nil }
+    if claudesDescription != nil { fields["description"] = nil }
     return fields.isEmpty ? nil : JSON.object(fields).prettyText
   }
 

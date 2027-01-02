@@ -358,23 +358,28 @@ struct CardView: View {
     let text = Binding(get: { draft.typed[i].text }, set: { draft.typed[i].text = $0 })
     // A click on a box answers this question, so only typed text needs a button.
     let send = Button("Send") { submit(answers) }.disabled(answers[0].isEmpty)
+    let on = !text.wrappedValue.isBlank
+    // A card that answers on a click marks no row.
+    let mark: OptionCardLabel.Mark = oneClick ? .none : q.multiSelect ? .checkbox(on) : .radio(on)
+    let selected: AccessibilityTraits = !oneClick && on ? .isSelected : []
     if placement.lead != nil {
-      let on = !text.wrappedValue.isBlank
-      TypedAnswerRow(
-        mark: oneClick ? .none : q.multiSelect ? .checkbox(on) : .radio(on), ticked: on, focus: { typing = i }
-      ) {
+      TypedAnswerRow(mark: mark, ticked: on, focus: { typing = i }) {
         TextField(TypedAnswer.prompt, text: text, axis: .vertical)
           .focused($typing, equals: i)
           .sendsOnReturn { if oneClick { submit(answers) } }
           .accessibilityLabel("Your own answer to: \(q.question)")
+          .accessibilityAddTraits(selected)
         if oneClick, on { send }
       }
     } else {
       HStack {
+        OptionMark(mark: mark).contentShape(Rectangle()).onTapGesture { typing = i }
         TextField("Or type an answer", text: text, axis: .vertical)
+          .focused($typing, equals: i)
           .textFieldStyle(.roundedBorder)
           .frame(maxWidth: 360)
           .sendsOnReturn { if oneClick { submit(answers) } }
+          .accessibilityAddTraits(selected)
         if oneClick { send }
       }
     }
@@ -526,11 +531,6 @@ extension Card {
   var permissionQuestion: String {
     if markdown != nil { return Triage.planTitle(self) }
     return tool == "Bash" ? "Allow this command?" : "Allow Claude to use \(tool)?"
-  }
-
-  /// Claude's own description of the call, or nil when it gave none.
-  var claudesDescription: String? {
-    input["description"]?.string.flatMap { $0.isBlank ? nil : $0.trimmed }
   }
 }
 
