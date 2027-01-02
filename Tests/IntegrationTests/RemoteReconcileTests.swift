@@ -979,6 +979,9 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
   @Test func aPermissionPromptThatOpenedWhileTheLinkWasDownShowsAsACardAndIsAnsweredByTyping() throws {
     let sbd = try Instance.remote()
     let s = try idle(sbd)
+    // The suggestions make the card offer always-allow as well as auto mode while sbd holds its hook.
+    try AlwaysAllowTests.suggestions.text.write(
+      toFile: "\(sbd.boxSB)/suggestions.json", atomically: true, encoding: .utf8)
     let mark = try sbd.lastEventId(s.id)
     try drop(sbd, s, after: mark)
     let spooledBefore = sbd.boxSpoolLines().count
@@ -1000,6 +1003,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(card.session == s.id)
     #expect(card.kind == .permission)
     #expect(card.input == ["command": "touch x"])
+    #expect(card.permissionSuggestions == AlwaysAllowTests.suggestions)
     #expect(card.hookClosed)
     #expect(card.offeredExtras.isEmpty)
     #expect(answer?["delivery"]?.string == "terminal")

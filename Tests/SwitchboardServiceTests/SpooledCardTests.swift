@@ -9,6 +9,16 @@ private let mini = SiteKey.host("mini")
 /// A call whose dialog sbd can't find on the screen, so a restart removes its card.
 private let fetch = tool("WebFetch", ["url": "https://example.com"])
 
+/// The `touch` call with a suggestion, so that a card whose hook is open offers auto mode and always-allow.
+private let touchWithSuggestion = touch.merging([
+  "permission_suggestions": [
+    [
+      "type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "touch:*"]], "behavior": "allow",
+      "destination": "localSettings",
+    ]
+  ]
+]) { $1 }
+
 /// A PermissionRequest hook of a claude on the host mini. The shim there appends it to the spool before it sends it.
 private struct Hook {
   var session = "s1"
@@ -181,7 +191,7 @@ private struct LiveHook {
   }
 
   /// The calls of a command, a question, and a tool whose dialog sbd can't find on the screen.
-  @Test(.timeLimit(.minutes(1)), arguments: [touch, ask(id: nil), fetch])
+  @Test(.timeLimit(.minutes(1)), arguments: [touchWithSuggestion, ask(id: nil), fetch])
   func aCardWhoseHookHasNotArrivedOffersNoExtra(_ call: [String: JSON]) throws {
     try withSpool(Hook(call: call)) { service, recordSpool in
       try recordSpool()
@@ -196,14 +206,14 @@ private struct LiveHook {
 
   @Test(.timeLimit(.minutes(1)))
   func aLateHookTakesItsCardAfterScreensWithoutADialogAndCanApplyAutoMode() throws {
-    let hook = Hook()
+    let hook = Hook(call: touchWithSuggestion)
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
       let opened = try #require(cards(service).first)
       readBlankScreens(service, 3)
       #expect(cards(service).map(\.id) == [opened.id])
 
-      try expectTheHookAppliesAutoMode(service, hook)
+      try expectTheHookAppliesAutoMode(service, hook, offers: [.autoMode, .always])
     }
   }
 
@@ -239,14 +249,18 @@ private struct LiveHook {
   }
 
   /// Expects the hook to take its card and the card's allow to switch the session to auto mode.
-  private func expectTheHookAppliesAutoMode(_ service: Service, _ hook: Hook) throws {
+  private func expectTheHookAppliesAutoMode(
+    _ service: Service, _ hook: Hook, offers extras: [AllowExtra] = [.autoMode]
+  ) throws {
     let request = LiveHook(service, hook)
     let card = try heldCard(service)
     #expect(!card.hookClosed)
-    #expect(card.offers(.autoMode))
+    #expect(Set(card.offeredExtras) == Set(extras))
     #expect(try allow(service, card, autoMode: true) == "hook")
     let decision = try request.response().result?["hookSpecificOutput"]?["decision"]
-    #expect(decision?["updatedPermissions"]?.array?.isEmpty == false, "\(String(describing: decision))")
+    #expect(
+      decision?["updatedPermissions"] == [["type": "setMode", "mode": "auto", "destination": "session"]],
+      "\(String(describing: decision))")
   }
 
   /// Checks the cards of `s1` against screens that show no dialog.
