@@ -392,6 +392,13 @@ func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "min
   return s
 }
 
+/// The facts of a host whose tmux, git, and python do nothing unless the caller names a python.
+func stubBoxFacts(home: String, python: String = "/usr/bin/true") -> BoxFacts {
+  BoxFacts(
+    epoch: 1, home: home, shell: "/bin/sh", user: "", lang: "", tmux: "/usr/bin/true", git: "/usr/bin/true",
+    python: python, clockOffsetMs: 0)
+}
+
 /// Records whether the terminal of session `s1` shows Claude's prompt box.
 func setPromptBox(_ service: Service, shown: Bool) {
   service.queue.sync { _ = service.record("s1", SessionFacts.promptBoxEvent, ["shown": .bool(shown)]) }
