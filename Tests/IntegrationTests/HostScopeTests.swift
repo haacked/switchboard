@@ -213,7 +213,7 @@ private let otherDestination = "haacked@other.local"
     "dependencies", "created", "imported", "started", "resumed", "followup", "followup-started", "wait", "wait-cleared",
     "note", "done", "undone", "ack", "highlighted", "unhighlighted", "account-moved", "digest",
     "link_down", "link_up", "box", "link-added", "link-removed", "link-hidden", "link-unhidden",
-    "reconciled", "unknown",
+    "reconciled", "unknown", "local_start_proposed", "local_start_claimed", "local_start_decided",
   ]
 
   /// A payload for mini's own session whose `hook_event_name` is `kind`, or is left out when `kind` is nil. It

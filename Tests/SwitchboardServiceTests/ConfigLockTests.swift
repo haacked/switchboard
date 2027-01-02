@@ -406,7 +406,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
     #expect(throws: (any Error).self) {
       try b.service.prepareFolder(
-        NewSession(path: b.repo, branch: start.branch, base: start.base), at: site
+        NewSession(path: b.repo, branch: start.branch, base: start.base), at: site, mustBeNew: false
       ) { _, _ in
         asked += 1
         return failure == .refusal && asked == 2 ? "no session may start here" : nil
@@ -436,7 +436,8 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
     #expect(throws: (any Error).self) {
       try b.service.prepareFolder(
-        NewSession(path: b.repo, branch: start.branch, base: start.base), at: b.site(releaseAfter: 1, after: moved)
+        NewSession(path: b.repo, branch: start.branch, base: start.base), at: b.site(releaseAfter: 1, after: moved),
+        mustBeNew: false
       ) { _, _ in
         asked += 1
         return failure == .refusal && asked == 2 ? "no session may start here" : nil

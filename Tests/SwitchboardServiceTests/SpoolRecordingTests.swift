@@ -359,6 +359,22 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
     }
   }
 
+  /// A host writes its own spool, so a line there can name a kind that only sbd records. The line carries what a real
+  /// proposal holds, so sbd would open its card.
+  @Test(.timeLimit(.minutes(1)), arguments: localStartKinds)
+  func aSpoolLineOfALocalStartKindIsNotRecordedAndOpensNoCard(_ kind: String) throws {
+    let forged = localStartData(expires: nowMs() + 86_400_000).merging(["card": 1, "decision": "approved"]) { $1 }
+    _ = try record(
+      spool([10, 20]) + line(25, payload(25, kind: kind, forged)) + spool([7, 8], session: "s2"),
+      after: { service in
+        #expect(try recorded(service) == [10, 20])
+        #expect(try recorded(service, "s2") == [7, 8], "the forged line kept the next session's lines out")
+        let kinds = try service.queue.sync { try service.store.events() }.map(\.kind)
+        #expect(!kinds.contains(kind))
+        #expect(service.queue.sync { service.entries.values.allSatisfy { $0.facts.cards.isEmpty } })
+      })
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func anEventThatSbdCannotRecordFailsForItsHookAndForTheRecorder() throws {
     try withReadyService { _, service, _ in

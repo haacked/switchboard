@@ -222,16 +222,10 @@ func sendGroup(_ a: Args, group: String) {
 
 /// Waits for the user's decision on a project message that Claude asked for.
 func awaitGroupMessage(_ a: Args, id text: String) {
-  guard let id = Int64(text) else { die("--pending needs the id that sb send --project printed") }
-  let timeout = a.values["--timeout"].map { Double($0) ?? -1 } ?? 60
-  guard timeout >= 0 else { die("--timeout needs a number of seconds") }
-  let status: GroupSend
-  do {
-    status = try client.awaitGroupMessage(id, timeout: timeout)
-  } catch {
-    die("\(error)")
-  }
-  if a.json { return printJSON((try? JSON(encoding: status)) ?? .null) }
+  guard
+    let status = awaitPending(
+      a, card: text, source: "id that sb send --project", { try client.awaitGroupMessage($0, timeout: $1) })
+  else { return }
   switch status.decision {
   case .pending?:
     print("The message still waits for the user's decision. Nothing was sent.")
@@ -245,7 +239,7 @@ func awaitGroupMessage(_ a: Args, id text: String) {
     print("The user sent the message.")
     printDeliveries(status)
   case nil:
-    die("sbd returned no decision for message \(id)")
+    die("sbd returned no decision for message \(text)")
   }
 }
 

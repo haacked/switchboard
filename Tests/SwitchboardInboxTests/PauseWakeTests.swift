@@ -951,6 +951,17 @@ extension PauseWakeTests {
       expectNoWake(facts(typed + [sendDecided(7, "deny")]))
     }
 
+    /// A claim only marks the card, so the user still has it open.
+    @Test func aLocalStartCardKeepsTheWakeUntilItsDecision() throws {
+      let woken = turn("Done.") + [pausedEvent(2), localStartProposed()]
+      try #require(facts(woken).pauseWatch?.woke == newPrompt)
+      #expect(facts(woken + [localStartClaimed()]).pauseWatch?.woke == newPrompt)
+
+      for decision in localStartDecisions {
+        expectNoWake(facts(woken + [localStartClaimed(), localStartDecided(21, decision)]))
+      }
+    }
+
     /// A dialog that Claude Code draws as it starts closes with its own event, both when the user answers it in the
     /// terminal and when claude exits there.
     @Test(
