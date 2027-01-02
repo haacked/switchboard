@@ -682,7 +682,9 @@ public struct TrustDialog: Equatable, Sendable {
 /// The second miss keeps a card through a redraw, such as when a terminal
 /// attaches and resizes the pane. A card whose hook is open stays until a
 /// check shows its dialog, because Claude Code may not have drawn it yet.
-/// Its misses don't count, so a hook that closes later starts a new run.
+/// Its misses don't count, so a hook that closes later starts a new run. The
+/// same holds for a card marked hook closed whose hook can still arrive,
+/// because the hook can only take a card that is open.
 public struct DialogWatch: Equatable, Sendable {
   struct Sighting: Equatable, Sendable {
     var seen = false
@@ -698,7 +700,8 @@ public struct DialogWatch: Equatable, Sendable {
 
   /// Takes one screen and the cards that may show on it, and returns the ids
   /// of the cards whose dialog left. It forgets every other card.
-  public mutating func check(_ open: [Card], screen: String) -> [Int64] {
+  /// `awaitingHooks` holds the ids of the cards whose hook can still arrive.
+  public mutating func check(_ open: [Card], awaitingHooks: Set<Int64> = [], screen: String) -> [Int64] {
     let dialog = ClaudeScreen.dialog(screen)
     let watched = open.filter(DialogWatch.watches)
     let claims = watched.map { card in dialog.map { ClaudeScreen.mayShow(card, $0) } ?? false }
@@ -709,7 +712,7 @@ public struct DialogWatch: Equatable, Sendable {
       var s = sightings[card.id] ?? Sighting()
       if mayShow {
         s = Sighting(seen: true, misses: 0)
-      } else if dialog != nil && !claimed || !s.seen && !card.hookClosed {
+      } else if dialog != nil && !claimed || !s.seen && (!card.hookClosed || awaitingHooks.contains(card.id)) {
         s.misses = 0
       } else {
         s.misses += 1

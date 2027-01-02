@@ -179,21 +179,126 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
   func size(_ path: String) -> UInt64? { lock.withLock { sizeRule } ? nil : local.size(path) }
 }
 
-/// Forwards to this Mac, and runs `change` once, after its first read.
-private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
+/// Forwards to this Mac, but refuses each read after the first `chunks` of an attempt, and each read of a byte that an
+/// earlier read got. It always answers a read of one byte, because a walk asks for the last byte before its first
+/// chunk.
+private final class OnceMachine: ForwardingMachine, @unchecked Sendable {
+  private let chunks: Int
   private let lock = NSLock()
-  private var change: (() -> Void)?
+  private var left: Int
+  private var got: [Range<UInt64>] = []
+  private var repeated = false
 
-  init(afterTheFirstRead change: @escaping () -> Void) { self.change = change }
+  init(chunks: Int) { (self.chunks, left) = (chunks, chunks) }
+
+  /// Whether a read asked for a byte that an earlier read got.
+  var askedAgain: Bool { lock.withLock { repeated } }
+
+  func startAttempt() { lock.withLock { left = chunks } }
 
   func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
     let data = LocalMachine().read(path, from: offset, count: count)
-    let change = lock.withLock { () -> (() -> Void)? in
-      defer { self.change = nil }
-      return self.change
+    guard count != 1, let data else { return data }
+    return lock.withLock {
+      let range = offset..<(offset + UInt64(data.count))
+      if got.contains(where: { $0.overlaps(range) }) {
+        repeated = true
+        return nil
+      }
+      guard left > 0 else { return nil }
+      left -= 1
+      got.append(range)
+      return data
     }
-    change?()
-    return data
+  }
+}
+
+/// Forwards to this Mac, but leaves out the last byte of each chunk that starts before `end`.
+private struct ShortChunkMachine: ForwardingMachine {
+  let end: UInt64
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let data = LocalMachine().read(path, from: offset, count: count)
+    return count != 1 && offset < end ? data?.dropLast() : data
+  }
+}
+
+/// Forwards to this Mac, and runs `change` once, before its read number `number`, which counts from 1.
+private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
+  private let lock = NSLock()
+  private var left: Int
+  private let change: () -> Void
+
+  init(beforeRead number: Int, _ change: @escaping () -> Void) { (left, self.change) = (number, change) }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let isDue = lock.withLock {
+      left -= 1
+      return left == 0
+    }
+    if isDue { change() }
+    return LocalMachine().read(path, from: offset, count: count)
+  }
+}
+
+/// Forwards to this Mac, counts the reads of one byte, and refuses every other read until `heal`.
+private final class LastByteMachine: ForwardingMachine, @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  private var refuses = true
+
+  var lastByteReads: Int { lock.withLock { count } }
+
+  func heal() { lock.withLock { refuses = false } }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let refused = lock.withLock {
+      if count == 1 { self.count += 1 }
+      return count != 1 && refuses
+    }
+    return refused ? nil : LocalMachine().read(path, from: offset, count: count)
+  }
+}
+
+/// When the file has its last byte again, after the read of that byte got none.
+private enum LastByteBack: String, CaseIterable, Sendable {
+  case never, afterTheLastByteRead, beforeTheChunk
+}
+
+/// Forwards to this Mac, but writes `cut` to the file before the first read of one byte, so that read gets no byte.
+/// It writes `whole` as `back` says.
+private final class LostByteMachine: ForwardingMachine, @unchecked Sendable {
+  private let path: String
+  private let whole: String
+  private let cut: String
+  private let back: LastByteBack
+  private let lock = NSLock()
+  private var isLost = false
+  private var isBack = false
+
+  init(_ path: String, whole: String, cut: String, back: LastByteBack) {
+    (self.path, self.whole, self.cut, self.back) = (path, whole, cut, back)
+  }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let isFirst = lock.withLock {
+      guard count == 1, !isLost else { return false }
+      isLost = true
+      return true
+    }
+    if isFirst {
+      try? write(cut, to: self.path)
+      let data = LocalMachine().read(path, from: offset, count: count)
+      if back == .afterTheLastByteRead { try? write(whole, to: self.path) }
+      return data
+    }
+    let isDue = lock.withLock {
+      guard back == .beforeTheChunk, count != 1, !isBack else { return false }
+      isBack = true
+      return true
+    }
+    if isDue { try? write(whole, to: self.path) }
+    return LocalMachine().read(path, from: offset, count: count)
   }
 }
 
@@ -795,8 +900,8 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(names(state.commands).isSuperset(of: ["commit", "early", "late"]))
   }
 
-  /// The walk of the first attempt ends inside the half-written line, so the second attempt must not go on from it.
-  @Test func aWalkThatEndsInsideAHalfWrittenListingIsNotSaved() throws {
+  /// The first attempt gets only the file's last byte, and the line is whole when the second attempt starts.
+  @Test func aHalfWrittenListingIsReadWholeAfterAFailedFirstChunk() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let line = delta("late")
@@ -815,6 +920,215 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
 
     #expect(state == freshRead(path))
     #expect(names(state.commands).contains("late"))
+  }
+
+  enum LongLine: String, CaseIterable, Sendable {
+    case whole, unfinished, finishedAfterTheFirstAttempt
+  }
+
+  /// The line is a listing that needs several attempts. Its words differ, so pieces in a wrong order change its
+  /// description.
+  @Test(arguments: [true, false], LongLine.allCases)
+  func noAttemptReadsTheBytesOfAVeryLongLineAgain(fromTheOffset: Bool, line: LongLine) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    try write(joined(try fixtureLines("probe-listing.jsonl")), to: path)
+    var state = fromTheOffset ? freshRead(path) : SkillListing.State()
+    let before = state
+    let description = (0..<90_000).map { "w\($0)" }.joined(separator: " ")
+    let long = joined([listingLine(attachment(["long"], "- long: \(description)", initial: false))])
+    let end = String(long.suffix(1000))
+    try append(line == .whole ? long : String(long.dropLast(1000)), to: path)
+    let machine = OnceMachine(chunks: 2)
+    let saved = SkillListing.SavedWalk()
+    var failures = 0
+
+    while !SkillListing.read(
+      path, from: fromTheOffset ? state.offset : nil, into: &state, on: machine, saved: saved)
+    {
+      #expect(state == before)
+      failures += 1
+      try #require(failures < 20, "no attempt succeeded, and a read asked for bytes again: \(machine.askedAgain)")
+      if line == .finishedAfterTheFirstAttempt, failures == 1 { try append(end, to: path) }
+      machine.startAttempt()
+    }
+
+    #expect(failures > 1)
+    #expect(!machine.askedAgain)
+    // A direct comparison would print the long description when it fails.
+    let isFresh = state == freshRead(path)
+    #expect(isFresh)
+    let isListed = row("long", in: state.commands)?.description == description
+    #expect(isListed == (line != .unfinished))
+    #expect(names(state.commands).isSuperset(of: ["commit", "probe-default"]))
+  }
+
+  /// The first chunk of the walk is short, or the second one.
+  @Test(arguments: [0, 70_000] as [UInt64])
+  func aChunkShorterThanAskedForFailsTheWalk(fromEnd: UInt64) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+
+    #expect(!SkillListing.read(path, into: &state, on: ShortChunkMachine(end: size - fromEnd), saved: saved))
+
+    #expect(state == SkillListing.State())
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
+  }
+
+  /// The last line is whole or half-written, and the file grows between the two attempts or stays as it was.
+  @Test(arguments: ["", #"{"type":"user","#], [false, true])
+  func theNextAttemptDoesNotReadTheLastByteAgain(tail: String, grows: Bool) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir, tail: tail)
+    let machine = LastByteMachine()
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(!SkillListing.read(path, into: &state, on: machine, saved: saved))
+    #expect(machine.lastByteReads == 1)
+    if grows { try append((tail.isEmpty ? "" : "}\n") + joined([delta("late"), Self.filler]), to: path) }
+    machine.heal()
+
+    #expect(SkillListing.read(path, into: &state, on: machine, saved: saved))
+
+    #expect(machine.lastByteReads == 1)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains("late") == grows)
+  }
+
+  /// The chunk of a walk back that finds the file shorter than the walk began with.
+  enum ShortChunk: String, CaseIterable, Sendable {
+    case firstOfANewWalk, secondOfANewWalk, firstOfASavedWalk
+  }
+
+  /// Another file replaces the transcript, or it loses all but its first lines, after the read got its size.
+  @Test(arguments: ShortChunk.allCases, ["replaced", "cut"])
+  func aWalkBackThatFindsTheFileShorterReadsItFromItsEnd(chunk: ShortChunk, change: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    if chunk == .firstOfASavedWalk {
+      #expect(
+        !SkillListing.read(
+          path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 70_000 }), saved: saved))
+    }
+    let shorter =
+      change == "cut"
+      ? joined(try fixtureLines("probe-listing.jsonl") + [delta("kept")])
+      : joined([listingLine(attachment(["other"], "- other: Other"))])
+    // A new walk reads the last byte before its first chunk.
+    let read = [ShortChunk.firstOfANewWalk: 2, .secondOfANewWalk: 3, .firstOfASavedWalk: 1][chunk]!
+    let machine = ChangingMachine(beforeRead: read) { try? write(shorter, to: path) }
+
+    let succeeded = SkillListing.read(path, into: &state, on: machine, saved: saved)
+
+    #expect(succeeded)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains(change == "cut" ? "kept" : "other"))
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
+  }
+
+  /// The file ends in an empty line, and loses that line's new line after the read of the last byte.
+  @Test func aFileThatLosesItsLastByteBeforeTheFirstChunkStillGivesItsListing() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    let text = joined([listingLine(attachment(["listed"], "- listed: Listed"))])
+    try write(text + "\n", to: path)
+    var state = SkillListing.State()
+
+    let succeeded = SkillListing.read(
+      path, into: &state, on: ChangingMachine(beforeRead: 2) { try? write(text, to: path) })
+
+    #expect(succeeded)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands) == ["listed"])
+  }
+
+  /// The file ends in a new line and loses it before the read of the last byte. A file that ends in a line without a
+  /// new line gives no listing yet.
+  @Test(arguments: LastByteBack.allCases)
+  fileprivate func aLastByteReadThatGetsNoByteFindsTheFileShorter(back: LastByteBack) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    let cut = listingLine(attachment(["listed"], "- listed: Listed"))
+    try write(cut + "\n", to: path)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+
+    let succeeded = SkillListing.read(
+      path, into: &state, on: LostByteMachine(path, whole: cut + "\n", cut: cut, back: back), saved: saved)
+
+    // The file has its old size again at the next size read, so the read can't tell what it holds.
+    #expect(succeeded == (back != .afterTheLastByteRead))
+    #expect(state == SkillListing.State())
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
+    #expect(names(state.commands) == (back == .never ? [] : ["listed"]))
+  }
+
+  /// The file is longer again when its size is read after the short chunk, and a listing crosses its earlier end.
+  @Test func aWalkWhoseChunkCameShortIsNotUsedAgain() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    try write(joined([Self.filler]), to: path)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(
+      !SkillListing.read(path, into: &state, on: ShortChunkMachine(end: try fileSize(path)), saved: saved))
+    let long = String(repeating: "x", count: 2000)
+    try write(joined([#"{"type":"user"}"#, listingLine(attachment(["later"], "- later: \(long)"))]), to: path)
+
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+
+    #expect(names(state.commands) == ["later"])
+  }
+
+  /// How far the first attempt got on the first path.
+  enum EarlierWalk: String, CaseIterable, Sendable {
+    case lastByteOnly, finished
+  }
+
+  /// Each row is the two paths, then the second file's size beside the first one's. Swift compares the first two paths
+  /// as equal, and a Linux host holds them as two files.
+  static let otherPaths = [["/p\u{E9}/t.jsonl", "/pe\u{301}/t.jsonl"], ["/p1/t.jsonl", "/p2/t.jsonl"]].flatMap {
+    paths in ["shorter", "same", "longer"].map { paths + [$0] }
+  }
+
+  @Test(arguments: EarlierWalk.allCases, otherPaths)
+  func aSavedWalkIsNotUsedForAPathWithOtherBytes(earlier: EarlierWalk, paths: [String]) {
+    let blank = "\n\n"
+    let files = [
+      (
+        path: paths[0],
+        text: joined([listingLine(attachment(["listed"], "- listed: Listed"))])
+          + (paths[2] == "shorter" ? blank : "")
+      ),
+      (
+        path: paths[1],
+        text: joined([listingLine(attachment(["second"], "- second: Listed"))])
+          + (paths[2] == "longer" ? blank : "")
+      ),
+    ]
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    let first = SkillListing.read(
+      paths[0], into: &state, on: BytePathMachine(files, answersChunks: earlier == .finished), saved: saved)
+    #expect(first == (earlier == .finished))
+
+    #expect(SkillListing.read(paths[1], into: &state, on: BytePathMachine(files), saved: saved))
+
+    #expect(names(state.commands) == ["second"])
   }
 
   @Test func freshReadWhoseLastByteFailsReportsTheFailure() throws {
@@ -975,7 +1289,7 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
       ? try String(contentsOfFile: path, encoding: .utf8) + kept
       : joined([listingLine(attachment(["other"], "- other: Other"))])
     try append(kept + joined(Array(repeating: Self.filler, count: 100) + [delta("late")]), to: path)
-    let machine = ChangingMachine(afterTheFirstRead: { try? write(shorter, to: path) })
+    let machine = ChangingMachine(beforeRead: 2) { try? write(shorter, to: path) }
 
     let succeeded = SkillListing.read(
       path, from: fromTheOffset ? state.offset : nil, into: &state, on: machine, saved: fromTheOffset ? nil : saved)

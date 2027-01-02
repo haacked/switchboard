@@ -86,11 +86,20 @@ final class HostAsk {
   }
 }
 
-/// A card that an event from a host's spool opened, and whose hook has not arrived.
+/// A card that sbd keeps for its host's hook. An event from the host's spool opened it, or it opened before a restart
+/// of sbd.
 struct SpooledCard {
+  enum State {
+    /// The card opened since sbd started, so its hook can still be on its way.
+    case awaitsHook
+    /// The card was open before the restart of sbd and still is. Its hook may have arrived before the restart.
+    case keptByRestart
+    /// The restart of sbd removed the card, because sbd can't find its dialog on the screen.
+    case removedByRestart
+  }
+
   var id: Int64
-  /// The restart of sbd removed the card, because sbd can't find its dialog on the screen.
-  var removedByRestart = false
+  var state: State
 }
 
 /// The hooks that arrive on a remote host's socket. Everything here runs for a request whose origin is that
@@ -208,7 +217,7 @@ extension Service {
     _ id: HostEventID, of session: String, hookGone: @escaping () -> Bool
   ) throws -> (card: Int64, request: HeldRequest)? {
     guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
-    if card.removedByRestart { try reopen(card.id, of: session, unless: hookGone) }
+    if card.state == .removedByRestart { try reopen(card.id, of: session, unless: hookGone) }
     return hold(card.id, of: session, hookGone: hookGone)
   }
 
@@ -234,16 +243,25 @@ extension Service {
         continue
       }
       spooledCards[HostAsk.Key(session: session.id, event: id)] = SpooledCard(
-        id: card.id, removedByRestart: !isOpen(card.id, of: session.id))
+        id: card.id, state: isOpen(card.id, of: session.id) ? .keptByRestart : .removedByRestart)
     }
   }
 
-  /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet. It also drops
-  /// the kept cards that closed. It runs on the state queue.
+  /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet and may never
+  /// arrive. Until `hold` gives the card that hook, sbd can't apply an extra, so this marks the card's hook closed. It
+  /// also drops the kept cards that closed. It runs on the state queue.
   private func keepSpooledCard(_ event: Event, _ id: HostEventID) {
-    guard isOpen(event.id, of: event.session) else { return }
-    spooledCards = spooledCards.filter { $0.value.removedByRestart || isOpen($0.value.id, of: $0.key.session) }
-    spooledCards[HostAsk.Key(session: event.session, event: id)] = SpooledCard(id: event.id)
+    guard let i = entries[event.session]?.facts.cards.firstIndex(where: { $0.id == event.id }) else { return }
+    entries[event.session]?.facts.cards[i].hookClosed = true
+    spooledCards = spooledCards.filter {
+      $0.value.state == .removedByRestart || isOpen($0.value.id, of: $0.key.session)
+    }
+    spooledCards[HostAsk.Key(session: event.session, event: id)] = SpooledCard(id: event.id, state: .awaitsHook)
+  }
+
+  /// The session's cards whose hook can still be on its way from the host. It runs on the state queue.
+  func cardsAwaitingHooks(of session: String) -> Set<Int64> {
+    Set(spooledCards.filter { $0.key.session == session && $0.value.state == .awaitsHook }.map(\.value.id))
   }
 
   /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the

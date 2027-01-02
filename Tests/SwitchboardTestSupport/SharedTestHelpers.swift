@@ -58,6 +58,27 @@ extension ForwardingMachine {
   public func signal(_ pid: Int, _ signal: Int32) { LocalMachine().signal(pid, signal) }
 }
 
+/// Holds files in memory and tells their paths apart by their bytes, as a Linux host does. With `answersChunks` false
+/// it refuses each read of more than one byte.
+public struct BytePathMachine: ForwardingMachine {
+  private let files: [[UInt8]: Data]
+  private let answersChunks: Bool
+
+  public init(_ files: [(path: String, text: String)], answersChunks: Bool = true) {
+    self.files = Dictionary(
+      files.map { (Array($0.path.utf8), Data($0.text.utf8)) }, uniquingKeysWith: { _, last in last })
+    self.answersChunks = answersChunks
+  }
+
+  public func size(_ path: String) -> UInt64? { files[Array(path.utf8)].map { UInt64($0.count) } }
+
+  public func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    guard let data = files[Array(path.utf8)], answersChunks || count == 1 else { return nil }
+    let rest = data.dropFirst(Int(offset))
+    return Data(count.map { rest.prefix($0) } ?? rest)
+  }
+}
+
 /// The one paragraph that cmark reads from `markdown`.
 public func paragraph(_ markdown: String, sourceLocation: SourceLocation = #_sourceLocation) throws -> MarkdownText {
   let blocks = MarkdownBlock.parse(markdown)

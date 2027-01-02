@@ -480,12 +480,10 @@ extension Service {
   /// Sends the text to each session. A session's failure doesn't stop the
   /// others. The message can't answer a session's deferred question, because
   /// the user confirmed the group and not each session's question. `userWrote` says that the text is the user's own.
-  /// All the sessions share one `HostReadLimit.request`, because each start on a host can hold the state queue until its
-  /// command's deadline. A request that already has a limit keeps it.
+  /// All the sessions share one host limit, as `withSharedHostLimit` says.
   func deliver(_ text: String, to ids: [String], userWrote: Bool = false) -> [GroupSend.Result] {
     let extra: [String: JSON] = userWrote ? [MessageAuthor.userWroteKey: true] : [:]
-    let limit = HostReadLimit.request ?? HostReadLimit(seconds: config.hostReadSeconds, work: work)
-    return HostReadLimit.$request.withValue(limit) {
+    return withSharedHostLimit {
       ids.map { id in
         do {
           return GroupSend.Result(
@@ -495,5 +493,12 @@ extension Service {
         }
       }
     }
+  }
+
+  /// Runs `body`, which acts on several sessions, with one `HostReadLimit.request` for all of them, because each start
+  /// on a host can hold the state queue until its command's deadline. A request that already has a limit keeps it.
+  func withSharedHostLimit<T>(_ body: () throws -> T) rethrows -> T {
+    let limit = HostReadLimit.request ?? HostReadLimit(seconds: config.hostReadSeconds, work: work)
+    return try HostReadLimit.$request.withValue(limit, operation: body)
   }
 }
