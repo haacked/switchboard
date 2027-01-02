@@ -136,17 +136,11 @@ extension SessionRecord {
     var lastIsMidTurn = false
     // The turns since the last reply of a Stop. Text that sbd reads after two of them can come from either one.
     var turns = 0
-    // Whether the last reply is one that `repeatedReplyKey` marks. sbd had its prompt already, so a later prompt starts
-    // another turn. The prompt of other text from the transcript can arrive after the text.
-    var lastIsMarked = false
-    var promptSinceMarked = false
     for event in events where !event.fromSubagent {
       let isStop = event.kind == "Stop"
       guard let reply = reply(in: event) else {
         switch event.kind {
-        case "UserPromptSubmit":
-          turns += 1
-          promptSinceMarked = lastIsMarked
+        case "UserPromptSubmit": turns += 1
         // The turn that this Stop ended can have written text before it.
         case "Stop": turns = 2
         case "link_down": break
@@ -156,14 +150,12 @@ extension SessionRecord {
         continue
       }
       // The transcript can repeat the reply of the Stop beside it, without the whitespace around it. Two Stops with
-      // the same text are two replies. So is text that sbd found to be a new reply.
+      // the same text are two replies. So is text that sbd found to be a new reply. Its prompt and its Stop can both
+      // arrive after it, so a Stop with its text replaces it like other text from the transcript.
       let repeats = !(isStop && lastIsStop) && found.last.map { trimmed($0.text) == trimmed(reply.text) } ?? false
-      let isMarked = !isStop && event.data[SessionFacts.repeatedReplyKey]?.bool == true
-      if repeats && !isStop && !isMarked { continue }
-      if isStop && ((repeats && !promptSinceMarked) || lastIsMidTurn) { found.removeLast() }
+      if repeats, !isStop, event.data[SessionFacts.repeatedReplyKey]?.bool != true { continue }
+      if isStop && (repeats || lastIsMidTurn) { found.removeLast() }
       found.append(reply)
-      lastIsMarked = isMarked
-      promptSinceMarked = false
       lastIsStop = isStop
       lastIsMidTurn = event.kind == "reconciled" && turns < 2
       if isStop { turns = 0 }

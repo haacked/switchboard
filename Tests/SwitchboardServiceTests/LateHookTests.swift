@@ -334,17 +334,63 @@ private let id = "s1"
     }
   }
 
-  /// The text can come from the middle of the turn, so it counts only once the turn ended.
-  @Test func aRepeatedReplyCountsOnceTheTurnEnded() throws {
+  /// What sbd recorded after the newer prompt before it read the transcript.
+  enum RecordedEnd: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case nothing, idle, stopWithoutText, stopThenStopWithoutText
+  }
+
+  /// Text with a time at or after the newer prompt answers it, whether or not it repeats the last reply. A transcript
+  /// is read once per connection, so the text must count also while the turn still runs. After a Stop without text,
+  /// sbd can't tell a repeat from the text that an earlier Stop of the same turn reported, so the repeat counts as read.
+  @Test(
+    arguments: RecordedEnd.allCases,
+    [("OK", 35_000, true), ("Done.", 35_000, true), ("OK", 1_000, false), ("OK", nil, false)]
+      as [(String, Int64?, Bool)])
+  func textWrittenAfterThePromptAnswersItWhateverSbdRecordedOfTheTurn(
+    _ end: RecordedEnd, _ tail: (reply: String, clock: Int64?, isNew: Bool)
+  ) throws {
     try withSession { b in
-      try b.askThenFollowUp()
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      switch end {
+      case .nothing: break
+      case .idle: b.idle()
+      case .stopWithoutText: try b.hook("Stop", ["prompt_id": "p2"], clock: 40_000)
+      case .stopThenStopWithoutText:
+        try b.stop("OK", "p2", clock: 35_000)
+        try b.hook("Stop", ["prompt_id": "p2"], clock: 36_000)
+      }
+      let stopped = end == .stopWithoutText || end == .stopThenStopWithoutText
+      let isNew = tail.isNew && !(stopped && tail.reply == "OK")
+      let before = try b.facts()
 
-      b.applyTail("Should I merge?", clock: 35_000)
+      b.applyTail(tail.reply, clock: tail.clock)
+      if end == .nothing { b.idle() }
+
+      let facts = try b.facts()
+      #expect(!facts.turnRunning)
+      #expect((facts.lastReplyEvent != before.lastReplyEvent) == isNew)
+      #expect(facts.lastReply == (isNew ? tail.reply : before.lastReply))
+      #expect(facts.promptSinceReply == (!stopped && !isNew))
+      let replayed = try b.replayed()
+      #expect(replayed.lastReplyEvent == facts.lastReplyEvent)
+      #expect(replayed.promptSinceReply == facts.promptSinceReply)
+    }
+  }
+
+  /// While a turn runs, sbd records the transcript's text only with newer activity, whatever the text.
+  @Test(arguments: ["OK", "Done."])
+  func textReadWhileATurnRunsNeedsNewerActivity(_ reply: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+
+      b.applyTail(reply, clock: 35_000, activity: 0)
+
+      #expect(try b.events("reconciled").isEmpty)
       #expect(try b.facts().promptSinceReply)
-
-      b.idle()
-      b.applyTail("Should I merge?", clock: 35_000)
-      #expect(try !b.facts().promptSinceReply)
     }
   }
 
@@ -399,6 +445,27 @@ private let id = "s1"
       let after = try b.facts()
       #expect(after.lastReply == before.lastReply)
       #expect(after.lastActivity == before.lastActivity)
+    }
+  }
+
+  /// A live SessionStart waits for the reconcile, so sbd applies the read before it. The facts are then those of a Stop
+  /// that arrived before the `/resume`.
+  @Test(arguments: [true, false])
+  func aReplyReadBeforeAResumeStaysAsAfterAnOnTimeStop(_ onTime: Bool) throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      if onTime {
+        try b.stop("Yes, it is ready.", "follow-up", clock: 35_000)
+      } else {
+        b.idle()
+        b.applyTail("Yes, it is ready.", clock: 35_000, known: try b.startRead())
+      }
+
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-other"], clock: 40_000)
+
+      let facts = try b.facts()
+      #expect(facts.lastReply == "Yes, it is ready.")
+      #expect(!facts.promptSinceReply)
     }
   }
 

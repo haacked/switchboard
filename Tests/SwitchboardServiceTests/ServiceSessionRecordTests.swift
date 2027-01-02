@@ -249,14 +249,33 @@ private func work(_ id: String = id, group: SessionGroup? = nil, byHand: Bool = 
           [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
         )),
       Named(
-        "a new reply with the text of the Stop, and then the next turn's Stop with that text",
+        "a new reply with the text of the Stop, and then its own prompt and Stop, which both come late",
         (
           [
             .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
             .read("reconciled", "A", at: 20, repeated: true), .other("UserPromptSubmit", at: 30, ["prompt": "P"]),
             .stop("A", at: 40),
           ],
-          [.init(t: 10, text: "A"), .init(t: 20, text: "A"), .init(t: 40, text: "A")]
+          [.init(t: 10, text: "A"), .init(t: 40, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop, and then the next turn's Stop with other text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .other("UserPromptSubmit", at: 30, ["prompt": "P"]),
+            .stop("B", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A"), .init(t: 40, text: "B")]
+        )),
+      Named(
+        "a new reply with the text of the Stop from the middle of a turn, and then that turn's Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "B")]
         )),
       Named(
         "a prompt and a Stop that both come late",

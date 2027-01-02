@@ -453,9 +453,10 @@ extension Service {
   /// after the read began, as after a `/resume` in the pane.
   ///
   /// A reply that the facts have not read, as `SessionFacts.hasRead` says, is new. A reply can also have the same text
-  /// as the last one that sbd read. It is a new reply when a prompt has no reply yet, no turn runs, and
-  /// `replyFollowsNewestPrompt` is true. The event then has `SessionFacts.repeatedReplyKey`, because the facts can't
-  /// tell it from the old reply. It runs on the state queue.
+  /// as the last one that sbd read. It is a new reply when a prompt has no reply yet and `replyFollowsNewestPrompt` is
+  /// true, also while a turn runs, because no later step reads the transcript again. The event then has
+  /// `SessionFacts.repeatedReplyKey`, because the facts can't tell it from the old reply. After a Stop without text,
+  /// the same text can be what an earlier Stop of that turn reported, so it counts as read. It runs on the state queue.
   func applyTail(
     _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil,
     known: KnownReply? = nil
@@ -468,8 +469,7 @@ extension Service {
     var repeated = false
     if let reply = tail.lastReply {
       if e.facts.hasRead(reply) {
-        repeated =
-          e.facts.promptSinceReply && !e.facts.turnRunning && replyFollowsNewestPrompt(tail, of: id) == true
+        repeated = e.facts.promptSinceReply && replyFollowsNewestPrompt(tail, of: id) == true
         isNew = repeated
       } else if replyFollowsNewestPrompt(tail, of: id) == false {
         tail.lastReply = nil
