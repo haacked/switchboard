@@ -217,6 +217,12 @@ enum RemoteShellProtocol {
     ["/bin/sh", "-c", text, "sb"] + arguments
   }
 
+  /// A shell command that pipes `producer` into `consumer` and fails when either fails. A plain pipe reports only the
+  /// status of `consumer`. The status of `producer` goes through fd 3, and the output of `consumer` through fd 4.
+  static func pipe(_ producer: String, into consumer: String) -> String {
+    #"{ exec 4>&1; s=$({ { \#(producer); echo $? >&3; } | \#(consumer) >&4; } 3>&1) && [ "$s" = 0 ]; }"#
+  }
+
   private static func statArguments(_ format: StatFormat) -> String {
     format.arguments.map(shellQuote).joined(separator: " ")
   }
@@ -232,8 +238,8 @@ enum RemoteShellProtocol {
     let start = offset >= UInt64(Int64.max) ? Int64.max : Int64(offset) + 1
     return script(
       #"[ -f "$1" ] && [ -r "$1" ] || exit \#(noStatus); exec <"$1"; "#
-        + #"if [ "$3" = all ]; then exec tail -c "+$2"; elif [ "$3" -ne 0 ]; then exec 4>&1; "#
-        + #"s=$({ { tail -c "+$2"; echo $? >&3; } | head -c "$3" >&4; } 3>&1) && [ "$s" = 0 ] || exit 1; fi"#,
+        + #"if [ "$3" = all ]; then exec tail -c "+$2"; elif [ "$3" -ne 0 ]; then "#
+        + pipe(#"tail -c "+$2""#, into: #"head -c "$3""#) + " || exit 1; fi",
       [path, String(start), count.map { String($0) } ?? "all"])
   }
 

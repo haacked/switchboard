@@ -519,6 +519,35 @@ private let cutAnswers = [
       })
   }
 
+  @Test(.timeLimit(.minutes(1)), arguments: ["exit 1", "/usr/bin/head -n 1; exit 1"])
+  func aReadWhoseHeadFailsRecordsAndCutsNothingAndLeavesTheFloor(head: String) throws {
+    let key = SiteKey.host("mini")
+    try withReadyService(config: ["sessionNames": ["enabled": false]]) { b, service, facts in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let spool = line(old) + line(now)
+      let spoolPath = "\(facts.folder)/spool.jsonl"
+      try spool.write(to: URL(fileURLWithPath: spoolPath))
+      service.setSpoolFloor(key, keeping: Spool.parse(line(old - 1)).lines)
+      try SiteBench.write(
+        "#!/bin/sh\n[ $# -le 2 ] || exec /usr/bin/head \"$@\"\n\(head)\n", to: "\(b.home)/box-bin/head")
+      // The spool read runs in a shell of its own, whose PATH lacks `box-bin` unless the stub gets this variable.
+      let wrapper = "\(b.home)/ssh-wrapper"
+      let real = try String(contentsOfFile: wrapper, encoding: .utf8)
+      let path = "\(b.home)/box-bin:/usr/bin:/bin"
+      try SiteBench.write("#!/bin/sh\nexport SB_SSH_STUB_PATH=\(shellQuote(path))\n\(real)", to: wrapper)
+      let site = try #require(service.sites.site(key))
+      let queue = try #require(service.sites.queue(key))
+
+      let error = #expect(throws: APIError.self) { try queue.sync { try service.reconcileSpool(key, site, facts) } }
+
+      if let error { #expect("\(error)".contains("can't read \(spoolPath) on mini"), "\(error)") }
+      #expect(try !isRecorded(service, old))
+      #expect(try !isRecorded(service, now))
+      #expect(FileManager.default.contents(atPath: spoolPath) == spool)
+      #expect(service.queue.sync { service.siteStates[key]?.spoolFloor ?? nil }?.text == id(old - 1))
+    }
+  }
+
   /// A read that showed the line gone lets the prune forget its id.
   @Test(.timeLimit(.minutes(1)))
   func anIdRecordedBeforeTheReadWhoseLineTheReadDoesNotHoldIsForgotten() throws {
@@ -574,10 +603,7 @@ private let cutAnswers = [
     let home = try makeShortTempFolder()
     defer { try? FileManager.default.removeItem(atPath: home) }
     try FileManager.default.createDirectory(atPath: "\(home)/.sb", withIntermediateDirectories: true)
-    let facts = BoxFacts(
-      epoch: 1, home: home, shell: "/bin/sh", user: "", lang: "", tmux: "/usr/bin/true", git: "/usr/bin/true",
-      python: "/usr/bin/true", clockOffsetMs: 0)
-    try body(facts, "\(home)/.sb/spool.jsonl")
+    try body(stubBoxFacts(home: home), "\(home)/.sb/spool.jsonl")
   }
 
   @Test(.timeLimit(.minutes(1)))

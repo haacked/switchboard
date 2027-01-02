@@ -223,6 +223,10 @@ public enum BoxLabel {
 /// The devbox that a perSession host made for one session. A session that an older sbd stored has none.
 public struct BoxRecord: Codable, Equatable, Sendable {
   public var workspace: String
+  /// The `owner/name` of each repository that the host's `repos` gave the session's folder when the session was
+  /// created. A later config.json can give the folder to another repository. A record that an older sbd stored has
+  /// none.
+  public var repositories: [String]?
   /// Coder's id of the workspace. sbd sets it only when hogli's output shows that its run created the workspace and
   /// the `coder list` read before that run listed no workspace with the id. A record without one means that sbd
   /// can't show that it created a workspace for the session.
@@ -237,10 +241,11 @@ public struct BoxRecord: Codable, Equatable, Sendable {
   public var retryAt: Int64?
 
   public init(
-    workspace: String, id: String? = nil, ran: Bool = false, failures: Int = 0, firstFailureAt: Int64? = nil,
-    retryAt: Int64? = nil
+    workspace: String, repositories: [String]? = nil, id: String? = nil, ran: Bool = false, failures: Int = 0,
+    firstFailureAt: Int64? = nil, retryAt: Int64? = nil
   ) {
     self.workspace = workspace
+    self.repositories = repositories
     self.id = id
     self.ran = ran
     self.failures = failures

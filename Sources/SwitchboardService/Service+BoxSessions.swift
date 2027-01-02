@@ -40,7 +40,8 @@ extension Service {
     if args.base?.isEmpty == false {
       throw APIError("a session on \(name) starts a new branch at its box's HEAD, so it takes no --base")
     }
-    guard host.repos.values.contains(args.path) else {
+    let repositories = Self.repositories(at: args.path, in: host.repos)
+    guard !repositories.isEmpty else {
       let folders = Set(host.repos.values).sorted().joined(separator: ", ")
       throw APIError(
         "a session on \(name) runs in a folder that its repos in \(home.config) name as typed, and \(args.path) is none of: \(folders)"
@@ -67,7 +68,7 @@ extension Service {
         "\(twin) already has the label \(label), so hogli would use it instead of creating \(workspace). Use another branch name"
       )
     }
-    return BoxRecord(workspace: workspace)
+    return BoxRecord(workspace: workspace, repositories: repositories)
   }
 
   /// Refuses a workspace that the record of another session holds. It runs on the state queue.
@@ -367,7 +368,7 @@ extension Service {
   }
 
   /// Opens the box's link and sets the box up, checks that origin is on github.com for each repository that the
-  /// host's `repos` give the folder, and checks out the session's branch there: the local branch when it exists,
+  /// session was started for, and checks out the session's branch there: the local branch when it exists,
   /// else the branch that origin holds, else a new branch at the box's HEAD. A branch that origin holds tracks it. It
   /// asks origin for the branch itself, and adds the branch to origin's fetch refspec when the clone's refspec leaves
   /// it out, because git tracks only a branch that a refspec maps. It then saves the folder's path, ends the creation
@@ -379,7 +380,7 @@ extension Service {
       throw APIError("sbd has no session \(id) with a branch")
     }
     let cwd = try site.expand(session.cwd)
-    try requireOrigin(of: session.cwd, at: cwd, on: site)
+    try requireOrigin(of: session, at: cwd, on: site)
     let gitPath = try site.git()
     try site.confirmed("the checkout of \(branch)") { machine in
       func git(_ args: [String]) throws -> CommandResult {
@@ -445,13 +446,19 @@ extension Service {
     }
   }
 
-  /// Checks that origin of the checkout at `cwd`, the folder `folder` as typed, is on github.com for each repository
-  /// that the host's `repos` give the folder, because the checkout fetches the branch from origin. `sb spawn` keeps
-  /// only the folder of its repository, so it refuses a folder that the `repos` no longer name. It runs off the state
-  /// queue.
-  private func requireOrigin(of folder: String, at cwd: String, on site: RemoteSite) throws {
+  /// The repositories to which `repos` gives `folder`, as typed.
+  private static func repositories(at folder: String, in repos: [String: String]) -> [String] {
+    repos.filter { $0.value == folder }.keys.sorted()
+  }
+
+  /// Checks that origin of the session's checkout at `cwd` is on github.com for each repository in the session's box
+  /// record, because the checkout fetches the branch from origin. For a record without repositories, the host's `repos`
+  /// name them, and it refuses a folder that the `repos` no longer name. It runs off the state queue.
+  private func requireOrigin(of session: Session, at cwd: String, on site: RemoteSite) throws {
     let host = site.key.host
-    let repositories = (config.hosts[host]?.repos ?? [:]).filter { $0.value == folder }.keys.sorted()
+    let folder = session.cwd
+    let repositories =
+      session.box?.repositories ?? Self.repositories(at: folder, in: config.hosts[host]?.repos ?? [:])
     guard !repositories.isEmpty else {
       throw APIError(
         "the repos of \(host) in \(home.config) no longer name \(folder), so sbd can't tell which repository the "
