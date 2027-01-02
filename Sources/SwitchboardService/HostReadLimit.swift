@@ -11,6 +11,12 @@ struct HostCommandInvalid: Error, CustomStringConvertible {
   let description: String
 }
 
+/// A command that the host got whole and did not answer before its deadline, though its shell stayed open. The host ends
+/// a command that runs past its timeout and then answers, so the command's program may be one that the host can't end.
+struct HostCommandUnanswered: Error, CustomStringConvertible {
+  let description: String
+}
+
 extension Error {
   /// Whether the host never got the command that failed with this error. False means that the command may have run.
   var sentNothingToHost: Bool {
