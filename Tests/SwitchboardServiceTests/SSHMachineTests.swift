@@ -309,6 +309,48 @@ final class ScriptShell: HostShell {
     }
   }
 
+  /// A host whose `tool` runs the script, and whose folder holds `spool` in `spool.jsonl`, or no such file for nil.
+  private func withSpool(
+    _ spool: Data?, _ tool: String, _ script: String, program: String, _ body: (SSHMachine, BoxFacts) throws -> Void
+  ) throws {
+    try withTool(tool, script, program: program) { shell, path in
+      let facts = stubBoxFacts(home: (path as NSString).deletingLastPathComponent)
+      try FileManager.default.createDirectory(atPath: facts.folder, withIntermediateDirectories: true)
+      try spool?.write(to: URL(fileURLWithPath: "\(facts.folder)/spool.jsonl"))
+      try body(SSHMachine(shell: { shell }), facts)
+    }
+  }
+
+  /// The shell's handshake needs a `base64 -d` that works.
+  @Test(
+    .timeLimit(.minutes(1)), arguments: remoteShellPrograms,
+    [
+      ["head", "exit 1"], ["head", "/usr/bin/head -n 1; exit 1"], ["head", "/usr/bin/head -c 12; kill -KILL $$"],
+      ["base64", "[ $# -eq 0 ] || exec /usr/bin/base64 \"$@\"; exit 1"],
+    ])
+  func aSpoolReadWhoseToolFailsThrows(program: String, tool: [String]) throws {
+    let lines = (1...2).map { n in
+      #"{"v":1,"id":"0170000000000000000\#(n)-4242-abcd","session":"s1","payload":{"hook_event_name":"Stop"}}"# + "\n"
+    }
+    let spool = Data(lines.joined().utf8)
+    try #require(Spool.parse(spool).lines.count == 2)
+    try withSpool(spool, tool[0], tool[1], program: program) { machine, facts in
+      let error = #expect(throws: APIError.self) { try Service.readSpool(machine, facts: facts, host: "mini") }
+
+      if let error { #expect("\(error)".contains("can't read \(facts.folder)/spool.jsonl on mini"), "\(error)") }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, [mixedBytes(200_000), Data(), nil])
+  func aSpoolReadGivesTheBytesOfTheFile(program: String, spool: Data?) throws {
+    try withSpool(spool, "head", "exec /usr/bin/head \"$@\"", program: program) { machine, facts in
+      let read = try Service.readSpool(machine, facts: facts, host: "mini")
+
+      let same = read == spool ?? Data()
+      #expect(same, "the read holds \(read.count) bytes, and the file \(spool?.count ?? 0)")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, [0, 5])
   func aReadOfAMissingFileIsAnAnswer(program: String, count: Int) throws {
     try withRemoteShellTempFolder { folder in
