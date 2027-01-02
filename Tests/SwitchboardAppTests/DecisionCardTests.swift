@@ -479,7 +479,7 @@ private let draftPlacements: [DraftPlacement] = [
 
   @Test(arguments: [("card:7", "s1", true), ("card:8", "s1", false), ("card:7", "s2", false)])
   func onlyTheSessionsCardWithTheItemsRefIsItsOwn(_ ref: String, _ session: String, _ own: Bool) throws {
-    let card = try card(ref: ref, session: session)
+    let card = try self.card(ref: ref, session: session)
     #expect(DecisionCard.isOwn(card, of: item, on: needsItem("s1")) == own)
   }
 

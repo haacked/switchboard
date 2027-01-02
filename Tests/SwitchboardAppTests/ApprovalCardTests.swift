@@ -120,13 +120,13 @@ final class InboxCard {
 
   /// The field's frame in the coordinates of `HostedElement.frame`.
   func fieldFrame(_ placeholder: String) throws -> CGRect {
-    let field = try #require(field(placeholder), "no field \(placeholder)")
+    let field = try #require(self.field(placeholder), "no field \(placeholder)")
     return hosted.window.convertToScreen(field.convert(field.bounds, to: nil))
   }
 
   /// Types `text` into the field, as the keyboard does.
   func type(_ text: String, into placeholder: String) throws {
-    let field = try #require(field(placeholder), "no field \(placeholder)")
+    let field = try #require(self.field(placeholder), "no field \(placeholder)")
     try #require(hosted.window.makeFirstResponder(field))
     try #require(field.currentEditor() as? NSTextView).insertText(
       text, replacementRange: NSRange(location: NSNotFound, length: 0))
