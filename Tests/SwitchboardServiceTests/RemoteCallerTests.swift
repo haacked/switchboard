@@ -2872,8 +2872,10 @@ private func answer(_ facts: BoxFacts) throws {
   /// Its message is the text that `expectTicksStartEachMemberOnce` expects.
   private let pausedByUser = Pause(by: .you, since: 1, message: "hi")
 
-  private func resumeProject(_ service: Service) throws -> [PauseRow] {
-    let response = service.handleOnLargeStack(Request(op: "resume", args: ["group": "g1"]))
+  private func resumeProject(_ service: Service, message: String? = nil) throws -> [PauseRow] {
+    var args: [String: JSON] = ["group": "g1"]
+    if let message { args["message"] = .string(message) }
+    let response = service.handleOnLargeStack(Request(op: "resume", args: .object(args)))
     try #require(response.ok, "\(response.error ?? "")")
     return try JSONCoding.convert(response.result, to: PauseReport.self).sessions
   }
@@ -2976,6 +2978,21 @@ private func answer(_ facts: BoxFacts) throws {
       #expect(try resumeProject(service) == [row("s1", .skipped), row("s2", .resumed)])
       try expectTicksStartEachMemberOnce(service)
       #expect(startCommands(facts) == 3)
+    }
+  }
+
+  /// A later resume of s2 without the message would send the text of its pause.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeSaysThatAKeptPauseDidNotGetItsMessage() throws {
+    try withStoppedMembers(script: noAnswer, pause: pausedByUser) { service, _ in
+      let rows = try resumeProject(service, message: "go on")
+
+      #expect(rows.count == 2 && rows.first == row("s1", .resumed), "\(rows)")
+      try expectStaysPaused(rows.last, "s2", in: service)
+      let error = try #require(rows.last?.error)
+      #expect(error.contains("didn't get this request's message"), "\(error)")
+      #expect(error.hasSuffix("sb resume s2 --message \"…\""), "\(error)")
+      #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["go on"])
     }
   }
 

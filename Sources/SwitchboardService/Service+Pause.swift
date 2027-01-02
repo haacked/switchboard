@@ -581,7 +581,10 @@ extension Service {
         do {
           return try resumeOne(id)
         } catch let error as HostUnread where self.entries[id]?.session.pause != nil {
-          throw APIError("\(error). It stays paused, so resume it again with: sb resume \(id)")
+          let (missed, flag) =
+            text == nil ? ("", "") : (" and didn't get this request's message", " --message \"…\"")
+          throw APIError(
+            "\(error). The session stays paused\(missed), so resume it again with: sb resume \(id)\(flag)")
         }
       }
       return try JSON(
