@@ -139,10 +139,6 @@ extension Service {
     (claudeCommand(onHost: host) as NSString).lastPathComponent
   }
 
-  /// `~/.claude` on the session's host, with `~` resolved there. It throws `HostUnread` while the host's site is
-  /// not ready.
-  func hostClaudeFolder(_ session: Session) throws -> String { "\(try site(for: session).userHome())/.claude" }
-
   /// The snapshot of the session's site. It is nil for a session on a host unless the host answered a read on
   /// the link's current connection and the reconcile finished on that connection.
   func snapshot(of id: String) -> Snapshot? {

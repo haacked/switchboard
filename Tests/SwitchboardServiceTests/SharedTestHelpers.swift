@@ -389,3 +389,20 @@ func hostEventID(at ms: Int64, ns: Int64 = 0) throws -> HostEventID {
   let digits = String(ms * 1_000_000 + ns)
   return try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
 }
+
+/// The requests that read a session's transcript within `Config.hostReadSeconds`.
+let transcriptOps = ["reply", "item-context", "chat-log"]
+
+func requestTranscript(_ op: String, _ service: Service) -> Response {
+  // `chat-log` reads a work session only with this role.
+  service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "role": "assistant"]))
+}
+
+/// Writes a Claude transcript whose only message is the reply `text`.
+func writeReply(_ text: String, to path: String) throws {
+  let line: JSON = [
+    "type": "assistant", "isSidechain": false,
+    "message": ["role": "assistant", "content": [["type": "text", "text": .string(text)]]],
+  ]
+  try write(line.text + "\n", to: path)
+}
