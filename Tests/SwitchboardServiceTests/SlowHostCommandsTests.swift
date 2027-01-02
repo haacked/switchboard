@@ -1,0 +1,673 @@
+import Foundation
+import Testing
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+/// A session `s1` on a host whose file commands the test can fail or hold, one path at a time.
+///
+/// The service builds its own site, which has no `CallRecorder`. So the host's shell logs each file command instead.
+private struct SlowHost {
+  struct FileCommand {
+    var isRead: Bool
+    var path: String
+    /// The first byte that a read asks for.
+    var start: UInt64
+    /// Nil for a read up to the end of the file.
+    var count: UInt64?
+  }
+
+  let b: SiteBench
+  let service: Service
+  let home: String
+
+  var account: String { "\(home)/.claude" }
+  var project: String { "\(home)/work/.claude" }
+  var transcript: String { "\(account)/projects/elsewhere/u-s1.jsonl" }
+
+  init(_ b: SiteBench, _ service: Service, _ facts: BoxFacts) throws {
+    (self.b, self.service, home) = (b, service, facts.home)
+    try FileManager.default.createDirectory(atPath: "\(facts.home)/work", withIntermediateDirectories: true)
+    let bin = "\(b.home)/box-bin"
+    try FileManager.default.moveItem(atPath: "\(bin)/sh", toPath: "\(bin)/sh-site")
+    // `$2` is the script's text, `$4` is the path, and a read has its first byte, counted from 1, and its count next.
+    // A held command gives up after about 20 s, so a failed test leaves no process behind.
+    try SiteBench.write(
+      """
+      #!/bin/sh
+      d=\(shellQuote(b.home))
+      if [ "$3" = sb ]; then
+        case $2 in *'tail -c'*) kind=read ;; *) kind=other ;; esac
+        printf '%s\\t%s\\t%s\\t%s\\n' "$kind" "$4" "$5" "$6" >>"$d/file-commands"
+        if [ -f "$d/fault" ]; then . "$d/fault"; fi
+      fi
+      exec \(shellQuote("\(bin)/sh-site")) "$@"
+
+      """, to: "\(bin)/sh")
+    try addSession()
+  }
+
+  func addSession() throws {
+    let session = remoteSession("s1", cwd: "\(home)/work")
+    try service.store.save(session)
+    service.queue.sync { service.entries["s1"] = Service.Entry(session: session) }
+  }
+
+  // MARK: The host's files
+
+  func append(_ text: String, to path: String) throws {
+    let file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    defer { try? file.close() }
+    try file.seekToEnd()
+    try file.write(contentsOf: Data(text.utf8))
+  }
+
+  /// One file in each folder that the request scans, and a skill folder without a SKILL.md.
+  func writeCommands() throws {
+    try write("account skill", to: "\(account)/skills/account-skill/SKILL.md")
+    try write("project skill", to: "\(project)/skills/project-skill/SKILL.md")
+    try write("account command", to: "\(account)/commands/account-command.md")
+    try write("project command", to: lastFile)
+    try FileManager.default.createDirectory(atPath: noSkill, withIntermediateDirectories: true)
+  }
+
+  static let names: Set = ["account-skill", "project-skill", "account-command", "project-command"]
+
+  var noSkill: String { "\(account)/skills/a-folder-without-a-skill" }
+  /// The file of `writeCommands` that the scan reads last.
+  var lastFile: String { "\(project)/commands/project-command.md" }
+
+  // MARK: Faults
+
+  /// Runs the shell text before each file command, until `answerAgain`.
+  func fault(_ script: String) throws { try b.set("fault", script) }
+
+  func leaveUnanswered(_ path: String) throws {
+    try fault("if [ \"$4\" = \(shellQuote(path)) ]; then exit 143; fi\n")
+  }
+
+  /// The commands on the path get no answer until `answerAgain`.
+  func hold(_ path: String) throws {
+    try fault(
+      """
+      if [ "$4" = \(shellQuote(path)) ]; then
+        i=0
+        while [ -f "$d/fault" ] && [ $i -lt 400 ]; do i=$((i + 1)); /bin/sleep 0.05; done
+      fi
+
+      """)
+  }
+
+  /// The host runs the commands on the path, but each one ends only at `answerAgain`.
+  func answerLate(_ path: String) throws {
+    try fault(
+      """
+      if [ "$4" = \(shellQuote(path)) ]; then
+        \(shellQuote("\(b.home)/box-bin/sh-site")) "$@"
+        status=$?
+        i=0
+        while [ -f "$d/fault" ] && [ $i -lt 400 ]; do i=$((i + 1)); /bin/sleep 0.05; done
+        exit $status
+      fi
+
+      """)
+  }
+
+  func answerAgain() { try? FileManager.default.removeItem(atPath: "\(b.home)/fault") }
+
+  // MARK: The host's log
+
+  var commands: [FileCommand] {
+    let text = (try? String(contentsOfFile: "\(b.home)/file-commands", encoding: .utf8)) ?? ""
+    return text.split(separator: "\n").compactMap {
+      let f = $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+      guard f.count == 4 else { return nil }
+      return FileCommand(isRead: f[0] == "read", path: f[1], start: (UInt64(f[2]) ?? 1) - 1, count: UInt64(f[3]))
+    }
+  }
+
+  func clearLog() throws { try b.set("file-commands", "") }
+
+  /// The skill and command files that the host was asked to read since `clearLog`, with a path for each read.
+  var skillReads: [String] {
+    commands.filter { $0.isRead && $0.path.hasSuffix(".md") }.map(\.path)
+  }
+
+  // MARK: The request
+
+  func request() -> Response {
+    requestCommands(service)
+  }
+
+  /// Sends the request on another thread. The function that it returns waits for the answer.
+  func requestInBackground() -> () -> Response {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var answer: Response?
+    nonisolated(unsafe) let host = self
+    DispatchQueue.global().async {
+      answer = host.request()
+      done.signal()
+    }
+    return {
+      done.wait()
+      return answer!
+    }
+  }
+
+  var link: HostLink? { service.sites.link(.host("mini")) }
+
+  /// Connects the link again and leaves setup to the caller.
+  func reconnect() throws {
+    let link = try #require(link)
+    let before = link.status.connection
+    link.disconnect()
+    link.connect()
+    try #require(waitUntil(seconds: 10) { link.status.state == .connected && link.status.connection > before })
+  }
+
+  func setUp() throws { _ = try #require(service.sites.site(.host("mini"))).prepare() }
+}
+
+private func requestCommands(_ service: Service) -> Response {
+  service.handleOnLargeStack(Request(op: "slash-commands", args: ["session": "s1"]))
+}
+
+private func withSlowHost(_ body: (SlowHost) throws -> Void) throws {
+  try withReadyService { b, service, facts in
+    let host = try SlowHost(b, service, facts)
+    defer { host.answerAgain() }
+    try body(host)
+  }
+}
+
+/// The rows of the answer, less Claude Code's own commands, from name to description.
+private func rows(_ response: Response, sourceLocation: SourceLocation = #_sourceLocation) throws -> [String: String] {
+  try #require(response.ok, "\(response.error ?? "")", sourceLocation: sourceLocation)
+  let commands = try #require(response.result?["commands"]?.array, sourceLocation: sourceLocation)
+  return Dictionary(
+    commands.filter { $0["source"]?.string != "builtIn" }.map {
+      ($0["name"]?.string ?? "", $0["description"]?.string ?? "")
+    }, uniquingKeysWith: { first, _ in first })
+}
+
+private func listing(_ items: [String: String], initial: Bool) -> String {
+  let names = items.keys.sorted()
+  let attachment: JSON = [
+    "type": "skill_listing", "isInitial": .bool(initial), "names": .array(names.map { .string($0) }),
+    "content": .string(names.map { "- \($0): \(items[$0]!)" }.joined(separator: "\n")),
+  ]
+  return (["type": "attachment", "isSidechain": false, "attachment": attachment] as JSON).text + "\n"
+}
+
+/// An answer is the whole list, or the request fails.
+@Suite struct SlowHostWholeAnswerTests {
+  @Test(.timeLimit(.minutes(1)))
+  func anAnsweredReadGivesEveryCommand() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      try write(listing(["listed": "from the transcript"], initial: true), to: host.transcript)
+
+      let answer = host.request()
+
+      // With a listing, a scanned skill that the model can call comes only from the listing.
+      #expect(try rows(answer) == ["listed": "from the transcript"])
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func filesAndFoldersThatTheHostAnsweredAreMissingAreNoFailure() throws {
+    try withSlowHost { host in
+      let empty = host.request()
+      #expect(try rows(empty).isEmpty)
+      #expect(empty.result?["listing"]?.bool == false)
+
+      try host.writeCommands()
+
+      #expect(try Set(rows(host.request()).keys) == SlowHost.names)
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: ["script-status 143", "script-status 127", "script-status 2", "a timeout", "a dropped link"])
+  func aRequestWhoseCommandsGetNoAnswerFails(shape: String) throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      try makeUnanswered(shape, host.b, host.service)
+
+      #expect(!host.request().ok)
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      ".claude/skills", ".claude/commands", "work/.claude/skills", "work/.claude/commands",
+      ".claude/skills/account-skill/SKILL.md", ".claude/skills/a-folder-without-a-skill/SKILL.md",
+      ".claude/commands/account-command.md", "work/.claude/skills/project-skill/SKILL.md",
+      "work/.claude/commands/project-command.md", ".claude/settings.json", ".claude/projects",
+      ".claude/projects/elsewhere/u-s1.jsonl",
+    ])
+  func oneCommandWithNoAnswerFailsTheRequest(path: String) throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      try write(listing(["listed": "x"], initial: true), to: host.transcript)
+      try host.leaveUnanswered("\(host.home)/\(path)")
+
+      let answer = host.request()
+
+      try #require(host.commands.contains { $0.path == "\(host.home)/\(path)" }, "the request never asked for the path")
+      #expect(!answer.ok)
+    }
+  }
+
+  /// The host answers whether the transcript exists and how long it is, and not what it holds.
+  @Test(.timeLimit(.minutes(1)))
+  func aTranscriptReadWithNoAnswerFailsTheRequest() throws {
+    try withSlowHost { host in
+      try write(listing(["listed": "x"], initial: true), to: host.transcript)
+      try host.fault("case $4 in *.jsonl) if [ \"$kind\" = read ]; then exit 143; fi ;; esac\n")
+
+      #expect(!host.request().ok)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aConnectionWhoseSetupHasNotRunFailsTheRequest() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      try host.reconnect()
+      try #require(host.service.sites.site(.host("mini"))?.facts == nil)
+
+      #expect(!host.request().ok)
+    }
+  }
+}
+
+/// What a failed request leaves for the next one.
+@Suite struct SlowHostRetryTests {
+  enum Failure: String, CaseIterable, Sendable {
+    case noAnswer, outOfTime, droppedLink
+  }
+
+  /// Sends a request that fails at `lastFile`, then lets the host answer again. It returns the skill and command files
+  /// that the host answered.
+  private func failOnce(_ failure: Failure, _ host: SlowHost) throws -> Set<String> {
+    try host.clearLog()
+    let usual = host.service.slashReadSeconds
+    let dropped = DispatchSemaphore(value: 0)
+    switch failure {
+    case .noAnswer:
+      try host.leaveUnanswered(host.lastFile)
+    case .outOfTime:
+      try host.hold(host.lastFile)
+      host.service.slashReadSeconds = 3
+    case .droppedLink:
+      try host.hold(host.lastFile)
+      nonisolated(unsafe) let host = host
+      DispatchQueue.global().async {
+        _ = waitUntil(seconds: 15) { host.skillReads.contains(host.lastFile) }
+        host.link?.disconnect()
+        dropped.signal()
+      }
+    }
+
+    let answer = host.request()
+
+    if failure == .droppedLink { dropped.wait() }
+    host.answerAgain()
+    host.service.slashReadSeconds = usual
+    #expect(!answer.ok)
+    let read = Set(host.skillReads)
+    try #require(read.contains(host.lastFile), "the request never reached the last file")
+    if failure == .droppedLink {
+      try host.reconnect()
+      try host.setUp()
+    }
+    try host.clearLog()
+    return read.subtracting([host.lastFile])
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases)
+  func theNextRequestReadsOnlyTheFilesThatTheHostDidNotAnswer(failure: Failure) throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let answered = try failOnce(failure, host)
+      try #require(answered.contains("\(host.noSkill)/SKILL.md"))
+
+      let found = try rows(host.request())
+
+      #expect(Set(found.keys) == SlowHost.names)
+      #expect(answered.isDisjoint(with: host.skillReads), "\(host.skillReads)")
+    }
+  }
+
+  /// A read that fails again and again still gets further each time.
+  @Test(.timeLimit(.minutes(1)))
+  func answersAddUpOverSeveralFailedRequests() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let first = "\(host.project)/skills/project-skill/SKILL.md"
+      try host.leaveUnanswered(first)
+      #expect(!host.request().ok)
+      _ = try failOnce(.noAnswer, host)
+
+      #expect(try Set(rows(host.request()).keys) == SlowHost.names)
+      #expect(host.skillReads == [host.lastFile])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aFileWithNoAnswerIsReadAgainAndNotTakenAsMissing() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      _ = try failOnce(.noAnswer, host)
+
+      let found = try rows(host.request())
+
+      #expect(host.skillReads.contains(host.lastFile))
+      #expect(found["project-command"] == "project command")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func anEditShowsOnTheRequestAfterASuccess() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      _ = try failOnce(.noAnswer, host)
+      #expect(try rows(host.request())["account-skill"] == "account skill")
+      try write("edited", to: "\(host.account)/skills/account-skill/SKILL.md")
+      try write("new", to: "\(host.noSkill)/SKILL.md")
+
+      let found = try rows(host.request())
+
+      #expect(found["account-skill"] == "edited")
+      #expect(found["a-folder-without-a-skill"] == "new")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aRemovedSessionLeavesNoAnswers() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let answered = try failOnce(.noAnswer, host)
+      try onQueue(host.service) { try host.service.forgetSession("s1", resolving: []) }
+      try host.addSession()
+      try write("edited", to: "\(host.account)/skills/account-skill/SKILL.md")
+
+      let found = try rows(host.request())
+
+      #expect(found["account-skill"] == "edited")
+      #expect(answered.isSubset(of: host.skillReads))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aSkillAddedOrRemovedBetweenTwoAttemptsIsSeen() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      _ = try failOnce(.noAnswer, host)
+      try FileManager.default.removeItem(atPath: "\(host.account)/skills/account-skill")
+      try write("added", to: "\(host.account)/skills/added/SKILL.md")
+
+      let found = try rows(host.request())
+
+      #expect(Set(found.keys) == SlowHost.names.subtracting(["account-skill"]).union(["added"]))
+    }
+  }
+
+  /// The first request runs out of time while the host answers its read of the settings, which is its last command.
+  @Test(.timeLimit(.minutes(1)))
+  func settingsThatChangeBetweenTwoAttemptsAreSeen() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let settings = "\(host.account)/settings.json"
+      try write(#"{"skillOverrides": {"project-skill": "off"}}"#, to: settings)
+      try host.answerLate(settings)
+      let usual = host.service.slashReadSeconds
+      host.service.slashReadSeconds = 3
+      let first = host.request()
+      host.service.slashReadSeconds = usual
+      #expect(!first.ok)
+      try #require(host.commands.contains { $0.path == settings }, "the request never asked for the settings")
+      try write(#"{"skillOverrides": {"account-skill": "off"}}"#, to: settings)
+      host.answerAgain()
+
+      #expect(try Set(rows(host.request()).keys) == SlowHost.names.subtracting(["account-skill"]))
+    }
+  }
+
+  /// A request that starts while another one has the saved answers gets each file from the host. The other one shows
+  /// a file as the failed request read it, when it answers. Either answer leaves no saved answer.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aRequestThatStartsDuringAnotherUsesNoSavedAnswer(firstAnswers: Bool) throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let answered = try failOnce(.noAnswer, host)
+      try write("edited", to: "\(host.account)/skills/account-skill/SKILL.md")
+      try host.hold(host.lastFile)
+      let usual = host.service.slashReadSeconds
+      if !firstAnswers { host.service.slashReadSeconds = 3 }
+      let first = host.requestInBackground()
+      try #require(waitUntil(seconds: 15) { host.skillReads.contains(host.lastFile) })
+      host.service.slashReadSeconds = usual
+      let second = host.requestInBackground()
+      if firstAnswers {
+        // The second request has started by then.
+        Thread.sleep(forTimeInterval: 0.5)
+        host.answerAgain()
+        #expect(try rows(first())["account-skill"] == "account skill")
+      } else {
+        #expect(!first().ok)
+        host.answerAgain()
+      }
+
+      #expect(try rows(second())["account-skill"] == "edited")
+
+      try host.clearLog()
+      #expect(try rows(host.request())["account-skill"] == "edited")
+      #expect(answered.isSubset(of: host.skillReads), "\(host.skillReads)")
+    }
+  }
+}
+
+/// The walk back through a transcript that is longer than one read.
+@Suite struct SlowHostTranscriptTests {
+  /// What happens to the transcript between the two attempts.
+  enum Change: String, CaseIterable, Sendable {
+    case nothing, addedDelta, addedInitial, finishedLine, shorter
+  }
+
+  private static let filler = String(
+    repeating: (["type": "user", "text": .string(String(repeating: "x", count: 1000))] as JSON).text + "\n", count: 400)
+  private static let added = listing(["added": "later"], initial: false)
+
+  /// The initial listing is at the start of the file, 400 KB before a later listing that changes one of its items. The
+  /// host answers the reads of the last 100 KB only. Returns the length of the file.
+  private func failPartWay(_ host: SlowHost, unfinished: String = "") throws -> UInt64 {
+    let text =
+      listing(["first": "old", "second": "kept"], initial: true) + Self.filler
+      + listing(["first": "new"], initial: false) + unfinished
+    try write(text, to: host.transcript)
+    let size = text.utf8.count
+    try host.fault(
+      """
+      case $4 in *.jsonl) if [ "$kind" = read ] && [ "$5" -lt \(size - 100_000) ]; then exit 143; fi ;; esac
+
+      """)
+    #expect(!host.request().ok)
+    host.answerAgain()
+    return UInt64(size)
+  }
+
+  /// How many of the file's bytes from `start` to `end` the host was asked for since `clearLog`.
+  private func bytesRead(_ host: SlowHost, from start: UInt64, to end: UInt64) -> UInt64 {
+    host.commands.filter { $0.isRead && $0.path == host.transcript }.reduce(0) { sum, read in
+      let last = min(read.count.map { read.start + $0 } ?? end, end)
+      let first = max(read.start, start)
+      return sum + (last > first ? last - first : 0)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Change.allCases)
+  func theNextRequestHasEveryListing(change: Change) throws {
+    try withSlowHost { host in
+      let half = Self.added.utf8.count / 2
+      _ = try failPartWay(host, unfinished: change == .finishedLine ? String(Self.added.prefix(half)) : "")
+      var expected = ["first": "new", "second": "kept"]
+      switch change {
+      case .nothing: break
+      case .addedDelta:
+        try host.append(Self.added, to: host.transcript)
+        expected["added"] = "later"
+      case .addedInitial:
+        try host.append(listing(["only": "this"], initial: true), to: host.transcript)
+        expected = ["only": "this"]
+      case .finishedLine:
+        try host.append(String(Self.added.dropFirst(half)), to: host.transcript)
+        expected["added"] = "later"
+      case .shorter:
+        try write(listing(["short": "file"], initial: true), to: host.transcript)
+        expected = ["short": "file"]
+      }
+
+      let answer = host.request()
+
+      #expect(try rows(answer) == expected)
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theNextRequestWalksOnFromWhereTheFirstOneStopped() throws {
+    try withSlowHost { host in
+      try host.clearLog()
+      let size = try failPartWay(host)
+      let lowest = try #require(
+        host.commands.filter {
+          $0.isRead && $0.path == host.transcript && $0.start >= size - 100_000 && ($0.count ?? 0) > 1
+        }.map(\.start).min(), "the host answered no part of the walk")
+      try host.clearLog()
+
+      #expect(try rows(host.request()) == ["first": "new", "second": "kept"])
+
+      // A line that crosses the edge of the last answered read can be read again.
+      let again = bytesRead(host, from: lowest, to: size)
+      #expect(again < (size - lowest) / 2, "\(again) of \(size - lowest) bytes were read again")
+    }
+  }
+}
+
+/// What the request does before and after its reads, and a session on this Mac.
+@Suite struct CommandsRequestTests {
+  /// Adds `s1` on this Mac. Its account and its cwd are folders in the service's home.
+  private func addLocalSession(_ service: Service, _ home: Home) throws -> (account: String, cwd: String) {
+    let (account, cwd) = ("\(home.path)/account", "\(home.path)/work")
+    var session = Session(id: "s1", name: "s1", cwd: cwd, claudeSessionId: "u-s1", created: 5)
+    session.started = true
+    var entry = Service.Entry(session: session)
+    entry.facts.transcriptPath = "\(account)/projects/p/u-s1.jsonl"
+    try write("account skill", to: "\(account)/skills/account-skill/SKILL.md")
+    try write("project command", to: "\(cwd)/.claude/commands/project-command.md")
+    try write(listing(["listed": "x"], initial: true), to: "\(account)/projects/p/u-s1.jsonl")
+    service.queue.sync { service.entries["s1"] = entry }
+    return (account, cwd)
+  }
+
+  @Test func theRequestLooksUpNoSender() throws {
+    try withService { service, _ in
+      let caller = Caller.client(pid: Int(getpid()), auditToken: try ownAuditToken())
+
+      let sender = try service.sender(of: "slash-commands", origin: .mac, caller: caller) { _ in
+        Issue.record("the request read the processes of its caller")
+        return nil
+      }
+
+      #expect(sender == .unverified)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theWaitForTheStateQueueCountsTowardTheLimit() throws {
+    try withService { service, home in
+      _ = try addLocalSession(service, home)
+      service.slashReadSeconds = 0.5
+      let release = DispatchSemaphore(value: 0)
+      service.queue.async { _ = release.wait(timeout: .now() + 10) }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { release.signal() }
+
+      #expect(!requestCommands(service).ok)
+    }
+  }
+
+  /// The state queue is busy from the request's last host command until the answer.
+  @Test(.timeLimit(.minutes(1)))
+  func anAnswerDoesNotWaitForTheStateQueue() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let settings = "\(host.account)/settings.json"
+      try host.hold(settings)
+      let answer = host.requestInBackground()
+      try #require(waitUntil(seconds: 15) { host.commands.contains { $0.path == settings } })
+      let (held, release, waitedOut) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0), LockedFlag())
+      host.service.queue.async {
+        held.signal()
+        if release.wait(timeout: .now() + 10) == .timedOut { waitedOut.set(true) }
+      }
+      held.wait()
+      host.answerAgain()
+
+      let response = answer()
+
+      release.signal()
+      host.service.queue.sync {}
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(!waitedOut.value, "the answer came only after the state queue was free")
+    }
+  }
+
+  /// The search gets the account that the request scans, whatever the site answers at that moment.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func theTranscriptSearchUsesTheAccountOfTheRequest(siteIsReady: Bool) throws {
+    try withSlowHost { host in
+      try write(listing(["listed": "x"], initial: true), to: host.transcript)
+      if !siteIsReady { try host.reconnect() }
+
+      let (find, findNone) = host.service.queue.sync {
+        (host.service.transcriptLookup("s1", account: host.account), host.service.transcriptLookup("s1", account: nil))
+      }
+
+      #expect(find(LocalMachine())?.path == host.transcript)
+      #expect(findNone(LocalMachine()) == nil)
+    }
+  }
+
+  @Test func anEditOnThisMacShowsOnTheNextRequest() throws {
+    try withService { service, home in
+      let (account, _) = try addLocalSession(service, home)
+      try FileManager.default.removeItem(atPath: "\(account)/projects/p/u-s1.jsonl")
+      #expect(
+        try rows(requestCommands(service)) == ["account-skill": "account skill", "project-command": "project command"])
+      try write("edited", to: "\(account)/skills/account-skill/SKILL.md")
+
+      #expect(try rows(requestCommands(service))["account-skill"] == "edited")
+    }
+  }
+
+  /// A file on this Mac that can't be read is left out of the answer.
+  @Test(arguments: ["skills/account-skill/SKILL.md", "projects/p/u-s1.jsonl"])
+  func aFileOnThisMacThatCannotBeReadFailsNoRequest(file: String) throws {
+    try withService { service, home in
+      let (account, _) = try addLocalSession(service, home)
+      let transcript = "\(account)/projects/p/u-s1.jsonl"
+      if !file.hasSuffix(".jsonl") { try FileManager.default.removeItem(atPath: transcript) }
+      chmod("\(account)/\(file)", 0)
+
+      let found = try rows(requestCommands(service))
+
+      #expect(found["project-command"] == "project command")
+      #expect(found["account-skill"] == (file.hasSuffix(".jsonl") ? "account skill" : nil))
+    }
+  }
+}

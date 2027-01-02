@@ -587,6 +587,9 @@ public final class Service {
   /// Each session's folded skill listing and the transcript it was read
   /// from, so that a later `slash-commands` request reads only new lines.
   var slashListings: [String: (path: String, state: SkillListing.State)] = [:]
+  /// What the failed `slash-commands` reads of each session on a host got. A read that succeeds removes it, so the
+  /// next one sees each file as it is then.
+  var slashProgress: [String: SlashReadProgress] = [:]
   /// The PermissionRequest hooks that wait for an answer, by card id.
   var held: [Int64: HeldRequest] = [:]
   /// The hook events of each session on a host that wait for their turn in id order, by session id.

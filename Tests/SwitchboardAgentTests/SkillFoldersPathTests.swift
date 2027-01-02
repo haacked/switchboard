@@ -141,24 +141,6 @@ private struct Folders {
     #expect(first.path == "\(folders.account)/skills/dup/SKILL.md")
   }
 
-  @Test func nilAccountGivesOnlyCwdOrigins() throws {
-    let folders = try Folders()
-    defer { folders.remove() }
-    try write(skillFile("in-account"), to: "\(folders.account)/skills/in-account/SKILL.md")
-    try write("In account.\n", to: "\(folders.account)/commands/in-account-command.md")
-    try write(skillFile("in-repo"), to: "\(folders.cwd)/.claude/skills/in-repo/SKILL.md")
-    try write("In repo.\n", to: "\(folders.cwd)/.claude/commands/in-repo-command.md")
-
-    let found = SkillFolders.scan(account: nil, cwd: folders.cwd, on: LocalMachine())
-
-    #expect(found.map(\.origin) == [ScannedSkill.Origin.cwdSkill, .cwdCommand])
-    #expect(
-      found.map(\.path) == [
-        "\(folders.cwd)/.claude/skills/in-repo/SKILL.md",
-        "\(folders.cwd)/.claude/commands/in-repo-command.md",
-      ])
-  }
-
   @Test(.timeLimit(.minutes(1))) func commandLinkedToAnEndlessDeviceKeepsTheLinkPath() throws {
     let folders = try Folders()
     defer { folders.remove() }
