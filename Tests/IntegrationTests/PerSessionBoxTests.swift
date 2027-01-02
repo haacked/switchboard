@@ -551,15 +551,55 @@ private let regions: [(String?, String, [String])] = [
     #expect(try sbd.get(id).claudePid == nil)
   }
 
-  /// sbd keeps only the folder of a spawn's repository. When the host's repos name no repository for that folder
-  /// any more, the checkout can't show which repository it must hold, so it refuses.
-  @Test func aCheckoutWhoseFolderTheReposNoLongerNameStartsNoClaude() throws {
+  /// The box's record keeps the repository that the session was started for. When config.json gives the folder to the
+  /// repository that the box's checkout holds, that checkout is still the wrong one.
+  @Test func aCheckoutWhoseFolderTheReposGaveToItsRepositoryStartsNoClaude() throws {
     let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": .string(Instance.posthogFolder)]])
     let kid = "devbox-tester-kid"
     let id = try spawnKid(sbd, "PostHog/other")
     _ = try sbd.waitForBoxEvent(id, "retrying")
 
     sbd.stopSbd()
+    try sbd.set("hosts", to: [host: Instance.perSessionHost()])
+    try sbd.startSbd()
+    try sbd.advanceClock(2 * Instance.minute)
+    let retry = try sbd.waitForBoxEvent(id, "retrying", 2)
+    try sbd.advanceClock(2 * Instance.minute)
+
+    #expect(retry.data["error"]?.string?.contains("has no origin on github.com for PostHog/other") == true, "\(retry)")
+    #expect(sbd.stubCalls(in: sbd.perSessionSB(kid)).isEmpty)
+    #expect(try sbd.get(id).claudePid == nil)
+  }
+
+  /// The checkout holds the repository that the session was started for, so another name for its folder in config.json
+  /// doesn't stop the session.
+  @Test func aCheckoutOfTheSessionsRepositoryStartsClaudeAfterTheReposGaveItsFolderAway() throws {
+    let sbd = try Instance.remoteBoxes()
+    try sbd.setBoxTool("begin.error", "Coder is unreachable\n")
+    let id = try spawnKid(sbd, "PostHog/posthog")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+
+    sbd.stopSbd()
+    try sbd.clearBoxTool("begin.error")
+    try sbd.set(
+      "hosts", to: [host: Instance.perSessionHost(["repos": ["PostHog/other": .string(Instance.posthogFolder)]])])
+    try sbd.startSbd()
+    try sbd.advanceClock(6 * Instance.minute)
+
+    try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
+  }
+
+  /// A record that an older sbd stored names no repository, so the host's repos name it. When they name none for the
+  /// folder, the checkout can't show which repository it must hold, so sbd refuses it.
+  @Test func aRecordWithoutARepositoryStartsNoClaudeWhenTheReposNoLongerNameItsFolder() throws {
+    let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": .string(Instance.posthogFolder)]])
+    let kid = "devbox-tester-kid"
+    let id = try spawnKid(sbd, "PostHog/other")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+
+    sbd.stopSbd()
+    let r = try sbd.sqlite("UPDATE sessions SET json = json_remove(json, '$.box.repositories') WHERE id = '\(id)'")
+    try #require(r.status == 0, "\(r.stderr)")
     try sbd.set("hosts", to: [host: Instance.perSessionHost(["repos": ["PostHog/other": "~/other"]])])
     try sbd.startSbd()
     try sbd.advanceClock(2 * Instance.minute)
