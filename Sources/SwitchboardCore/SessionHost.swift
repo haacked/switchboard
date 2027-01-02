@@ -33,6 +33,17 @@ public enum SessionHost {
     return FileCall.normalized("\(cwd)/\(path)")
   }
 
+  /// The keys of `repos` whose folder is `folder` on a host whose home is `home`. As `sb spawn` does, it takes a
+  /// relative folder as one below the home. It compares the paths alone, so a symlink to `folder` is another folder.
+  public static func repositories(at folder: String, in repos: [String: String], home: String) -> [String] {
+    let wanted = FileCall.normalized(folder)
+    return repos.filter { _, configured in
+      let path = hostFolder(configured, cwd: home)
+      let below = path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path
+      return below.hasPrefix("/") && FileCall.normalized(below) == wanted
+    }.keys.sorted()
+  }
+
   /// The host that a new session runs on, or nil for this Mac. `named` is the host that the request names, and
   /// `parent` is the host of the new session's parent, nil for no parent or a parent on this Mac. A named host
   /// wins over the parent's host, and `local` names this Mac. It throws for an empty name.

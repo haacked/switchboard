@@ -40,7 +40,7 @@ extension Service {
     if args.base?.isEmpty == false {
       throw APIError("a session on \(name) starts a new branch at its box's HEAD, so it takes no --base")
     }
-    let repositories = Self.repositories(at: args.path, in: host.repos)
+    let repositories = Self.repositories(typedAs: args.path, in: host.repos)
     guard !repositories.isEmpty else {
       let folders = Set(host.repos.values).sorted().joined(separator: ", ")
       throw APIError(
@@ -447,7 +447,7 @@ extension Service {
   }
 
   /// The repositories to which `repos` gives `folder`, as typed.
-  private static func repositories(at folder: String, in repos: [String: String]) -> [String] {
+  private static func repositories(typedAs folder: String, in repos: [String: String]) -> [String] {
     repos.filter { $0.value == folder }.keys.sorted()
   }
 
@@ -458,7 +458,7 @@ extension Service {
     let host = site.key.host
     let folder = session.cwd
     let repositories =
-      session.box?.repositories ?? Self.repositories(at: folder, in: config.hosts[host]?.repos ?? [:])
+      session.box?.repositories ?? Self.repositories(typedAs: folder, in: config.hosts[host]?.repos ?? [:])
     guard !repositories.isEmpty else {
       throw APIError(
         "the repos of \(host) in \(home.config) no longer name \(folder), so sbd can't tell which repository the "

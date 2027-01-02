@@ -2354,6 +2354,7 @@ public final class Service {
     var folder: (cwd: String, branch: String?, repo: String?)
     var read: Snapshot?
     var box: BoxRecord?
+    var repositories: [String] = []
     var use: SiteKey?
     defer { endSiteUse(use) }
     // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
@@ -2378,6 +2379,7 @@ public final class Service {
       guard args.path.hasPrefix("/") else {
         throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
       }
+      repositories = try self.repositories(at: args.path, on: site)
       do {
         try nameBranch(of: &args, repo: args.path, at: site)
         try refuseReservedName(args.name ?? args.branch)
@@ -2395,7 +2397,11 @@ public final class Service {
       } else if let read {
         install(read, onSite: key)
       }
-      let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy, configure: configure)
+      let path = args.path
+      let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy) {
+        if !repositories.isEmpty { $0.startRepositories = Box(StartRepositories(folder: path, names: repositories)) }
+        configure(&$0)
+      }
       queueSessionName(summary.id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       return summary
     }
