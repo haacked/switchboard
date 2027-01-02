@@ -1419,9 +1419,30 @@ private func withSite(beforeSetup: (SiteBench) throws -> Void = { _ in }, _ body
       } throws: { isUnread($0) && !$0.sentNothingToHost }
 
       #expect(host.stalls.map(\.host) == ["mini"])
+      #expect(host.stalls.map(\.repo) == [host.repo])
       #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
       #expect(host.git.shells.isEmpty)
       #expect(host.bench.intercepted.count == 1)
+    }
+  }
+
+  /// The link drops with its shared shell, so sbd can't look for the repo's `.git`. The stall then names the folder of
+  /// the read.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnansweredReadInTheSharedShellKeepsItsStallAfterAReconnect() throws {
+    try withHost { host in
+      try host.bench.refuseChannels()
+      let master = try #require(host.bench.masters().last)
+      kill(master.pid, SIGSTOP)
+
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      // A shell that SIGCONT resumes could run the git command that it has not read yet, so this kills the shell.
+      try host.bench.end(.drop)
+      try host.bench.reconnect(after: .drop)
+
+      #expect(host.stalls.map(\.repo) == [host.repo])
+      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
+      #expect(host.git.shells.isEmpty)
     }
   }
 

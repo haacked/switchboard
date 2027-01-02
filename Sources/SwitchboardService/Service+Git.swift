@@ -2,7 +2,8 @@ import Foundation
 import SwitchboardCore
 import os
 
-/// A git command that ran past its timeout, or that sbd did not start because an earlier one in the same repo did.
+/// A git read that ran past its timeout or got no answer from its host, or that sbd did not start because of an earlier
+/// such read in the same repo.
 struct GitUnanswered: Error, CustomStringConvertible {
   var description: String
 }
@@ -120,8 +121,8 @@ enum GitLimit {
 
 extension Service {
   /// Runs git in `cwd` at the site. With the `read` limit, it throws `GitUnanswered` when git runs past it, whatever
-  /// git's status, because the output may be cut off. It also throws that when a host got the command and gave no
-  /// answer. In both cases it records a stall for the repo, and throws `GitUnanswered` without running git while that
+  /// git's status, because the output may be cut off. It also throws that when a host gives a sent command no answer in
+  /// time. In both cases it records a stall for the repo, and throws `GitUnanswered` without running git while that
   /// stall lasts. A command with another limit runs whatever the stalls are.
   func runGit(
     _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
@@ -142,7 +143,7 @@ extension Service {
       let r = try run(timeout: timeout)
       if !r.timedOut { return r }
     } catch let unanswered as HostCommandUnanswered {
-      logLine("host: \(unanswered)")
+      logLine("host \(site.hostName ?? "this Mac"): \(unanswered)")
     }
     let command = args.joined(separator: " ")
     let repo = gitStalls.repo(of: cwd, at: site)
