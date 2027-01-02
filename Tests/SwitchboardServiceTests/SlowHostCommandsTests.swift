@@ -36,6 +36,7 @@ struct SlowHost {
       """
       #!/bin/sh
       d=\(shellQuote(b.home))
+      if [ -f "$d/new-home" ]; then HOME=$(cat "$d/new-home"); export HOME; fi
       if [ "$3" = sb ]; then
         case $2 in *'tail -c'*) kind=read ;; *) kind=other ;; esac
         printf '%s\\t%s\\t%s\\t%s\\n' "$kind" "$4" "$5" "$6" >>"$d/file-commands"
@@ -170,6 +171,14 @@ struct SlowHost {
     try #require(waitUntil(seconds: 10) { link.status.state == .connected && link.status.connection > before })
   }
 
+  /// The host has another home folder on its next connection. Returns the folder.
+  func moveHome() throws -> String {
+    let moved = "\(b.home)/new-home-folder"
+    try FileManager.default.createDirectory(atPath: moved, withIntermediateDirectories: true)
+    try b.set("new-home", moved)
+    return moved
+  }
+
   func setUp() throws { _ = try #require(service.sites.site(.host("mini"))).prepare() }
 }
 
@@ -274,6 +283,26 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       try host.leaveTranscriptTextUnanswered()
 
       #expect(!host.request().ok)
+    }
+  }
+
+  /// A request can look the account up before the host connects again, and use it afterwards.
+  @Test(.timeLimit(.minutes(1)))
+  func aHostWhoseHomeMovesGivesTheCommandsOfItsNewHome() throws {
+    try withSlowHost { host in
+      try host.writeCommands()
+      let moved = try host.moveHome()
+      try write("moved skill", to: "\(moved)/.claude/skills/moved-skill/SKILL.md")
+      let account = host.service.queue.sync { host.service.accountLookup(of: host.service.entries["s1"]!.session) }
+      let site = try #require(host.service.sites.site(.host("mini")))
+      #expect(try account(site) == host.account)
+      try host.reconnect()
+      try host.setUp()
+
+      #expect(try account(site) == "\(moved)/.claude")
+      let found = try rows(host.request())
+      #expect(found["moved-skill"] == "moved skill")
+      #expect(found["account-skill"] == nil)
     }
   }
 
@@ -631,20 +660,15 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
-  /// The search gets the account that the request scans, whatever the site answers at that moment.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func theTranscriptSearchUsesTheAccountOfTheRequest(siteIsReady: Bool) throws {
+  @Test(.timeLimit(.minutes(1)))
+  func theTranscriptSearchUsesTheAccountThatItGets() throws {
     try withSlowHost { host in
       try write(listing(["listed": "x"], initial: true), to: host.transcript)
-      if !siteIsReady { try host.reconnect() }
 
-      let (find, findNone) = host.service.queue.sync {
-        (host.service.transcriptLookup("s1", account: host.account), host.service.transcriptLookup("s1", account: nil))
-      }
+      let find = try #require(host.service.queue.sync { host.service.transcriptLookup("s1") })
 
-      #expect(find?(LocalMachine())?.path == host.transcript)
-      #expect(findNone != nil)
-      #expect(findNone?(LocalMachine()) == nil)
+      #expect(find(LocalMachine(), host.account)?.path == host.transcript)
+      #expect(find(LocalMachine(), nil) == nil)
     }
   }
 

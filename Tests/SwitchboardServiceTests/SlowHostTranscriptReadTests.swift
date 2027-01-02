@@ -85,18 +85,21 @@ private func expectUnread(
     }
   }
 
-  /// The host's home folder is unknown when the request starts, and known when its read starts.
-  @Test(.timeLimit(.minutes(1)))
-  func setupThatEndsBeforeTheReadLeavesNoEmptyAnswer() throws {
+  /// The read starts after a new connection's setup. The request began before it.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aReadSearchesTheHomeFolderOfItsOwnConnection(homeMoves: Bool) throws {
     try withSlowHost { host in
-      try writeReply(text, to: host.transcript)
-      try host.reconnect()
+      if !homeMoves { try host.reconnect() }
       let read = host.service.queue.sync {
         host.service.transcriptRead(of: "s1", within: HostReadLimit(seconds: 30))
       }
+      let home = homeMoves ? try host.moveHome() : host.home
+      if homeMoves { try host.reconnect() }
+      let transcript = "\(home)/.claude/projects/elsewhere/u-s1.jsonl"
+      try writeReply(text, to: transcript)
       try host.setUp()
 
-      #expect(throws: HostUnread.self) { try read.run { $0?.path } }
+      #expect(try read.run { $0?.path } == transcript)
     }
   }
 
@@ -141,8 +144,11 @@ private func expectUnread(
       try service.addLive("s1", name: "s1")
       service.queue.sync {
         service.entries["s1"]!.session.started = true
-        service.entries["s1"]!.facts.transcriptPath = "\(home.path)/missing.jsonl"
+        // The search takes the account folder from this path, so it stays below the test's home.
+        service.entries["s1"]!.facts.transcriptPath = "\(home.path)/account/projects/p/c-s1.jsonl"
       }
+      let account = try service.queue.sync { try service.conversationAccount(of: service.entries["s1"]!.session) }
+      try #require(account == "\(home.path)/account")
 
       expectEmpty(op, requestTranscript(op, service))
     }

@@ -358,8 +358,9 @@ extension Service {
   func transcriptFinder(_ id: String) -> () -> (any Conversation)? {
     let machine = site(for: entries[id]!.session).machine
     // A host whose site is not ready has no known folder, so the finder searches nothing.
-    let find = transcriptLookup(id, account: try? conversationAccount(of: entries[id]!.session))
-    return { find?(machine) }
+    let account = try? conversationAccount(of: entries[id]!.session)
+    let find = transcriptLookup(id)
+    return { find?(machine, account) }
   }
 
   /// One request's read of a session's transcript.
@@ -368,7 +369,8 @@ extension Service {
     fileprivate let site: any SessionSite
     fileprivate let limit: HostReadLimit
     /// Nil when the session has no transcript to look for.
-    fileprivate let find: ((any Machine) throws -> (any Conversation)?)?
+    fileprivate let find: ((any Machine, String?) -> (any Conversation)?)?
+    fileprivate let account: (any SessionSite) throws -> String
 
     /// Runs `body` off the state queue with the transcript, or with nil when the session has none. It throws when the
     /// read outlasts the limit. On a host it also throws when the host isn't connected or set up, or left any command
@@ -377,7 +379,9 @@ extension Service {
       let what = "the read of \(id)'s transcript"
       return try limit.run(what) { [self] in
         guard let find else { return try body(nil) }
-        return try site.scoped(what) { scope in try body(find(limit.gate(scope.site.machine))) }
+        return try site.scoped(what) { scope in
+          try body(find(limit.gate(scope.site.machine), account(scope.site)))
+        }
       }
     }
   }
@@ -385,30 +389,20 @@ extension Service {
   /// The read of the session's transcript for a request with `limit`. It runs on the state queue.
   func transcriptRead(of id: String, within limit: HostReadLimit) -> TranscriptRead {
     let session = entries[id]!.session
-    // The home folder of a host that isn't set up is unknown. Only `run` throws that error, so that `reply` can still
-    // answer from the Stop hook.
-    let account = Result { try conversationAccount(of: session) }
-    let lookup = transcriptLookup(id, account: try? account.get())
     return TranscriptRead(
-      id: id, site: site(for: session), limit: limit,
-      find: lookup.map { lookup in
-        { machine in
-          _ = try account.get()
-          return lookup(machine)
-        }
-      })
+      id: id, site: site(for: session), limit: limit, find: transcriptLookup(id), account: accountLookup(of: session))
   }
 
   /// As `transcriptFinder`, but the returned function searches on the machine that it gets, and gives it to the
-  /// transcript. It searches the folders of `account`, and none without one. It returns nil for a session that sbd
-  /// hasn't seen start and whose hooks named no transcript, because there is nothing to look for.
-  func transcriptLookup(_ id: String, account: String?) -> ((any Machine) -> (any Conversation)?)? {
+  /// transcript. It searches the folders of the account that it gets, and none without one. This returns nil for a
+  /// session that sbd hasn't seen start and whose hooks named no transcript, because there is nothing to look for.
+  func transcriptLookup(_ id: String) -> ((any Machine, String?) -> (any Conversation)?)? {
     let e = entries[id]!
     let session = e.session
     let conversation = adapter(for: session).conversation
     let known = e.facts.transcriptPath
     guard session.started || known != nil else { return nil }
-    return { machine in
+    return { machine, account in
       if let known = known.map({ conversation.init(path: $0, machine: machine) }), known.exists { return known }
       guard session.started, let account else { return nil }
       return conversation.find(session.claudeSessionId, account: account, cwd: session.cwd, on: machine)
