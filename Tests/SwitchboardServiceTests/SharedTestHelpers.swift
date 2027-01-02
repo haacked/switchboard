@@ -303,6 +303,12 @@ func refuseEvents(_ kind: String, _ home: Home) throws {
 /// Ends what `refuseEvents` started.
 func allowEvents(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_event;") }
 
+/// Makes each read and each write of the store's events fail.
+func hideEvents(_ home: Home) throws { try changeSchema(home, "ALTER TABLE events RENAME TO events_away;") }
+
+/// Ends what `hideEvents` started.
+func showEvents(_ home: Home) throws { try changeSchema(home, "ALTER TABLE events_away RENAME TO events;") }
+
 /// SplitMix64. Two generators with one seed draw one sequence, so they make an id function such as
 /// `newSessionID(using:)` try the same candidate ids in the same order.
 struct SeededGenerator: RandomNumberGenerator {

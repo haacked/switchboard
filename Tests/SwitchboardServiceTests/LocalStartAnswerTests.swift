@@ -759,6 +759,38 @@ extension LocalStartBench {
     }
   }
 
+  /// A card of the caller while the store's events can't be read.
+  private enum Polled: String, CaseIterable, CustomTestStringConvertible {
+    case open, waiting, closed, unknown
+
+    var testDescription: String { rawValue }
+    var isOpen: Bool { self == .open || self == .waiting }
+  }
+
+  /// sbd holds an open card in memory, so a poll of it needs no read. Only the store says how a card closed.
+  @Test(.timeLimit(.minutes(1)), arguments: Polled.allCases)
+  private func aPollReadsTheStoreOnlyForACardThatIsNotOpen(_ polled: Polled) throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      if polled == .waiting {
+        try refuseEvents("local_start_decided", b.home)
+        #expect(try b.answer(card).ok)
+      }
+      if polled == .closed { #expect(try b.answer(card, "deny").ok) }
+      try hideEvents(b.home)
+
+      let status = try b.status(.number(Double(polled == .unknown ? card + 1 : card)))
+
+      try showEvents(b.home)
+      #expect(try b.events("local_start_decided").count == (polled == .closed ? 1 : 0))
+      if polled.isOpen {
+        #expect(status.result == ["pending": .number(Double(card)), "decision": "pending"], "\(status)")
+      } else {
+        #expect(status.error?.contains("sbd couldn't read or store the request") == true, "\(status)")
+      }
+    }
+  }
+
   /// The host never read `approved`, and the user removed the session since. sbd still stores what the start did.
   @Test(.timeLimit(.minutes(1)))
   func aSessionRemovedWhileItsDecisionWaitsIsStillApproved() throws {

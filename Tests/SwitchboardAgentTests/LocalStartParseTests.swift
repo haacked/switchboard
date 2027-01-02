@@ -224,12 +224,13 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     #expect(error.map { "\($0)" }?.contains("no line of the prompt may start with !") == true)
   }
 
-  @Test(arguments: ["a !ls", "Do it!\nNow!", "See:\n- ![x](y)\n> !x\n&x\n@y"])
+  @Test(arguments: ["a !ls", "Do it!\nNow!", "See:\n- ![x](y)\n> !x\n&x\n@y", "a\n\u{D4E}!ls"])
   func anExclamationMarkInsideALineIsTaken(_ prompt: String) throws {
     #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)
   }
 
-  /// Enter after a typed backslash adds a line, and Claude Code attaches the image that a paste names.
+  /// Enter after a typed backslash adds a line, and Claude Code attaches the image that a paste names. Swift joins
+  /// U+0D4E to the character after it and U+0301 to the one before it, and Claude Code reads neither that way.
   @Test(arguments: [
     "Fix the login page \\", "a\\\\", "/Users/x/shot.png", "/Users/x/my shot.PNG", "'/Users/x/my shot.jpeg'",
     "\"/Users/x/shot.gif\" ", "`/x.webp`", "assets/shot.jpg", "file:///x/shot.png", "/a.png\n/b.png",
@@ -240,7 +241,8 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     "\u{2018}Phil\u{2019}s screen.png\u{2019}", "\"assets/team \\\"A\\\" photo.png\"", "'a \"b\" c.png'",
     "\"assets/a b.png", "\"a b\".png", "\"Fix\" the \"logo.png\"", "`Fix this, see logo.png'",
     "\u{2018}Fix\u{2019} the \u{2018}logo.png\u{2019}", "\"assets/a b.png\"\u{A0}", "assets/logo.png\u{3000}",
-    "\"\u{301}assets/a b.png\"",
+    "\"\u{301}assets/a b.png\"", "\"album/file\u{D4E}.png\"", "album/file\u{D4E}.png", "/\u{301}photos/my image.png",
+    "photos/my\u{D4E}\\ image.png", "photos/my\\ \u{301}image.png", "Fix this\u{D4E}\\", "album/shot.PnG",
   ])
   func aPromptThatAPasteTurnsIntoSomethingElseIsRefused(_ prompt: String) throws {
     let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
@@ -253,6 +255,9 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     "Fix the logo in assets/logo.png", "/go fix logo.png.", "Use C:\\x here", "/x.png is wrong",
     "assets/login screen.png", "Fix assets/login\\ screen.png", "a\\\\ b.png", "Say \"logo.png\"",
     "assets/team \"A\" photo.png", "Fix Phil's logo.png", "\"Fix\" the \"logo.png\".", "assets/login\\ screen.txt",
+    "photos/my\u{D4E} image.png", "photos/my\u{A0}\u{301}shot.png", "logo.png\u{301}", "logo.\u{301}png",
+    "shot.g\u{130}f",
+    "shot.\u{FF50}\u{FF4E}\u{FF47}", "Fix this \\\u{301}", "a\\\u{D4E} b.png",
   ])
   func aPromptThatOnlyNamesAnImageIsTaken(_ prompt: String) throws {
     #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)

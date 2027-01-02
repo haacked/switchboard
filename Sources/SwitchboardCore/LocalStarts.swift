@@ -70,7 +70,7 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
     guard !Self.hasShellLine(prompt) else {
       throw APIError("no line of the prompt may start with !, because Claude Code runs such a line as a shell command")
     }
-    guard !prompt.hasSuffix("\\"), !Self.looksLikeImagePath(prompt) else {
+    guard prompt.unicodeScalars.last != "\\", !Self.looksLikeImagePath(prompt) else {
       throw APIError(
         "the prompt may not end with a backslash or be the path of an image, because Claude Code reads a paste of it as something else. End it with a sentence"
       )
@@ -113,29 +113,36 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
     }
   }
 
+  private static let imageEndings = [".png", ".jpg", ".jpeg", ".gif", ".webp"].map { Array($0.unicodeScalars) }
+
   /// Whether Claude Code could attach the image that the prompt names, in place of the text. It does so for a paste that
   /// is only a path, which can hold blanks, quotes, and backslashes. So this parses no quoting. A prompt that ends as
   /// an image counts unless it starts as a sentence: with no quote, with no `/`, and with a blank that no backslash
-  /// precedes.
+  /// precedes. It compares scalars, because Swift joins a mark and the scalar beside it into one Character that equals
+  /// neither. It folds only ASCII letters, because a case mapping of another letter can add a scalar.
   private static func looksLikeImagePath(_ prompt: String) -> Bool {
-    let quotes = "\"'`\u{201C}\u{201D}\u{2018}\u{2019}"
+    let quotes = CharacterSet(charactersIn: "\"'`\u{201C}\u{201D}\u{2018}\u{2019}")
     let blanks = CharacterSet.whitespacesAndNewlines
-    let whole = prompt.lowercased().trimmingCharacters(in: blanks)
-    let text = whole.trimmingCharacters(in: CharacterSet(charactersIn: quotes).union(blanks))
-    guard [".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: text.hasSuffix) else { return false }
-    return text.hasPrefix("/") || whole.unicodeScalars.first.map(quotes.unicodeScalars.contains) == true
-      || !hasUnescapedBlank(text)
+    let whole = prompt.trimmingCharacters(in: blanks).unicodeScalars
+    let text = Array(prompt.trimmingCharacters(in: quotes.union(blanks)).unicodeScalars)
+    let isImage = imageEndings.contains { ending in
+      text.suffix(ending.count).elementsEqual(ending) {
+        ("A"..."Z").contains($0) ? $0.value + 32 == $1.value : $0 == $1
+      }
+    }
+    guard isImage else { return false }
+    return text.first == "/" || whole.first.map(quotes.contains) == true || !hasUnescapedBlank(text)
   }
 
   /// Whether the text holds a blank that no backslash precedes. A terminal writes a path with a backslash before each.
-  private static func hasUnescapedBlank(_ text: String) -> Bool {
+  private static func hasUnescapedBlank(_ text: [Unicode.Scalar]) -> Bool {
     var escaped = false
-    for character in text {
+    for scalar in text {
       if escaped {
         escaped = false
-      } else if character == "\\" {
+      } else if scalar == "\\" {
         escaped = true
-      } else if character.isWhitespace {
+      } else if scalar.properties.isWhitespace {
         return true
       }
     }
