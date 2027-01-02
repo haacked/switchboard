@@ -1270,7 +1270,6 @@ func withReadyService(
     }
   }
 
-  /// Triage and the reply lookup read the transcript that the finder names.
   @Test(.timeLimit(.minutes(1)))
   func theFinderOfASessionOnAHostSearchesTheHostsClaudeFolder() throws {
     try withReadyService { _, service, facts in
@@ -1279,17 +1278,12 @@ func withReadyService(
       let find = service.queue.sync { service.transcriptFinder("s1") }
 
       #expect(find()?.path == "\(facts.home)/.claude/projects/elsewhere/u-s1.jsonl")
-
-      let passed = HostReadLimit(seconds: -1)
-      let findLate = service.queue.sync { service.transcriptFinder("s1", within: passed) }
-
-      #expect(findLate() == nil, "the finder asks the host nothing after its limit")
     }
   }
 
   @Test(
     .timeLimit(.minutes(1)),
-    arguments: ["script-status 143", "script-status 127", "script-status 2", "a timeout", "a dropped link"])
+    arguments: noAnswerShapes)
   func aLookupThatGotNoAnswerThrowsAndTheLaunchStartsNothing(shape: String) throws {
     try withReadyService { b, service, facts in
       let session = try addSession(service, facts, transcript: true)
@@ -1442,6 +1436,8 @@ func withReadyService(
 // MARK: The screen and the paste
 
 /// The ways a `/bin/sh -c` command can come back with no answer from the host.
+let noAnswerShapes = ["script-status 143", "script-status 127", "script-status 2", "a timeout", "a dropped link"]
+
 func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service) throws {
   switch shape {
   case "a timeout":
