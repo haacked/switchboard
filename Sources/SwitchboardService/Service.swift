@@ -2904,8 +2904,17 @@ public final class Service {
   /// SessionStart named. On a host it is `~/.claude` there. For a host session it does not read `entries`, so a
   /// host's queue may call it. It throws `HostUnread` while the host's site is not ready.
   func conversationAccount(of session: Session) throws -> String {
-    if session.agent == .codex { return session.claudeConfigDir ?? "" }
-    return session.host == nil ? claudeAccount(of: session.id).key : try hostClaudeFolder(session)
+    try accountLookup(of: session)(site(for: session))
+  }
+
+  /// As `conversationAccount`, but the returned function takes a host's home folder from the site that it gets. A
+  /// scoped read passes its scope's site, because a host can have another home folder on its next connection. The
+  /// returned function can run off the state queue.
+  func accountLookup(of session: Session) -> (any SessionSite) throws -> String {
+    if session.agent == .codex { return { _ in session.claudeConfigDir ?? "" } }
+    if session.host != nil { return { "\(try $0.userHome())/.claude" } }
+    let folder = claudeAccount(of: session.id).key
+    return { _ in folder }
   }
 
   /// Whether claude sits at its prompt, ready for a paste: this launch's

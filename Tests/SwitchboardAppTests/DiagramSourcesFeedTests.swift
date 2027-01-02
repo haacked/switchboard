@@ -64,7 +64,7 @@ private final class Answers {
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1))) struct DiagramSourcesFeedTests {
-  /// A message without a code block gives empty blocks. sbd answers without messages for a host that is not connected.
+  /// A message without a code block gives empty blocks. sbd answers without messages when it finds no transcript.
   @Test(arguments: [(String?.some("Finished."), false, false), (nil, false, true), (nil, true, true)])
   func theModelsLoaderGivesNilForAReadWithoutMessages(text: String?, fails: Bool, isNil: Bool) async {
     let model = offlineModel()
