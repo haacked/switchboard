@@ -1930,8 +1930,9 @@ check_card() {
   panel_is() { [ "$(app side-panel)" = "$1" ]; }
   # Only a panel that has a reply draws the reply's part.
   reply_drawn() { result=$(app anchors-shown session-reply-); [[ ",$result," == *",session-reply-text:in,"* ]]; }
-  answered() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n)] | length == 1' >/dev/null; }
-  skipped() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n and .skip == true)] | length == 1' >/dev/null; }
+  # The recorded answers as [[number, skipped], …]. A failed read prints an empty string, which is no expected value.
+  recorded() { sb decide --json "$decide" | jq -c '[.answers[]? | [.number, .skip == true]]'; }
+  recorded_is() { [ "$(recorded)" = "$1" ]; }
 
   SB_INBOX="$decide" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
@@ -1956,8 +1957,10 @@ check_card() {
   wait_for 10 pressed card-ask || fail "the app could not click Ask about this: $result"
   wait_for 10 card_shows card-ask-close || fail "Ask about this did not open its field: $result"
   # With the reply open, the first Escape closes only the reply, and the next one reaches the question field.
-  wait_for 10 pressed card-read-reply || fail "the app could not click the link to the reply beside the question field: $result"
-  wait_for 10 panel_is reply || fail "the link did not open the reply beside the question field: $(app side-panel)"
+  # The link can lose a click that arrives while the field takes the focus. Another click is safe, because the link only
+  # opens the reply.
+  reply_opens() { panel_is reply || { pressed card-read-reply && panel_is reply; }; }
+  wait_for 10 reply_opens || fail "the link did not open the reply beside the question field: $result, $(app side-panel)"
   app escape >/dev/null
   wait_for 10 panel_is closed || fail "Escape did not close the reply beside the question field: $(app side-panel)"
   card_shows card-ask-close || fail "the Escape that closed the reply closed the question field too: $result"
@@ -1967,9 +1970,9 @@ check_card() {
     fail "Escape did not close the question field and leave the decision in view: $result, focus on $(app focus)"
   # Both decisions draw the same controls. Skip answers the one that shows, so the recorded number tells that the
   # click opened the second step and that the Escapes left it open.
+  recorded_is '[]' || fail "an answer was recorded before the click on Skip: $(recorded)"
   wait_for 10 pressed card-skip || fail "the app could not click Skip: $result"
-  wait_for 10 skipped 2 || fail "Skip after the Escapes did not skip decision 2: $(sb decide --json "$decide" | jq -c .answers)"
-  ! answered 1 || fail "Skip on the second step answered decision 1"
+  wait_for 10 recorded_is '[[2,true]]' || fail "Skip after the Escapes did not skip only decision 2: $(recorded)"
   app width restore >/dev/null
   end_app
 
