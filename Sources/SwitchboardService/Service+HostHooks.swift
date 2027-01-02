@@ -86,7 +86,8 @@ final class HostAsk {
   }
 }
 
-/// A card that an event from a host's spool opened, and whose hook has not arrived.
+/// A card that sbd keeps for its host's hook. An event from the host's spool opened it, or it opened before a restart
+/// of sbd.
 struct SpooledCard {
   enum State {
     /// The card opened since sbd started, so its hook can still be on its way.
