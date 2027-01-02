@@ -113,7 +113,8 @@ public enum SkillListing {
     }
   }
 
-  private enum ForwardRead {
+  private enum WalkRead {
+    /// `shorter` is a read that found the file shorter than the size that the walk reads to.
     case done, failed, shorter
   }
 
@@ -190,8 +191,8 @@ public enum SkillListing {
   }
 
   /// Goes on from `known`, which stands for the caller's state, or from the walk in `saved`. It begins a new walk when
-  /// neither can be used, and when the file became shorter while it read the new lines, because the lines that it
-  /// folded can be gone. It returns nil when a read of the machine failed.
+  /// neither can be used, and when the file became shorter while it read, because the lines that it read can be gone.
+  /// It returns nil when a read of the machine failed.
   private static func resume(
     _ path: String, size: UInt64, known: Walk?, on machine: any Machine, saved: SavedWalk?
   ) -> State? {
@@ -202,33 +203,37 @@ public enum SkillListing {
       return walk.back.offset == 0 && walk.state.offset >= known.state.offset ? walk : nil
     }
     var walk: Walk
+    var read: WalkRead
     if let start = earlier ?? known {
       walk = start
       walk.size = size
       // A later read must find a file that became shorter than `size`, also when this one gets nothing.
       saved?.value = walk
-      guard readBack(&walk, on: machine, saved: saved) else { return nil }
-      switch readForward(&walk, to: size, on: machine, saved: saved) {
-      case .done: break
-      case .failed: return nil
-      case .shorter:
-        guard let now = machine.size(path), now < size else { return nil }
-        return resume(path, size: now, known: nil, on: machine, saved: saved)
-      }
+      read = readBack(&walk, on: machine, saved: saved)
+      if read == .done { read = readForward(&walk, to: size, on: machine, saved: saved) }
     } else {
       guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
       walk = Walk(path: path, size: size, endsInPartialLine: last.first != newline)
-      guard readBack(&walk, on: machine, saved: saved) else { return nil }
+      // A later read then does not ask for the last byte again when this one gets no chunk.
+      saved?.value = walk
+      read = readBack(&walk, on: machine, saved: saved)
     }
-    return walk.state
+    switch read {
+    case .done: return walk.state
+    case .failed: return nil
+    case .shorter:
+      guard let now = machine.size(path), now < size else { return nil }
+      return resume(path, size: now, known: nil, on: machine, saved: saved)
+    }
   }
 
   /// Reads back from `walk.back` to the last initial listing, and saves the walk after each chunk. A half-written last
-  /// line becomes the walk's unfinished bytes. It returns false when a read of the machine failed.
-  private static func readBack(_ walk: inout Walk, on machine: any Machine, saved: SavedWalk?) -> Bool {
+  /// line becomes the walk's unfinished bytes. A chunk with fewer bytes than the read asked for found the file shorter
+  /// than the walk's size.
+  private static func readBack(_ walk: inout Walk, on machine: any Machine, saved: SavedWalk?) -> WalkRead {
     var reader = Transcript.BackwardReader(walk.path, at: walk.back, on: machine)
     while walk.back.offset > 0 {
-      guard let lines = reader.next() else { return false }
+      guard let lines = reader.next() else { return reader.cameShort ? .shorter : .failed }
       walk.back = reader.position
       for (line, start) in lines {
         if walk.endsInPartialLine {
@@ -250,7 +255,7 @@ public enum SkillListing {
       }
       saved?.value = walk
     }
-    return true
+    return .done
   }
 
   /// Folds the whole lines from the walk's offset to `size` into its state. Each read is twice the size of the one
@@ -258,7 +263,7 @@ public enum SkillListing {
   /// A read that got no bytes found the file shorter than `size`.
   private static func readForward(
     _ walk: inout Walk, to size: UInt64, on machine: any Machine, saved: SavedWalk?
-  ) -> ForwardRead {
+  ) -> WalkRead {
     var count: UInt64 = 1 << 16
     while walk.state.offset + UInt64(walk.unfinished.count) < size {
       let position = walk.state.offset + UInt64(walk.unfinished.count)

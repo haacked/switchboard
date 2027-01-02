@@ -223,21 +223,40 @@ private struct ShortChunkMachine: ForwardingMachine {
   }
 }
 
-/// Forwards to this Mac, and runs `change` once, after its first read.
+/// Forwards to this Mac, and runs `change` once, before its read number `number`, which counts from 1.
 private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
   private let lock = NSLock()
-  private var change: (() -> Void)?
+  private var left: Int
+  private let change: () -> Void
 
-  init(afterTheFirstRead change: @escaping () -> Void) { self.change = change }
+  init(beforeRead number: Int, _ change: @escaping () -> Void) { (left, self.change) = (number, change) }
 
   func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
-    let data = LocalMachine().read(path, from: offset, count: count)
-    let change = lock.withLock { () -> (() -> Void)? in
-      defer { self.change = nil }
-      return self.change
+    let isDue = lock.withLock {
+      left -= 1
+      return left == 0
     }
-    change?()
-    return data
+    if isDue { change() }
+    return LocalMachine().read(path, from: offset, count: count)
+  }
+}
+
+/// Forwards to this Mac, counts the reads of one byte, and refuses every other read until `heal`.
+private final class LastByteMachine: ForwardingMachine, @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  private var refuses = true
+
+  var lastByteReads: Int { lock.withLock { count } }
+
+  func heal() { lock.withLock { refuses = false } }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let refused = lock.withLock {
+      if count == 1 { self.count += 1 }
+      return count != 1 && refuses
+    }
+    return refused ? nil : LocalMachine().read(path, from: offset, count: count)
   }
 }
 
@@ -919,6 +938,79 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(state == freshRead(path))
   }
 
+  /// The last line is whole or half-written, and the file grows between the two attempts or stays as it was.
+  @Test(arguments: ["", #"{"type":"user","#], [false, true])
+  func theNextAttemptDoesNotReadTheLastByteAgain(tail: String, grows: Bool) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir, tail: tail)
+    let machine = LastByteMachine()
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(!SkillListing.read(path, into: &state, on: machine, saved: saved))
+    #expect(machine.lastByteReads == 1)
+    if grows { try append((tail.isEmpty ? "" : "}\n") + joined([delta("late"), Self.filler]), to: path) }
+    machine.heal()
+
+    #expect(SkillListing.read(path, into: &state, on: machine, saved: saved))
+
+    #expect(machine.lastByteReads == 1)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains("late") == grows)
+  }
+
+  /// The chunk of a walk back that finds the file shorter than the walk began with.
+  enum ShortChunk: String, CaseIterable, Sendable {
+    case firstOfANewWalk, secondOfANewWalk, firstOfASavedWalk
+  }
+
+  /// Another file replaces the transcript, or it loses all but its first lines, after the read got its size.
+  @Test(arguments: ShortChunk.allCases, ["replaced", "cut"])
+  func aWalkBackThatFindsTheFileShorterReadsItFromItsEnd(chunk: ShortChunk, change: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    if chunk == .firstOfASavedWalk {
+      #expect(
+        !SkillListing.read(
+          path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 70_000 }), saved: saved))
+    }
+    let shorter =
+      change == "cut"
+      ? joined(try fixtureLines("probe-listing.jsonl") + [delta("kept")])
+      : joined([listingLine(attachment(["other"], "- other: Other"))])
+    // A new walk reads the last byte before its first chunk.
+    let read = [ShortChunk.firstOfANewWalk: 2, .secondOfANewWalk: 3, .firstOfASavedWalk: 1][chunk]!
+    let machine = ChangingMachine(beforeRead: read) { try? write(shorter, to: path) }
+
+    let succeeded = SkillListing.read(path, into: &state, on: machine, saved: saved)
+
+    #expect(succeeded)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains(change == "cut" ? "kept" : "other"))
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
+  }
+
+  /// The file ends in an empty line, and loses that line's new line after the read of the last byte.
+  @Test func aFileThatLosesItsLastByteBeforeTheFirstChunkStillGivesItsListing() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    let text = joined([listingLine(attachment(["listed"], "- listed: Listed"))])
+    try write(text + "\n", to: path)
+    var state = SkillListing.State()
+
+    let succeeded = SkillListing.read(
+      path, into: &state, on: ChangingMachine(beforeRead: 2) { try? write(text, to: path) })
+
+    #expect(succeeded)
+    #expect(state == freshRead(path))
+    #expect(names(state.commands) == ["listed"])
+  }
+
   @Test func freshReadWhoseLastByteFailsReportsTheFailure() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -1077,7 +1169,7 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
       ? try String(contentsOfFile: path, encoding: .utf8) + kept
       : joined([listingLine(attachment(["other"], "- other: Other"))])
     try append(kept + joined(Array(repeating: Self.filler, count: 100) + [delta("late")]), to: path)
-    let machine = ChangingMachine(afterTheFirstRead: { try? write(shorter, to: path) })
+    let machine = ChangingMachine(beforeRead: 2) { try? write(shorter, to: path) }
 
     let succeeded = SkillListing.read(
       path, from: fromTheOffset ? state.offset : nil, into: &state, on: machine, saved: fromTheOffset ? nil : saved)

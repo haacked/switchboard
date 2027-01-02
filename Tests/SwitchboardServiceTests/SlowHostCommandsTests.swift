@@ -717,6 +717,101 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       #expect(again < (size - lowest) / 2, "\(again) of \(size - lowest) bytes were read again")
     }
   }
+  /// The transcript ends in an empty line, and loses that line's new line after the host answered the read of the
+  /// last byte.
+  @Test(.timeLimit(.minutes(1)))
+  func aTranscriptThatBecomesShorterDuringTheWalkBackStillGivesItsListing() throws {
+    try withSlowHost { host in
+      let text = listing(["listed": "from the transcript"], initial: true)
+      try write(text + "\n", to: host.transcript)
+      let shorter = "\(host.b.home)/shorter"
+      try write(text, to: shorter)
+      try host.fault(
+        """
+        case $4 in *.jsonl)
+          if [ "$kind" = read ] && [ "$6" != 1 ] && [ -f "$d/shorter" ]; then /bin/mv "$d/shorter" "$4"; fi ;;
+        esac
+
+        """)
+
+      let answer = host.request()
+
+      try #require(!FileManager.default.fileExists(atPath: shorter), "the transcript never became shorter")
+      #expect(try rows(answer) == ["listed": "from the transcript"])
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+}
+
+/// A host whose project folders the test names. It compares paths by their bytes, as a Linux host does.
+private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
+  private let folders: [String]
+  private let transcript: [UInt8]
+  private let lock = NSLock()
+  private var unanswered: [UInt8]?
+  private var gotNoAnswer = false
+  private var checks: [[UInt8]] = []
+
+  init(folders: [String], transcript: String, unanswered: String? = nil) {
+    self.folders = folders
+    self.transcript = Array(transcript.utf8)
+    self.unanswered = unanswered.map { Array($0.utf8) }
+  }
+
+  /// Whether the host was asked if the path exists.
+  func wasAsked(_ path: String) -> Bool { lock.withLock { checks.contains(Array(path.utf8)) } }
+
+  func requireAnswered() throws {
+    if lock.withLock({ gotNoAnswer }) { throw APIError("a command got no answer") }
+  }
+
+  func list(_ folder: String) -> [String] { folders }
+
+  func exists(_ path: String) -> Bool {
+    lock.withLock {
+      let path = Array(path.utf8)
+      checks.append(path)
+      if path == unanswered { gotNoAnswer = true }
+      return !gotNoAnswer && path == transcript
+    }
+  }
+}
+
+/// The transcripts that a search saved as missing, for folders whose names differ.
+@Suite struct SavedSearchTests {
+  /// Swift compares the first two names as equal, and a Linux host holds them as two folders.
+  static let names = [["p\u{E9}", "pe\u{301}"], ["p1", "p2"]]
+
+  private func path(_ folder: String) -> String { "/account/projects/\(folder)/u-s1.jsonl" }
+
+  private func search(_ progress: SlashReadProgress, on machine: ProjectsMachine) -> String? {
+    let site = CheckedSite(ServiceSitesTests.HostSite(folder: ""), machine: machine)
+    let scope = SiteScope(site: site, require: { try machine.requireAnswered() })
+    return Transcript.find("u-s1", account: "/account", cwd: "/work", on: progress.savingSearch(in: scope))
+  }
+
+  @Test(arguments: names, [0, 1])
+  func aSearchFindsTheTranscriptInTheFolderThatHoldsIt(names: [String], holder: Int) throws {
+    let machine = ProjectsMachine(folders: names, transcript: path(names[holder]))
+
+    let found = search(SlashReadProgress(site: .host("mini")), on: machine)
+
+    #expect(found.map { Array($0.utf8) } == Array(path(names[holder]).utf8))
+  }
+
+  /// The first request got an answer for the first folder and none for the second, which holds the transcript.
+  @Test(arguments: names)
+  func theNextSearchAsksOnlyForTheFolderThatGotNoAnswer(names: [String]) throws {
+    let progress = SlashReadProgress(site: .host("mini"))
+    let holder = path(names[1])
+    #expect(search(progress, on: ProjectsMachine(folders: names, transcript: holder, unanswered: holder)) == nil)
+    let machine = ProjectsMachine(folders: names, transcript: holder)
+
+    let found = search(progress, on: machine)
+
+    #expect(found.map { Array($0.utf8) } == Array(holder.utf8))
+    #expect(!machine.wasAsked(path(names[0])))
+  }
 }
 
 /// What the request does before and after its reads, and a session on this Mac.

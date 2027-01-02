@@ -409,6 +409,8 @@ public enum Transcript {
     private let machine: any Machine
     private var size: UInt64 = 1 << 16
     private(set) var position: BackwardPosition
+    /// Whether the last read got fewer bytes than it asked for. The file is then shorter than the position.
+    private(set) var cameShort = false
 
     init(_ path: String, at position: BackwardPosition, on machine: any Machine) {
       self.path = path
@@ -422,8 +424,9 @@ public enum Transcript {
     mutating func next() -> (some Sequence<(data: Data, start: UInt64)>)? {
       let count = min(size, position.offset)
       let offset = position.offset - count
-      let chunk = machine.read(path, from: offset, count: Int(count)).flatMap { $0.count == Int(count) ? $0 : nil }
-      return chunk.map { chunk in
+      let read = machine.read(path, from: offset, count: Int(count))
+      cameShort = read.map { $0.count < Int(count) } ?? false
+      return read.flatMap { $0.count == Int(count) ? $0 : nil }.map { chunk in
         size = min(size * 2, 1 << 22)
         let joined = chunk + position.rest
         var lines = joined.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)

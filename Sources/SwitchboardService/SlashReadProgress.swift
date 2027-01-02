@@ -17,8 +17,9 @@ final class SlashReadProgress: @unchecked Sendable {
   private let lock = NSLock()
   /// The first bytes of each file, or nil for a file that the host answered it can't read.
   private var heads: [Head: Data?] = [:]
-  /// The transcripts that the host answered are missing from a folder that the search looked in.
-  private var missing: Set<String> = []
+  /// The transcripts that the host answered are missing from a folder that the search looked in. Each one is the
+  /// bytes of its path, because a Linux host can hold two paths that Swift compares as equal strings.
+  private var missing: Set<Data> = []
   private var taken = false
 
   init(site: SiteKey) { self.site = site }
@@ -76,10 +77,11 @@ final class SlashReadProgress: @unchecked Sendable {
     }
 
     func exists(_ path: String) -> Bool {
-      if lock.withLock({ hasListed }), progress.lock.withLock({ progress.missing.contains(path) }) { return false }
+      let bytes = Data(path.utf8)
+      if lock.withLock({ hasListed }), progress.lock.withLock({ progress.missing.contains(bytes) }) { return false }
       if base.exists(path) { return true }
       // A command that got no answer also returns false.
-      if (try? requireAnswered()) != nil { _ = progress.lock.withLock { progress.missing.insert(path) } }
+      if (try? requireAnswered()) != nil { _ = progress.lock.withLock { progress.missing.insert(bytes) } }
       return false
     }
   }
