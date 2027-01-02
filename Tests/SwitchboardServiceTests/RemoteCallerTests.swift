@@ -2286,6 +2286,28 @@ private func answer(_ facts: BoxFacts) throws {
     }
   }
 
+  /// No message waits for the session, so only its place in the queue starts it later.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseGitGaveNoAnswerKeepsItsPlace() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      let work = "\(facts.home)/work"
+      let site = try service.remoteSite(.host("mini"))
+      service.gitStalls.record(
+        SitePath(work, at: site), command: "remote -v", seconds: RemoteSite.commandSeconds, now: nowMs())
+      service.queue.sync {
+        service.entries["s1"]?.session.startRepositories = Box(
+          StartRepositories(folder: work, names: ["Acme/Ledger"]))
+        service.runQueuedStarts(now: nowMs())
+      }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+      #expect(e.queuedTrigger == .open)
+      #expect(e.unansweredStart?.unsent == true)
+      #expect(try launches(service) == 0)
+    }
+  }
+
   /// The link stays up and no session of the site has started, so only the queued start makes sbd read the host.
   @Test(.timeLimit(.minutes(1)))
   func aStartWhoseAnswerGotLostRunsAfterTheNextReadOnTheSameConnection() throws {

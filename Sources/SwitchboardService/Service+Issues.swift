@@ -265,11 +265,11 @@ extension Service {
       prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
     var use: SiteKey?
     defer { endSiteUse(use) }
-    try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
+    let place = try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
     var id: String?
     let made: (session: SessionSummary, unanswered: HostUnread?)
     do {
-      made = try newItemSession(request) { id = $0.id }
+      made = try newItemSession(request, at: place) { id = $0.id }
     } catch {
       let left = queue.sync { id.flatMap { entries[$0] == nil ? nil : mention($0) } }
       guard let left else { throw error }

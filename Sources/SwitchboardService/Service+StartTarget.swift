@@ -37,6 +37,8 @@ struct StartPlace {
   var checkout: String
   /// The folder of the new worktree.
   var folder: String
+  /// The repositories that the host's `repos` give the folder that they name for the checkout. nil on this Mac.
+  var startRepositories: Box<StartRepositories>?
 }
 
 /// The checks and the start that every source shares for a session on one of its items.
@@ -55,7 +57,6 @@ extension Service {
   /// Points the request at the target's checkout of `repository`, once every check of this Mac or the host passed. A
   /// caller runs it before it claims the item. The caller ends `use` after the start, so sbd doesn't close the idle
   /// link between the checks and the start. `noun` is what the source calls an item, such as `report`.
-  @discardableResult
   func place(
     _ request: inout NewSession, on target: StartTarget, of repository: String?, noun: String, use: inout SiteKey?
   ) throws -> StartPlace {
@@ -105,11 +106,13 @@ extension Service {
     }
     for path in [configured, site.config.worktreeRoot] { try site.refuseOtherHome(path) }
     try awaitSiteToStart(site)
+    let startRepositories = try startRepositories(at: configured, on: site)
     return try site.scoped("the checkout of \(repository)") { scope in
       let checkout = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
       // The scope's site refuses every command once the link leaves its connection, so the place gets the host's own.
       return StartPlace(
-        site: site, checkout: checkout, folder: try requireNewBranch(branch, in: checkout, at: scope.site))
+        site: site, checkout: checkout, folder: try requireNewBranch(branch, in: checkout, at: scope.site),
+        startRepositories: startRepositories)
     }
   }
 
@@ -129,15 +132,17 @@ extension Service {
     return folder
   }
 
-  /// Makes an item's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude may
-  /// then run with the item's prompt, so a claim has to stay. A start that was not sent throws, because no claude runs.
+  /// Makes an item's session at the place that `place` returned for the request. `unanswered` is set when the host gave
+  /// no answer after sbd saved the session. Claude may then run with the item's prompt, so a claim has to stay. A start
+  /// that was not sent throws, because no claude runs.
   func newItemSession(
-    _ request: NewSession, configure: (inout Session) -> Void = { _ in }
+    _ request: NewSession, at place: StartPlace, configure: (inout Session) -> Void = { _ in }
   ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
     var id: String?
     do {
       let made = try newSession(request) {
         id = $0.id
+        if let startRepositories = place.startRepositories { $0.startRepositories = startRepositories }
         configure(&$0)
       }
       return (made, nil)

@@ -86,7 +86,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
       prompt: prompt, group: groupId, manualMode: true)
     var use: SiteKey?
     defer { service.endSiteUse(use) }
-    try service.place(&request, on: target, of: detail.report.validRepoSlug, noun: Self.noun, use: &use)
+    let place = try service.place(&request, on: target, of: detail.report.validRepoSlug, noun: Self.noun, use: &use)
     var link = ItemLink(
       source: SelfDriving.sourceId, itemId: id, server: s.url, state: .starting, createdMs: nowMs())
     link.project = s.projectId
@@ -97,7 +97,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     let begun = try links.begin(
       link, takeover: takenFrom, pass: pass,
       make: {
-        let made = try service.newItemSession(request) {
+        let made = try service.newItemSession(request, at: place) {
           $0.selfDrivingReport = ref
           _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
         }

@@ -23,6 +23,7 @@ extension Service {
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
     let checkout: String
     let named: String?
+    var startRepositories: Box<StartRepositories>?
     var use: SiteKey?
     defer { endSiteUse(use) }
     if let host, try isPerSession(host) {
@@ -40,6 +41,10 @@ extension Service {
         }
         return found
       }
+      if let host {
+        let typed = named.flatMap { Self.configuredCheckout($0, in: repos) } ?? spawn.repository
+        startRepositories = try self.startRepositories(at: typed, on: remoteSite(.host(host)))
+      }
     }
 
     guard spawn.followup else {
@@ -48,7 +53,12 @@ extension Service {
           path: checkout, branch: spawn.branch, base: spawn.base, name: spawn.name, prompt: spawn.prompt,
           model: spawn.model, parent: parent.id, account: spawn.account, group: spawn.group,
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
-        promptBy: Self.promptAuthor(args))
+        promptBy: Self.promptAuthor(args)
+      ) {
+        // `startSession` saved the repositories of git's top folder. The request named another folder when it named a
+        // subfolder or a symlink.
+        $0.startRepositories = startRepositories
+      }
       guard let wait = spawn.wait, let parent = child.parent else { return child }
       return try queue.sync {
         try armSessionWait(holder: parent, target: child.id, state: wait, origin: origin)

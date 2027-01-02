@@ -237,10 +237,19 @@ extension Service {
 
   /// Whether the folder at the site has a remote on github.com for `owner/name`.
   func hasRemote(_ path: String, for repository: String, at site: any SessionSite) -> Bool {
-    ((try? gitOutput(path, ["remote", "-v"], at: site)) ?? "").split(separator: "\n").contains { line in
-      line.split(whereSeparator: \.isWhitespace).dropFirst().first
-        .flatMap { Followup.repository(remote: String($0)) }?.lowercased() == repository.lowercased()
-    }
+    (try? githubRemotes(path, at: site))?.contains(repository.lowercased()) == true
+  }
+
+  /// The `owner/name`, in lower case, of each github.com remote of the folder at the site. It is empty when git fails,
+  /// as in a folder that is no checkout, and it throws when git gave no answer.
+  func githubRemotes(_ path: String, at site: any SessionSite) throws -> Set<String> {
+    let r = try runGit(path, ["remote", "-v"], at: site)
+    guard r.status == 0 else { return [] }
+    return Set(
+      r.stdout.split(separator: "\n").compactMap { line in
+        line.split(whereSeparator: \.isWhitespace).dropFirst().first
+          .flatMap { Followup.repository(remote: String($0)) }?.lowercased()
+      })
   }
 
   // MARK: Triggers

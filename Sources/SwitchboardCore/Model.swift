@@ -130,6 +130,9 @@ public struct Session: Codable, Equatable, Sendable {
   public var host: String?
   /// The devbox that the session's perSession host made for it, or nil for a session on any other site.
   public var box: Box<BoxRecord>?
+  /// The repositories that a shared host's `repos` gave the folder of the `new` request. Nil when they gave it to none,
+  /// for a session on any other site, and in a session that an older sbd stored.
+  public var startRepositories: Box<StartRepositories>?
   /// The MCP servers that a Manager conversation or the operator loads besides switchboard,
   /// by name. Nil launches claude with the full setup, as for every other
   /// session. An empty list loads only switchboard.
@@ -199,6 +202,20 @@ public struct Session: Codable, Equatable, Sendable {
     self.started = false
     self.done = false
     self.waitNote = nil
+  }
+}
+
+/// The repositories that a host's `repos` gave a session's folder when sbd created the session. A later config.json can
+/// give the folder to another repository before claude first starts there.
+public struct StartRepositories: Codable, Equatable, Sendable {
+  /// The folder of the `new` request, absolute on the host. A session with a worktree runs in another folder.
+  public var folder: String
+  /// The `owner/name` of each repository.
+  public var names: [String]
+
+  public init(folder: String, names: [String]) {
+    self.folder = folder
+    self.names = names
   }
 }
 

@@ -208,6 +208,43 @@ private struct OnHost {
     #expect(try sbd.launchEvents(b.id, after: 0).map(\.kind) == ["started"])
   }
 
+  /// Gives mini the cap 1 and the repositories, each at a folder below the host's home. sbd must not run.
+  private func giveRepos(_ sbd: Instance, _ repos: [String: JSON]) throws {
+    let mini = Instance.remoteHost(Instance.boxDestination, ["liveCap": 1, "repos": .object(repos)])
+    try sbd.set("hosts", to: ["mini": mini])
+  }
+
+  /// config.json gives ~/b to another repository while b's first start waits for a slot.
+  @Test func aQueuedFirstStartRunsOnlyInTheRepositoryItWasStartedFor() throws {
+    let sbd = try Instance.remote(startingSbd: false)
+    try giveRepos(sbd, ["Acme/Ledger": "~/b"])
+    try sbd.startSbd()
+    let a = try busyOnHost(sbd, "a", seconds: 120)
+    let folder = try Repos.create("\(sbd.boxHome)/b", origin: "https://github.com/Acme/Charts.git")
+    let b = try newOnHost(sbd, "b", prompt: "hello")
+    try waitForQueued(sbd, b.id)
+
+    sbd.stopSbd()
+    try giveRepos(sbd, ["Acme/Charts": "~/b"])
+    try sbd.startSbd()
+    try sbd.connectHost()
+    try sbd.sb("stop", a.id)
+    try sbd.waitFor(a.id, "a to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+
+    let refused = try sbd.run("open", b.id)
+    #expect(refused.status != 0)
+    #expect(refused.stderr.contains("was started for Acme/Ledger"), "\(refused.stderr)")
+    try sbd.advanceClock(600_000)
+    try sbd.advanceClock(600_000)
+    #expect(!startedOnBox(sbd, b), "claude ran in another repository")
+
+    try Repos.git(folder, "remote", "set-url", "origin", "https://github.com/Acme/Ledger.git")
+    try sbd.sb("open", b.id)
+    try sbd.waitFor(b.id, "b's start in its repository", timeout: 45) { $0.lastReply == "Done: hello" }
+    #expect(try sbd.events(b.id, kind: "UserPromptSubmit").count == 1)
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
+  }
+
   @Test func anIdleRemoteSessionIsStoppedToMakeRoomOnItsHost() throws {
     let sbd = try instance(macCap: 1, hostCap: 1)
     let a = try idleOnHost(sbd, "a")

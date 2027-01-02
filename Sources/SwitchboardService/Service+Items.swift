@@ -335,7 +335,8 @@ extension Service {
       busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
       if let held = try recheck(detail, of: source, place, plan, takeover: takeover) { return held }
-      return try makeItemSession(request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
+      return try makeItemSession(
+        request, at: place, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
     }
   }
 
@@ -396,8 +397,8 @@ extension Service {
   /// Makes the item's session, through the item's link when it has one. The caller holds the slot of the worktree's
   /// folder, and the request names the checkout.
   private func makeItemSession(
-    _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
-    _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
+    _ request: NewSession, at place: StartPlace, for detail: WorkItemDetail, of source: any WorkItemSource,
+    on target: StartTarget, _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
   ) throws -> ItemStart {
     let id = detail.item.id
     let sourceId = source.id
@@ -405,7 +406,7 @@ extension Service {
     let links = link.flatMap { _ in self.links(of: sourceId) }
     var unanswered: HostUnread?
     func make() throws -> SessionSummary {
-      let made = try newItemSession(request) {
+      let made = try newItemSession(request, at: place) {
         guard let url = detail.item.url else { return }
         _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
       }
