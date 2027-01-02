@@ -64,6 +64,7 @@ struct AccountMenu: View {
       .actionAnchor(.account)
       .popover(isPresented: $model.showingAccounts, arrowEdge: .trailing) {
         AccountList(rows: rows)
+          .popoverSurface()
       }
     }
   }
@@ -81,7 +82,7 @@ struct AccountMenu: View {
   static let symbol = "gauge.with.dots.needle.50percent"
   static let warningSymbol = "exclamationmark.triangle.fill"
   /// Yellow, not the Needs you orange, because orange means that a session needs the user.
-  static let warningColor = Color.yellow
+  static let warningColor = ProblemTone.warning.text
 
   /// Whether the item shows the warning symbol and color: a limit is
   /// spent and no usage credits cover it, or the read failed with no earlier
@@ -137,15 +138,15 @@ private struct AccountList: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text("New sessions use the selected account, unless their project names one.")
-        .font(.callout.weight(.medium))
+        .font(TypeScale.secondary.font.weight(.medium))
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 6)
-      Divider()
+      Divider().surfaceLine()
       ScrollView { blocks }
         .frame(maxHeight: maxListHeight)
         .fixedSize(horizontal: false, vertical: true)
-      Divider()
+      Divider().surfaceLine()
       footer
     }
     .frame(width: 400)
@@ -165,7 +166,7 @@ private struct AccountList: View {
   private var blocks: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(rows) { row in
-        if row.id != rows.first?.id { Divider().padding(.horizontal, 12) }
+        if row.id != rows.first?.id { Divider().surfaceLine().padding(.horizontal, 12) }
         AccountBlock(row: row) { model.useAccount(row.account.folder) }
       }
     }
@@ -209,7 +210,7 @@ private struct AccountBlock: View {
           .contentShape(Rectangle())
           .background(
             RoundedRectangle(cornerRadius: 6)
-              .fill(Color.accentColor.opacity(hovering && row.canChoose ? 0.15 : 0))
+              .fill(hovering && row.canChoose ? Surface.selection : .clear)
               .padding(.horizontal, 4))
       }
       .buttonStyle(.plain)
@@ -222,20 +223,20 @@ private struct AccountBlock: View {
   private var content: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: "checkmark")
-        .font(.callout.weight(.semibold))
+        .captionFont(.bold)
         .opacity(row.account.active ? 1 : 0)
         .accessibilityHidden(!row.account.active)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
-          Text(row.account.name).fontWeight(.semibold).foregroundStyle(row.signedOut ? .secondary : .primary)
-          Text(row.account.agent.displayName).foregroundStyle(.secondary)
-          if let email = row.usage?.email { Text(email).foregroundStyle(.secondary) }
+          Text(row.account.name).fontWeight(.semibold).foregroundStyle(row.signedOut ? Ink.secondary : Ink.primary)
+          Text(row.account.agent.displayName).secondaryText()
+          if let email = row.usage?.email { Text(email).secondaryText() }
           if let sessions = row.sessionCount {
             Spacer(minLength: 6)
-            Text(sessions).monospacedDigit().foregroundStyle(.secondary)
+            Text(sessions).monospacedDigit().secondaryText()
           }
         }
-        .font(.callout)
+        .captionFont()
         details
       }
       Spacer(minLength: 0)
@@ -251,7 +252,7 @@ private struct AccountBlock: View {
   }
 
   private func line(_ text: String, warns: Bool) -> Text {
-    warns ? warning(text) : Text(text).foregroundStyle(.secondary)
+    warns ? warning(text) : Text(text).foregroundStyle(Ink.secondary)
   }
 
   @ViewBuilder private var details: some View {
@@ -263,20 +264,20 @@ private struct AccountBlock: View {
           line(AccountMenu.limitRow(limit, now: now), warns: limit.isSpent(now: now) && !covered)
         }
         if let credits = usage.credits { line(credits.summary(), warns: credits.isSpent) }
-        if let note = usage.noLimitsNote { Text(note).foregroundStyle(.secondary) }
-        if let reported = usage.reported(now: now) { Text(reported).foregroundStyle(.secondary) }
+        if let note = usage.noLimitsNote { Text(note).secondaryText() }
+        if let reported = usage.reported(now: now) { Text(reported).secondaryText() }
         if let error = usage.error {
           Group {
-            if usage.failedWithoutLimits { warning(error) } else { Text("✗ \(error)").foregroundStyle(.secondary) }
+            if usage.failedWithoutLimits { warning(error) } else { Text("✗ \(error)").secondaryText() }
           }
           .fixedSize(horizontal: false, vertical: true)
         }
       } else {
-        Text("No usage reading yet").foregroundStyle(.secondary)
+        Text("No usage reading yet").secondaryText()
       }
-      if let reason = row.disabledReason { Text(reason).foregroundStyle(.secondary) }
+      if let reason = row.disabledReason { Text(reason).secondaryText() }
     }
-    .font(.caption)
+    .captionFont()
   }
 
   private var help: String {

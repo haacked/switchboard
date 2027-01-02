@@ -11,7 +11,7 @@ struct LoopsView: View {
       let now = nowMs()
       VStack(spacing: 0) {
         loops(now: now)
-        Divider()
+        Divider().surfaceLine()
         BackgroundActivitySection(now: now)
           .task(id: ActivityLoad(tick: context.date, operatorID: model.operatorSession?.id)) {
             model.loadBackgroundActivity()
@@ -46,7 +46,7 @@ struct LoopsView: View {
       ListDetailSplit(widthKey: "listWidth.loops") {
         VStack(spacing: 0) {
           LoopListHeader()
-          Divider()
+          Divider().surfaceLine()
           LoopRows(rows: rows, now: now)
         }
       } detail: {
@@ -150,8 +150,8 @@ private struct LoopSessionLink: View {
 
   var body: some View {
     Button(row.session.nameWithHost) { model.showLoopSession(row.session) }
-      .buttonStyle(.link)
-      .font(.caption)
+      .linkButton()
+      .captionFont()
       .lineLimit(1)
       .help(row.session.kind == .operator ? "Open the operator's transcript" : "Open \(row.session.name)")
       .accessibilityLabel("\(row.session.nameWithHost), session of loop: \(oneLine(row.schedule.prompt))")
@@ -173,17 +173,17 @@ private struct LoopDetail: View {
         ScheduleActions(schedule: row.schedule, caption: caption)
       }
       .padding(12)
-      Divider()
+      Divider().surfaceLine()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           Text(row.schedule.prompt).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
           VStack(alignment: .leading, spacing: 4) {
             ListSectionHeader(title: "Recent Runs", count: history.count, inset: false)
             if history.isEmpty {
-              Text("never ran").font(.caption).foregroundStyle(.secondary)
+              Text("never ran").secondaryCaption()
             }
             ForEach(Array(history.enumerated()), id: \.offset) { _, run in
-              Text(run.text(now: now)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+              Text(run.text(now: now)).secondaryCaption().textSelection(.enabled)
             }
           }
         }
@@ -215,7 +215,7 @@ private struct BackgroundActivitySection: View {
       }
       if entries.isEmpty {
         Text("No background activity yet. Waits that your conversations hand off show here when they resolve.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
           .padding(.horizontal, 12)
       } else {
         ScrollView {
@@ -242,20 +242,20 @@ private struct BackgroundActivityRow: View {
     // A session that the filter hides would not open, so its name is plain text.
     let opens = subject.map { s in s.kind == .operator || model.sessions.contains { $0.id == s.id } } ?? false
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(verbatim: "\(ago(entry.t, now: now)) ago").font(.caption).foregroundStyle(.secondary)
+      Text(verbatim: "\(ago(entry.t, now: now)) ago").secondaryCaption()
         .monospacedDigit()
         .frame(width: 64, alignment: .trailing)
-      InlineText(plain: entry.text).font(.callout).lineLimit(3).textSelection(.enabled)
+      InlineText(plain: entry.text).captionFont().lineLimit(3).textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
       if let subject, opens {
         Button(subject.nameWithHost) { model.showLoopSession(subject) }
-          .buttonStyle(.link)
-          .font(.caption)
+          .linkButton()
+          .captionFont()
           .lineLimit(1)
           .frame(maxWidth: 200, alignment: .trailing)
           .help("Open \(subject.name)")
       } else if let subject {
-        Text(subject.nameWithHost).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        Text(subject.nameWithHost).secondaryCaption().lineLimit(1)
           .frame(maxWidth: 200, alignment: .trailing)
           .help("The filter hides \(subject.name)")
       }
@@ -277,9 +277,9 @@ struct LoopOutputSheet: View {
     let history = schedule?.history ?? []
     let gone = output.t != nil && output.shownRun(in: history) == nil
     VStack(alignment: .leading, spacing: 12) {
-      Text("Output").font(.title2.bold())
+      Text("Output").font(TypeScale.name.font)
       if let schedule {
-        Text(verbatim: schedule.whatText.printable).foregroundStyle(.secondary).lineLimit(2)
+        Text(verbatim: schedule.whatText.printable).secondaryText().lineLimit(2)
       }
       Picker(
         "Run",
@@ -296,15 +296,15 @@ struct LoopOutputSheet: View {
       .clickAnchor("loop-output-run")
       LoopOutputLog(output: output)
         .frame(maxWidth: .infinity, minHeight: 240, maxHeight: 420, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+        .background(RoundedRectangle(cornerRadius: 6).fill(Surface.list))
         .clickAnchor("loop-output-text")
       if gone {
         Text("The loop no longer keeps this run. The log shows what the sheet read before.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
       }
       if output.truncated {
         Text("The run printed more than the log keeps, so the log stops at its cap.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
       }
       HStack {
         Spacer()
@@ -328,7 +328,7 @@ struct LoopOutputLog: View {
 
   var body: some View {
     if let error = output.error {
-      Text(error).foregroundStyle(.red).textSelection(.enabled).padding(8)
+      Text(error).foregroundStyle(ProblemTone.failed.text).textSelection(.enabled).padding(8)
     } else if let text = output.text {
       ScrollView {
         Group {
@@ -345,7 +345,7 @@ struct LoopOutputLog: View {
             }
           }
         }
-        .font(.body.monospaced())
+        .font(TypeScale.body.font.monospaced())
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)

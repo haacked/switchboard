@@ -152,10 +152,10 @@ private struct WaitPanelRow: View {
       Text(verbatim: WaitPanel.facts(row, now: now)).secondaryCaption()
         .fixedSize(horizontal: false, vertical: true)
       if let note = row.note {
-        InlineText(plain: "Note: \(note)").font(.callout).fixedSize(horizontal: false, vertical: true)
+        InlineText(plain: "Note: \(note)").captionFont().fixedSize(horizontal: false, vertical: true)
       }
       ForEach(WaitPanel.targetLines(row, now: now), id: \.self) { line in
-        Text(verbatim: line).font(.callout).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: line).captionFont().fixedSize(horizontal: false, vertical: true)
       }
       if case .pullRequest(_, .loading)? = row.target {
         HStack(spacing: 6) {

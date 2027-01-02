@@ -17,6 +17,7 @@ struct YouButton: View {
     .actionAnchor(.you)
     .popover(isPresented: $model.showingYou, arrowEdge: .trailing) {
       YouPanel()
+        .popoverSurface()
     }
   }
 }
@@ -114,12 +115,12 @@ struct YouStats: View {
         )
         .help(Self.tokenHelp(buckets.last?.mergedSessions))
         if let line = Self.unattendedText(buckets.last?.mergedSessions, period) {
-          Text(line).font(.caption).foregroundStyle(.secondary)
+          Text(line).secondaryCaption()
         }
-        Divider()
+        Divider().surfaceLine()
         footer(stats)
       } else if let error = you.statsError {
-        Text(error).foregroundStyle(.secondary)
+        Text(error).secondaryText()
       } else {
         ProgressView().frame(maxWidth: .infinity)
       }
@@ -134,18 +135,18 @@ struct YouStats: View {
         Text(
           "Counting sessions since \(Date(timeIntervalSince1970: Double(since) / 1000).formatted(date: .abbreviated, time: .omitted))"
         )
-        .foregroundStyle(.secondary)
+        .secondaryText()
       }
       if stats.readingTokens == true {
-        Text("Still reading transcripts, so tokens can be too low").foregroundStyle(.secondary)
+        Text("Still reading transcripts, so tokens can be too low").secondaryText()
       }
       if let line = stats.githubError.map({ "No PR counts: \($0)" })
         ?? you.statsError.map({ "Couldn't refresh: \($0)" })
       {
-        Text(line).foregroundStyle(.secondary).lineLimit(3)
+        Text(line).secondaryText().lineLimit(3)
       }
     }
-    .font(.caption)
+    .captionFont()
   }
 
   static func unattendedText(_ merged: MergedSessionStats?, _ period: StatsPeriod) -> String? {
@@ -187,17 +188,16 @@ private struct MetricRow: View {
     let values = buckets.map(value)
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.caption).foregroundStyle(.secondary)
-        Text(text(values.last ?? nil)).font(.title2.monospacedDigit().weight(.semibold))
+        Text(title).secondaryCaption()
+        Text(text(values.last ?? nil)).font(TypeScale.name.font.monospacedDigit())
         Text("\(period.current) · \(period.previous): \(text(values.dropLast().last ?? nil))")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
+          .secondaryCaption()
       }
-      .frame(width: 185, alignment: .leading)
+      .frame(width: 200, alignment: .leading)
       Chart(Array(zip(buckets, values).enumerated()), id: \.offset) { i, item in
         let (bucket, value) = item
         BarMark(x: .value("Bucket", String(i)), y: .value("Value", value ?? 0))
-          .foregroundStyle(i == values.count - 1 ? Color.accentColor : Color.secondary.opacity(0.4))
+          .foregroundStyle(i == values.count - 1 ? Surface.accent : Surface.accent.opacity(0.35))
           .accessibilityLabel(
             Date(timeIntervalSince1970: Double(bucket.start) / 1000).formatted(date: .abbreviated, time: .omitted)
           )
@@ -239,21 +239,20 @@ struct YouProfileForm: View {
         TextField("Pronouns", text: text(\.pronouns), prompt: Text("Pronouns, such as she/her"))
         TextField("Role", text: text(\.role), prompt: Text("Role, such as staff engineer"))
         TextField("Time zone", text: text(\.timeZone), prompt: Text(TimeZone.current.identifier))
-        Text("How I like to work").font(.caption).foregroundStyle(.secondary)
+        Text("How I like to work").secondaryCaption()
         TextEditor(text: text(\.notes))
-          .font(.body)
+          .font(TypeScale.body.font)
           .frame(height: 110)
-          .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+          .editorBorder()
           .accessibilityLabel("How I like to work")
       }
       .disabled(you.profile == nil)
       if let error = you.profileError {
-        Text(error).font(.caption).foregroundStyle(.red)
+        Text(error).failedCaption()
       }
       HStack {
         Text("Sessions see this the next time claude starts in them. Switchboard doesn't send it anywhere else.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .secondaryCaption()
         Spacer()
         Button("Save") { model.saveProfile(draft.normalized()) }
           .keyboardShortcut(.defaultAction)

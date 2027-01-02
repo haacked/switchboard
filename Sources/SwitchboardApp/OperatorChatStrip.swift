@@ -66,7 +66,7 @@ struct OperatorTaskHistoryView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text("Earlier Tasks").font(.caption.bold()).foregroundStyle(.secondary)
+      Text("Earlier Tasks").sectionLabel()
       ScrollViewReader { proxy in
         ScrollView {
           VStack(alignment: .leading, spacing: 3) {
@@ -85,19 +85,19 @@ struct OperatorTaskHistoryView: View {
 
   private func row(_ task: OperatorTask) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Text(ago(task.t)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+      Text(ago(task.t)).monospacedDigit().secondaryText().fixedSize()
       Text(task.summary).lineLimit(1).truncationMode(.tail)
       ForEach(task.sessions, id: \.id) { started in
         if started.state == nil {
-          Text(started.name).foregroundStyle(.tertiary).help("Switchboard no longer has this session")
+          Text(started.name).foregroundStyle(Ink.tertiary).help("Switchboard no longer has this session")
         } else {
           Button(started.name) { model.openTaskSession(started.id) }
-            .buttonStyle(.link)
+            .linkButton()
             .help("Show \(started.name)")
         }
       }
     }
-    .font(.caption)
+    .captionFont()
   }
 }
 
@@ -111,13 +111,13 @@ struct OperatorHelpView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(Manager.operatorChatName).font(.headline)
+      Text(Manager.operatorChatName).font(TypeScale.heading.font)
       // A fixed vertical size would make the window's minimum height that of the text wrapped at no width.
       Text(OperatorHelp.purpose).lineLimit(3)
       LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
         ForEach(Array(OperatorHelp.examples.enumerated()), id: \.element.text) { index, example in
           Button(example.text) { model.insertOperatorExample(example.text) }
-            .buttonStyle(.link)
+            .linkButton()
             .lineLimit(2)
             .multilineTextAlignment(.leading)
             .help(
@@ -129,11 +129,11 @@ struct OperatorHelpView: View {
             .clickAnchor("operator-example-\(index)")
         }
       }
-      .font(.callout)
+      .captionFont()
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    .background(Surface.list, in: RoundedRectangle(cornerRadius: 8))
     .clickAnchor("operator-help")
   }
 }

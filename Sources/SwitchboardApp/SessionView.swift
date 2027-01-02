@@ -68,7 +68,7 @@ struct TerminalErrorView: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      Text("Can't open the terminals: \(error)").foregroundStyle(.secondary).textSelection(.enabled)
+      Text("Can't open the terminals: \(error)").secondaryText().textSelection(.enabled)
       Button("Try Again") { ui.terminalRetry += 1 }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -117,10 +117,10 @@ struct SessionView: View {
         ? session.chat.map { g in model.planProposals.filter { $0.group == g } } ?? [] : []
       if !proposals.isEmpty { PlanProposalList(proposals: proposals) }
       PauseBanner(session: session)
-      Divider()
+      Divider().surfaceLine()
       if session.removal?.state == .failed {
         FailedRemovalActions(session: session).padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        Divider()
+        Divider().surfaceLine()
       }
       CardList(cards: session.cards)
       let terminals = SessionView.terminalsMinWidth(session)
@@ -141,7 +141,7 @@ struct SessionView: View {
         HStack(spacing: 0) {
           if columnFits, let group {
             GroupConversationsColumnView(group: group)
-            Divider()
+            Divider().surfaceLine()
           }
           // On macOS 26, a split view that holds only the Claude pane grows past the width it is offered once the
           // terminal attaches, which pushes the panel past the window's edge. The width limit stops it. Without
@@ -192,7 +192,7 @@ struct SessionView: View {
         ui.terminalRetry += 1
       }
     }
-    .sheet(item: $ui.removal) { removeSheet($0) }
+    .sheet(item: $ui.removal) { removeSheet($0).sheetContent(model) }
     .referenceRepo(session)
   }
 
@@ -215,7 +215,7 @@ struct SessionView: View {
       VStack(spacing: 8) {
         switch wait {
         case .working(let text): ProgressView(text)
-        case .idle(let text): Text(text).foregroundStyle(.secondary)
+        case .idle(let text): Text(text).secondaryText()
         }
         if let error = connection.error { Text(error).secondaryCaption().textSelection(.enabled) }
       }
@@ -403,7 +403,7 @@ struct SessionView: View {
   /// A confirmation dialog can't hold toggles, so the options are in a sheet.
   private func removeSheet(_ todos: TodoDeletion) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Remove \(session.name)?").font(.headline)
+      Text("Remove \(session.name)?").font(TypeScale.heading.font)
       Text("This stops claude and closes both terminals. The conversation's transcript stays.")
       if let message = todos.message { InlineText(plain: message) }
       if session.repo != nil, let options = ui.removeOptions {
@@ -436,7 +436,7 @@ struct SessionView: View {
         }
         Text(
           "A refusal removes nothing and shows the reason. If the branch fails its check again after the worktree is removed, the worktree and session are removed and the branch is kept."
-        ).font(.caption).foregroundStyle(.secondary)
+        ).secondaryCaption()
       } else {
         Text("The folder stays.")
       }
@@ -469,13 +469,13 @@ struct SessionView: View {
   /// next to the text, so it stays visible when a narrow column cuts off the end of the label.
   private func paneLabel(_ text: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
     HStack(spacing: SessionView.labelSpacing) {
-      Text(text).font(.caption.bold()).foregroundStyle(.secondary)
+      Text(text).captionFont(.bold).secondaryText()
         .frame(width: SessionView.labelWidth, alignment: .leading)
-      trailing().buttonStyle(.borderless).font(.caption).controlSize(.small)
+      trailing().buttonStyle(.borderless).captionFont().controlSize(.small)
       Spacer()
     }
     .padding(.horizontal, SessionView.labelPadding)
     .padding(.vertical, 3)
-    .background(.bar)
+    .background(Surface.list)
   }
 }

@@ -40,14 +40,15 @@ struct IssuesView: View {
         ListDetailSplit(widthKey: "listWidth.issues") {
           VStack(spacing: 0) {
             IssueListHeader()
-            Divider()
+            Divider().surfaceLine()
             if sections.isEmpty { IssuesNothingMatches(list: list) } else { IssueRows(sections: sections) }
           }
+          .frame(maxHeight: .infinity)
         } detail: {
           if let row = model.currentIssue {
             IssueDetail(row: row).id(row.id)
           } else {
-            Text("Pick an issue").foregroundStyle(.secondary)
+            Text("Pick an issue").secondaryText()
           }
         }
       }
@@ -135,7 +136,7 @@ private struct IssueRows: View {
     } content: { focus in
       ForEach(sections) { section in
         let collapsed = model.collapsedIssueSections.contains(section.id)
-        if section.id == IssueSection.backlogID { Divider().padding(.top, 6) }
+        if section.id == IssueSection.backlogID { Divider().surfaceLine().padding(.top, 6) }
         if let hidden = section.hiddenCount {
           header("Backlog hidden", count: hidden, collapsed: true) { model.showBacklog() }
             .help("Show the issues with a backlog label")
@@ -173,23 +174,24 @@ private struct IssueRow: View {
     HStack(alignment: .top, spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
         Text(issue.title).fontWeight(.medium).lineLimit(2)
+          .foregroundStyle(worked || row.backlog ? Ink.secondary : Ink.primary)
         Text([issue.ref, ago(Transcript.milliseconds(issue.updatedAt) ?? 0)].joined(separator: " · "))
           .secondaryCaption()
           .lineLimit(1)
         if !issue.labels.isEmpty {
-          Text(issue.labels.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+          Text(issue.labels.joined(separator: " · ")).secondaryCaption().lineLimit(1)
         }
       }
       Spacer(minLength: 0)
       if let assignee = issue.assignees.first {
         Text(initials(assignee))
-          .font(.caption2.bold())
-          .frame(width: 22, height: 22)
-          .background(Circle().fill(.quaternary))
+          .captionFont(.bold)
+          .secondaryText()
+          .frame(width: 24, height: 24)
+          .background(Circle().fill(Surface.chip))
           .help(issue.assignees.joined(separator: ", "))
       }
     }
-    .opacity(worked || row.backlog ? 0.55 : 1)
     .listRowChrome(current: current)
     .onTapGesture {
       model.issueFocus = row.id
@@ -214,15 +216,15 @@ private struct IssueDetail: View {
     let issue = row.issue
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(issue.title).font(.title3.bold()).textSelection(.enabled)
+        Text(issue.title).font(TypeScale.name.font).textSelection(.enabled)
         HStack(spacing: 8) {
           if let url = URL(string: issue.url) {
-            Link(destination: url) { Text(verbatim: issue.ref) }
+            Link(destination: url) { Text(verbatim: issue.ref) }.linkText()
           }
           Text(verbatim: ages(opened: issue.createdAt, updated: issue.updatedAt).joined(separator: " · "))
-            .foregroundStyle(.secondary)
+            .secondaryText()
         }
-        .font(.caption)
+        .captionFont()
         if !issue.labels.isEmpty || !issue.assignees.isEmpty {
           Text(
             (issue.labels + issue.assignees.map { "@\($0)" }).joined(separator: " · ")
@@ -236,10 +238,10 @@ private struct IssueDetail: View {
         }
       }
       .padding(12)
-      Divider()
+      Divider().surfaceLine()
       ScrollView {
         if issue.body.isEmpty {
-          Text("No description").foregroundStyle(.secondary).padding(12)
+          Text("No description").secondaryText().padding(12)
         } else {
           MarkdownView(text: issue.body).padding(12)
             // A bare #N in a GitLab issue names a GitLab issue, which InlineText can't link yet.
@@ -349,7 +351,7 @@ struct StartRefusal: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+      Text(error).failedCaption().textSelection(.enabled)
       if let repo, error.contains(Followup.missingCheckout) {
         MissingCheckoutActions(repo: repo, clone: clone, start: start)
       }
@@ -408,8 +410,7 @@ private struct StartedIssueNotice: View {
         .accessibilityLabel("Dismiss")
       }
       .padding(10)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-      .shadow(radius: 4)
+      .floatingSurface(cornerRadius: 10)
       .padding(16)
       .task(id: started) {
         AccessibilityNotification.Announcement("Started \(started.name)").post()
@@ -431,10 +432,10 @@ private struct IssuesNothingMatches: View {
       list.polledAt.map { "\(list.sources.count) sources checked \(ago($0)) ago." }
       ?? "Checking \(list.sources.count) sources."
     VStack(spacing: 8) {
-      Text(model.issueScope == .mine ? "Nothing assigned to you." : "No open issues.").font(.headline)
-      Text(checked).foregroundStyle(.secondary)
+      Text(model.issueScope == .mine ? "Nothing assigned to you." : "No open issues.").font(TypeScale.heading.font)
+      Text(checked).secondaryText()
       if model.issueScope == .mine, teamUnassigned > 0 {
-        Text("Team has \(teamUnassigned) unassigned.").foregroundStyle(.secondary)
+        Text("Team has \(teamUnassigned) unassigned.").secondaryText()
         Button("Show Team") { model.issueScope = .team }
       }
     }

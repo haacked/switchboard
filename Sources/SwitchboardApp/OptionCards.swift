@@ -105,14 +105,16 @@ struct OptionCardLabel: View {
           if let tag, mark.isNumber {
             Text(tag).secondaryCaption()
           } else if let tag {
-            Text(tag).captionFont(.smallBold).padding(.horizontal, 5).padding(.vertical, 1)
+            Text(tag).captionFont(.bold).padding(.horizontal, 5).padding(.vertical, 1)
               .overlay(Capsule().strokeBorder(.secondary))
-              .foregroundStyle(.secondary)
+              .secondaryText()
           }
         }
         if let description, !description.isEmpty {
-          InlineText(plain: description, links: false).font(mark.isNumber ? TypeScale.body.font : .callout)
-            .foregroundStyle(.secondary)
+          InlineText(plain: description, links: false).font(
+            mark.isNumber ? TypeScale.body.font : TypeScale.secondary.font
+          )
+          .secondaryText()
         }
         if let note { InlineText(plain: note, links: false).secondaryCaption() }
       }
@@ -123,7 +125,7 @@ struct OptionCardLabel: View {
         Text(AppShortcut.primaryAction.glyphs).secondaryCaption().accessibilityHidden(true)
       }
       if case .go = mark {
-        Image(systemName: "chevron.right").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+        Image(systemName: "chevron.right").captionFont(.bold).foregroundStyle(.secondary)
           .accessibilityHidden(true)
       }
     }
@@ -152,7 +154,7 @@ struct OptionMark: View {
   }
 
   private func pickMark(_ symbol: String, on: Bool) -> some View {
-    Image(systemName: symbol).font(.body).foregroundStyle(
+    Image(systemName: symbol).font(TypeScale.body.font).foregroundStyle(
       on ? AnyShapeStyle(Surface.accent) : AnyShapeStyle(.secondary))
   }
 }

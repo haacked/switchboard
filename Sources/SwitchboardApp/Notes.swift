@@ -108,14 +108,14 @@ struct NotesButton: View {
       } label: {
         HStack(spacing: 1) {
           Image(systemName: "note.text")
-          if let count = badge?.count { Text("\(count)").captionFont(.smallBold) }
+          if let count = badge?.count { Text("\(count)").captionFont(.bold) }
         }
       }
       .buttonStyle(.borderless)
       .foregroundStyle((badge?.tone ?? .dimmed).style)
       .accessibilityLabel(badge?.accessibilityLabel ?? "Add a note")
       .help(badge?.help ?? "Add a note or a to-do")
-      .popover(isPresented: $showing, arrowEdge: .bottom) { NotesPopover(session: session) }
+      .popover(isPresented: $showing, arrowEdge: .bottom) { NotesPopover(session: session).popoverSurface() }
     }
   }
 }
@@ -132,7 +132,7 @@ struct NotesSheet: View {
   var body: some View {
     if let session = model.summary(id) {
       VStack(alignment: .leading, spacing: 0) {
-        Text("Notes for \(model.sessionNames.name(id))").font(.headline).padding([.horizontal, .top], 12)
+        Text("Notes for \(model.sessionNames.name(id))").font(TypeScale.heading.font).padding([.horizontal, .top], 12)
         ScrollView { NotesPopover(session: session) }
           .frame(maxHeight: Self.maxListHeight)
           .fixedSize(horizontal: false, vertical: true)
@@ -199,7 +199,7 @@ struct NotesList: View {
             .padding(.top, 4)
           }
         }
-        Divider()
+        Divider().surfaceLine()
       }
       NoteField(session: session.id, draft: model.noteDraft(for: session.id))
     }

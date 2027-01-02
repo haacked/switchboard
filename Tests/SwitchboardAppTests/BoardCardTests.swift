@@ -37,4 +37,26 @@ import Testing
     // The status line wraps within these widths, so the row compares cards of one line and of two.
     #expect(Set(atFortySeconds).count > 1)
   }
+
+  /// The buttons lie over the card's lower corner, so a line that ran under them would keep the card's height.
+  @Test func theStatusLineWrapsBeforeTheButtonsInTheCorner() {
+    func heights(notes: [Note]) -> [CGFloat] {
+      var s = needsItem("a", state: .waiting)
+      s.since = nowMs() - 40_500
+      s.notes = notes
+      return stride(from: CGFloat(100), through: 200, by: 5).map { width in
+        let host = NSHostingView(rootView: BoardCard(session: s).environmentObject(model).frame(width: width))
+        host.layoutSubtreeIfNeeded()
+        // The card learns the width of its buttons after its first layout.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        return host.fittingSize.height
+      }
+    }
+
+    let plain = heights(notes: [])
+    let withButton = heights(notes: [noteFixture("n1", "Ask about the coupon table")])
+
+    #expect(zip(withButton, plain).allSatisfy { $0 >= $1 })
+    #expect(zip(withButton, plain).contains { $0 > $1 }, "\(plain) \(withButton)")
+  }
 }

@@ -25,6 +25,8 @@ struct GroupConversationsColumnView: View {
       }
     }
     .listStyle(.sidebar)
+    .scrollContentBackground(.hidden)
+    .appSurface(Surface.list)
     .frame(width: GroupConversationsColumn.width)
   }
 
@@ -74,7 +76,7 @@ struct RenameSheet: View {
   var body: some View {
     if let session = model.summary(id) {
       VStack(alignment: .leading, spacing: 12) {
-        Text("Rename \(session.name)").font(.headline)
+        Text("Rename \(session.name)").font(TypeScale.heading.font)
         TextField("Name", text: $name)
           .frame(width: 320)
           .onSubmit(save)

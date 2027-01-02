@@ -138,7 +138,7 @@ struct MultiSelectionView: View {
   var body: some View {
     let sessions = model.multiSelected
     VStack(spacing: 12) {
-      Text(DoneRemovalText.selected(sessions.count)).font(.title2.bold())
+      Text(DoneRemovalText.selected(sessions.count)).font(TypeScale.name.font)
       DeleteSelectedButton(count: sessions.filter(\.isRemovableWork).count)
       ScrollView {
         VStack(alignment: .leading, spacing: 6) {

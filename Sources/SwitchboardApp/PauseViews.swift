@@ -63,7 +63,7 @@ struct PauseEndMark: View {
         .labelStyle(.titleAndIcon).fixedSize()
       Image(systemName: "clock")
     }
-    .captionFont(.small)
+    .captionFont()
     .lineLimit(1)
     .foregroundStyle(.secondary)
     .help(full)
@@ -121,7 +121,7 @@ struct PauseBanner: View {
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 6)
-      .background(Color.secondary.opacity(0.08))
+      .background(Surface.list)
     }
   }
 
@@ -263,7 +263,7 @@ struct GroupPauseButtons: View {
       HStack {
         if actions.pause {
           Button("Pause All") { model.pauseGroup(group.id) }
-            .buttonStyle(.link).captionFont()
+            .linkButton().captionFont()
             .help(
               "Pause each session in this project that has started and is not done. A session that is already paused keeps its pause."
             )
@@ -271,7 +271,7 @@ struct GroupPauseButtons: View {
         }
         if actions.resume {
           Button("Resume All") { model.resumeGroup(group.id) }
-            .buttonStyle(.link).captionFont()
+            .linkButton().captionFont()
             .help("Resume every paused session in this project. Each one gets the message from its own pause.")
             .accessibilityLabel("Resume all sessions in \(group.name)")
         }

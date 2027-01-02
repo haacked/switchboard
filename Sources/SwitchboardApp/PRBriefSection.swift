@@ -96,7 +96,7 @@ struct PRBriefSectionView: View {
       Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
       text(note)
     }
-    .font(.callout)
+    .captionFont()
     .padding(.horizontal, 8)
     .padding(.vertical, 6)
     .frame(maxWidth: .infinity, alignment: .leading)

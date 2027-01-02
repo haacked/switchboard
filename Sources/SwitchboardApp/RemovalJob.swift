@@ -106,7 +106,7 @@ private struct RemovalStatusButton: View {
       .buttonStyle(.plain)
       .help("Show the sessions that sbd is deleting, and what a delete left behind")
       .accessibilityIdentifier("sidebar-removal-status")
-      .popover(isPresented: $showing, arrowEdge: .top) { RemovalStatusPopover(status: status) }
+      .popover(isPresented: $showing, arrowEdge: .top) { RemovalStatusPopover(status: status).popoverSurface() }
       if undoable {
         Button("Undo") { model.undoRemovals(now: nowMs()) }
           .buttonStyle(.borderless)
@@ -117,7 +117,7 @@ private struct RemovalStatusButton: View {
     .captionFont()
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
-    .background(.bar)
+    .background(Surface.shell)
   }
 }
 
@@ -129,7 +129,7 @@ private struct RemovalStatusPopover: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 8) {
         if !status.sessions.isEmpty {
-          Text(status.title).font(.subheadline.bold())
+          Text(status.title).font(TypeScale.heading.font)
           ForEach(status.sessions) { s in
             HStack {
               Text(s.name).fontWeight(.medium)
@@ -139,7 +139,7 @@ private struct RemovalStatusPopover: View {
           }
         }
         if !status.notices.isEmpty {
-          Text("Left behind").font(.subheadline.bold()).padding(.top, status.sessions.isEmpty ? 0 : 4)
+          Text("Left behind").sectionLabel().padding(.top, status.sessions.isEmpty ? 0 : 4)
           ForEach(status.notices, id: \.id) { notice in
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 2) {

@@ -43,7 +43,7 @@ struct MergeReviewPanel: View {
 
   /// A green checkmark, or the warning callout's icon and color.
   static func icon(amber: Bool) -> (name: String, color: Color) {
-    guard amber else { return ("checkmark.circle.fill", .green) }
+    guard amber else { return ("checkmark.circle.fill", Hue.green) }
     let style = CalloutView.style(.warning)
     return (style.icon, style.color)
   }
@@ -113,7 +113,7 @@ struct MergeReviewPanel: View {
   }
 
   static func note(_ text: String) -> some View {
-    InlineText(plain: text, links: false).font(.callout).foregroundStyle(.secondary)
+    InlineText(plain: text, links: false).secondaryCaption()
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }
@@ -259,18 +259,18 @@ private struct ApprovalRow: View {
         if approval.bot == true { BotTag() }
         Text(verbatim: approval.place).secondaryText()
       }
-      .font(.callout)
+      .captionFont()
       if let body = approval.body {
-        InlineText(plain: body, links: false).font(.callout)
+        InlineText(plain: body, links: false).captionFont()
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
       }
       ForEach(Array(approval.notes.enumerated()), id: \.offset) { _, note in
         VStack(alignment: .leading, spacing: 2) {
           Text(verbatim: note.place)
-            .captionFont(.monospaced).foregroundStyle(.secondary)
+            .captionFont(.monospaced).secondaryText()
             .lineLimit(1).truncationMode(.middle)
-          InlineText(plain: note.excerpt, links: false).font(.callout).lineLimit(2).textSelection(.enabled)
+          InlineText(plain: note.excerpt, links: false).captionFont().lineLimit(2).textSelection(.enabled)
           if let url = MergeReviewPanel.link(note.url) {
             Link("Open on GitHub", destination: url).linkText().captionFont()
               .accessibilityLabel("Open on GitHub, \(approval.author)'s comment at \(note.place)")
@@ -316,7 +316,7 @@ private struct ThreadRow: View {
         if let badge = ThreadsSection.badgeText(thread.call) { Text(verbatim: badge).capsuleBadge() }
       }
       if let call = thread.call {
-        InlineText(plain: call.reason, links: false).font(.callout)
+        InlineText(plain: call.reason, links: false).captionFont()
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
       }
@@ -325,8 +325,8 @@ private struct ThreadRow: View {
         if thread.bot == true { BotTag() }
         Text(verbatim: thread.replyLabel).secondaryText()
       }
-      .font(.callout)
-      InlineText(plain: thread.excerpt, links: false).font(.callout).foregroundStyle(.secondary)
+      .captionFont()
+      InlineText(plain: thread.excerpt, links: false).secondaryCaption()
         .lineLimit(2)
         .textSelection(.enabled)
       if let url = MergeReviewPanel.link(thread.url) {
@@ -339,7 +339,7 @@ private struct ThreadRow: View {
   }
 
   private var place: some View {
-    Text(verbatim: thread.place).font(.callout.monospaced())
+    Text(verbatim: thread.place).captionFont(.monospaced)
       .lineLimit(1).truncationMode(.middle)
   }
 }

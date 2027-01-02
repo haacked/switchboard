@@ -526,9 +526,8 @@ struct RGB: Equatable {
     return (high + 0.05) / (low + 0.05)
   }
 
-  func isClose(to other: RGB) -> Bool {
-    let tolerance = 1.0 / 255
-    return abs(red - other.red) <= tolerance && abs(green - other.green) <= tolerance
+  func isClose(to other: RGB, tolerance: Double = 1.0 / 255) -> Bool {
+    abs(red - other.red) <= tolerance && abs(green - other.green) <= tolerance
       && abs(blue - other.blue) <= tolerance
   }
 }

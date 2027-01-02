@@ -320,8 +320,8 @@ struct SessionLinkCardView: View {
   private func unresolved(_ message: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       // `shown` leaves an id as it is, because an id holds no format character.
-      Text(verbatim: BoardModel.shown(target.text)).font(.headline).lineLimit(2)
-      Text(verbatim: message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(verbatim: BoardModel.shown(target.text)).font(TypeScale.heading.font).lineLimit(2)
+      Text(verbatim: message).secondaryCaption().fixedSize(horizontal: false, vertical: true)
     }
     .hoverCardFrame()
   }
@@ -351,11 +351,11 @@ struct HoverCardBody: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: content.title).font(.headline).lineLimit(2)
+        Text(verbatim: content.title).font(TypeScale.heading.font).lineLimit(2)
         if content.state != nil || content.id != nil {
           HStack(spacing: 6) {
             if let state = content.state { StateBadge(state: state) }
-            if let id = content.id { Text(verbatim: id).font(.caption.monospaced()).foregroundStyle(.secondary) }
+            if let id = content.id { Text(verbatim: id).captionFont(.monospaced).secondaryText() }
           }
         }
         ForEach(Array(content.details.enumerated()), id: \.offset) { index, line in
@@ -379,7 +379,7 @@ struct HoverCardBody: View {
           }
           VStack(alignment: .leading, spacing: 2) {
             // The queue's state ends the PR's line. The card has no tooltip for a shortened text.
-            if let pr = content.pr { Text(verbatim: pr).foregroundStyle(.secondary) }
+            if let pr = content.pr { Text(verbatim: pr).secondaryText() }
             ForEach(content.problems) { Text(verbatim: $0.title) }
           }
           .fixedSize(horizontal: false, vertical: true)
@@ -388,7 +388,7 @@ struct HoverCardBody: View {
       }
       if let summary = content.summary {
         // `HoverCardContent` already put the names in. A name is never scanned again.
-        Text(verbatim: summary).font(.callout).lineLimit(2)
+        Text(verbatim: summary).captionFont().lineLimit(2)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -401,7 +401,6 @@ extension View {
   func hoverCardFrame() -> some View {
     padding(12)
       .frame(width: HoverCardBody.width, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
-      .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
+      .borderedSurface(cornerRadius: 10)
   }
 }

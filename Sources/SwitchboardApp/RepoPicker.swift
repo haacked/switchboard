@@ -89,9 +89,10 @@ struct RepoPicker: View {
       control
         .popover(isPresented: $popover.open, arrowEdge: .bottom) {
           RepoPickerRows(popover: popover, list: list, selected: selection?.path, choose: choose)
+            .popoverSurface()
         }
       if let error = popover.error, !popover.open {
-        Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        Text(error).failedCaption().fixedSize(horizontal: false, vertical: true)
       }
     }
     .onAppear { DispatchQueue.main.async { focused = true } }
@@ -125,19 +126,19 @@ struct RepoPicker: View {
       if let repo = selection {
         Text(repo.name).lineLimit(1).layoutPriority(1)
         Text(RepoPickerList.abbreviated(repo.path))
-          .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+          .secondaryText().lineLimit(1).truncationMode(.middle)
       } else {
-        Text(model.knownRepos == nil ? "Loading…" : "Add a repository…").foregroundStyle(.secondary)
+        Text(model.knownRepos == nil ? "Loading…" : "Add a repository…").secondaryText()
       }
       Spacer(minLength: 4)
       Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 4)
-    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+    .background(RoundedRectangle(cornerRadius: 6).fill(Surface.list))
     .overlay(
       RoundedRectangle(cornerRadius: 6)
-        .stroke(focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 2 : 1)
+        .stroke(focused ? Color.accentColor : Surface.line, lineWidth: focused ? 2 : 1)
     )
     .contentShape(Rectangle())
     // `.edit` gives the control Tab focus without the system's Keyboard Navigation setting, as a text field has.
@@ -248,15 +249,15 @@ private struct RepoPickerRows: View {
         .onSubmit(chooseHighlighted)
         .accessibilityIdentifier("repo-filter")
       if let error = popover.error {
-        Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        Text(error).failedCaption().fixedSize(horizontal: false, vertical: true)
           .padding(.horizontal, 10).padding(.bottom, 8)
       }
-      Divider()
+      Divider().surfaceLine()
       ScrollViewReader { proxy in
         ScrollView {
           VStack(alignment: .leading, spacing: 1) {
             ForEach(list.rows) { row in
-              if row == .addFolder, list.rows.count > 1 { Divider().padding(.vertical, 3) }
+              if row == .addFolder, list.rows.count > 1 { Divider().surfaceLine().padding(.vertical, 3) }
               rowView(row).id(row.id)
             }
           }
@@ -303,8 +304,7 @@ private struct RepoPickerRows: View {
         VStack(alignment: .leading, spacing: 1) {
           Text(repo.name).lineLimit(1)
           Text(RepoPickerList.abbreviated(repo.path))
-            .font(.caption).lineLimit(1).truncationMode(.middle)
-            .foregroundStyle(highlighted ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+            .secondaryCaption().lineLimit(1).truncationMode(.middle)
         }
       case .addPath(let path):
         icon("plus")
@@ -317,8 +317,7 @@ private struct RepoPickerRows: View {
     }
     .padding(.horizontal, 6)
     .padding(.vertical, 4)
-    .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-    .background(RoundedRectangle(cornerRadius: 5).fill(highlighted ? Color.accentColor : .clear))
+    .background(RoundedRectangle(cornerRadius: 5).fill(highlighted ? Surface.selection : .clear))
     .contentShape(Rectangle())
     // A continuous hover reports only pointer moves, so rows that move under a still pointer keep the highlight.
     .onContinuousHover { if case .active = $0, popover.highlight != row.id { popover.highlight = row.id } }

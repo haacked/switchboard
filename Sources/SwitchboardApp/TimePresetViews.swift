@@ -45,7 +45,7 @@ struct UntilPicker: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(heading ?? "\(verb) \(name) until").font(.headline)
+      Text(heading ?? "\(verb) \(name) until").font(TypeScale.heading.font)
       DatePicker("Until", selection: $until, in: Date()..., displayedComponents: [.date, .hourAndMinute])
         .labelsHidden()
       // The confirm button turns off once the picked time passes, even while the sheet sits open.

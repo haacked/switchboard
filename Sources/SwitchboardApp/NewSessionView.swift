@@ -272,8 +272,8 @@ struct NewSessionView: View {
     let codexModeRefusal = form.codexModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
     VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
-        Text("New Session").font(.title2.bold())
-        if let parentSession { Text("Started by \(parentSession.name)").foregroundStyle(.secondary) }
+        Text("New Session").font(TypeScale.name.font)
+        if let parentSession { Text("Started by \(parentSession.name)").secondaryText() }
       }
       SwiftUI.Form {
         let perSession = form.perSession(hosts)
@@ -340,9 +340,7 @@ struct NewSessionView: View {
         VStack(alignment: .leading) {
           Text("First prompt")
           TextEditor(text: $form.prompt)
-            .font(.body.monospaced())
-            .frame(minHeight: 120)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
+            .monospacedEditor(minHeight: 120)
         }
       }
       // The request that sbd holds has the fields as they were at Start, so a later edit would be lost.

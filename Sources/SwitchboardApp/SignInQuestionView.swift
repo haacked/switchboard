@@ -45,10 +45,10 @@ struct SignInQuestionView: View {
 
   private var text: some View {
     VStack(alignment: .leading, spacing: Spacing.medium) {
-      Text(verbatim: SignInHosts.title(for: name)).font(.headline)
+      Text(verbatim: SignInHosts.title(for: name)).font(TypeScale.heading.font)
       ForEach(Array(question.asked.uses.enumerated()), id: \.offset) { _, use in
         VStack(alignment: .leading, spacing: 2) {
-          Text(verbatim: use.host).font(.callout.monospaced()).textSelection(.enabled)
+          Text(verbatim: use.host).captionFont(.monospaced).textSelection(.enabled)
           Text(verbatim: use.purpose).secondaryCaption()
         }
         .accessibilityElement(children: .combine)

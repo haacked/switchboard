@@ -195,7 +195,9 @@ struct ProblemChip: View {
     .accessibilityLabel(problem.title)
     .accessibilityHint("Shows the problem")
     .clickAnchor("problem-\(problem.kind.rawValue)")
-    .popover(isPresented: $showing, arrowEdge: .bottom) { ProblemPopover(session: session, problem: problem) }
+    .popover(isPresented: $showing, arrowEdge: .bottom) {
+      ProblemPopover(session: session, problem: problem).popoverSurface()
+    }
   }
 }
 
@@ -239,8 +241,7 @@ struct ProblemPopover: View {
     .padding(Spacing.medium)
     .frame(width: 340, alignment: .leading)
     .clickAnchor("problem-popover")
-    // The popover would inherit the header's caption font and secondary style.
-    .font(.body)
-    .foregroundStyle(.primary)
+    // The popover would inherit the header's caption font.
+    .font(TypeScale.body.font)
   }
 }

@@ -366,7 +366,7 @@ struct ResendDecisions: View {
       Text(
         "sbd restarted while it was sending your answers, so it can't tell whether the session got them."
       )
-      .foregroundStyle(.secondary)
+      .secondaryText()
       .fixedSize(horizontal: false, vertical: true)
       RefusalLabel(refusal: model.decisionErrors[session.id])
       Button("Send again") { model.resendDecisions(session.id) }
@@ -401,7 +401,7 @@ struct RefusalLabel: View {
       } icon: {
         Image(systemName: "exclamationmark.triangle.fill")
       }
-      .foregroundStyle(ProblemTone.failed.text).font(.callout)
+      .failedCaption()
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
     }
@@ -520,7 +520,7 @@ struct CalloutView: View {
       VStack(alignment: .leading, spacing: 2) {
         InlineText(plain: callout.title).fontWeight(.semibold)
         if !callout.body.isEmpty {
-          MarkdownView(text: callout.body).font(.callout).foregroundStyle(.secondary)
+          MarkdownView(text: callout.body).secondaryCaption()
         }
       }
       .textSelection(.enabled)

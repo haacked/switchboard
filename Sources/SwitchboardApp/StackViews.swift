@@ -37,6 +37,7 @@ struct StackChip: View {
     .clickAnchor("stack-chip")
     .popover(isPresented: $showing, arrowEdge: .bottom) {
       StackPopover(stack: stack) { showing = false }
+        .popoverSurface()
     }
   }
 }
@@ -119,16 +120,15 @@ struct StackPopover: View {
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-          row.highlighted ? Color.accentColor.opacity(Design.badgeTint) : .clear,
+          row.highlighted ? Surface.selection : .clear,
           in: RoundedRectangle(cornerRadius: Radius.small))
       }
-      Text(Self.caption(for: stack)).font(.caption).foregroundStyle(.secondary).padding(.horizontal, Spacing.xSmall)
+      Text(Self.caption(for: stack)).secondaryCaption().padding(.horizontal, Spacing.xSmall)
     }
     .padding(Spacing.medium)
     .frame(width: 380)
-    // The header's line of links sets the caption font and the secondary style. The popover would inherit both.
-    .font(.body)
-    .foregroundStyle(.primary)
+    // The header's line of links sets the caption font, which the popover would inherit.
+    .font(TypeScale.body.font)
   }
 
   private func label(_ row: StackRow) -> some View {

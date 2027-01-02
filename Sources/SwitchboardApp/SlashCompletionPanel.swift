@@ -141,15 +141,14 @@ struct SlashCompletionList: View {
         if let highlighted { proxy.scrollTo(highlighted) }
       }
     }
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor)))
-    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)))
+    .borderedSurface(cornerRadius: 8)
   }
 
   private func row(_ row: SlashCommand) -> some View {
     HStack(spacing: 8) {
       Text(verbatim: "/\(row.name)").layoutPriority(1)
       if let description = row.description {
-        Text(verbatim: description).foregroundStyle(.secondary)
+        Text(verbatim: description).secondaryText()
       }
       Spacer(minLength: 0)
     }
@@ -158,7 +157,7 @@ struct SlashCompletionList: View {
     .padding(.horizontal, 8)
     .frame(height: SlashCompletionPanel.rowHeight)
     .background(
-      RoundedRectangle(cornerRadius: 6).fill(row.name == highlighted ? Color.accentColor.opacity(0.2) : Color.clear)
+      RoundedRectangle(cornerRadius: 6).fill(row.name == highlighted ? Surface.selection : Color.clear)
     )
     .contentShape(Rectangle())
     .accessibilityAddTraits(row.name == highlighted ? .isSelected : [])

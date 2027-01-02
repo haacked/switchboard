@@ -401,7 +401,7 @@ final class TerminalCopyOverlay: NSResponder {
     // AppKit raises an exception for a popover on a view that has no window.
     guard host.window != nil else { return }
     popover?.close()
-    let content = NSHostingController(rootView: DiagramList(sources: [source]))
+    let content = NSHostingController(rootView: DiagramList(sources: [source]).popoverSurface())
     // By default the popover opens at the content's minimum size.
     content.sizingOptions = .preferredContentSize
     let popover = NSPopover()

@@ -1014,7 +1014,7 @@ private final class OfferedWidth {
   /// The popover has no goal to stay under.
   @Test func aNotesHeadingKeepsItsSizeInThePopover() throws {
     let hosted = HostedView(NotesPopover(session: session(level: 1)).environmentObject(offlineModel()))
-    let title = NSHostingView(rootView: Text(verbatim: Self.heading).font(.title2.bold()).fixedSize()).fittingSize
+    let title = NSHostingView(rootView: Text(verbatim: Self.heading).font(TypeScale.name.font).fixedSize()).fittingSize
 
     let heading = try height(of: Self.heading, in: hosted)
 

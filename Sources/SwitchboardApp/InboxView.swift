@@ -36,13 +36,13 @@ struct InboxNotices: View {
     if !model.planProposals.isEmpty {
       PlanProposalList(proposals: model.planProposals)
         .appSurface(Surface.list)
-      Divider()
+      Divider().surfaceLine()
     }
     let gone = model.goneSessionDrafts
     if !gone.isEmpty {
       KeptDraftsStrip(drafts: gone)
         .appSurface(Surface.list)
-      Divider()
+      Divider().surfaceLine()
     }
   }
 }
@@ -68,7 +68,7 @@ struct InboxDetail: View {
         if model.leftInboxItem != nil {
           LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
             .appSurface(Surface.detail)
-          Divider()
+          Divider().surfaceLine()
         }
         TriageDetail(session: session).id(session.id)
       }
@@ -252,7 +252,7 @@ struct LeftInboxBanner: View {
           .help("Show the first item that still needs you")
       }
     }
-    .font(.callout)
+    .captionFont()
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
   }

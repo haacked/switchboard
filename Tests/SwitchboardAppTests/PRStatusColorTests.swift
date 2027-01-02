@@ -5,30 +5,14 @@ import Testing
 
 @testable import SwitchboardApp
 
-@Suite struct BoardCardPRNumbers {
-  /// The selection color of the system's default blue accent, in light mode.
-  static let selection = RGB(hex: 0x0064e1)
-
-  @Test func aCardThatIsNotEmphasizedDrawsGray() {
-    #expect(BoardCard.prNumberColor(emphasized: false) == Ink.secondary)
-  }
-
-  @Test(arguments: Mode.allCases)
-  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(mode: Mode) {
-    let ratio = RGB(BoardCard.prNumberColor(emphasized: true), in: mode).contrast(with: Self.selection)
-
-    #expect(ratio >= 4.5, "in \(mode) the contrast is \(ratio)")
-  }
-}
-
 @Suite struct BoardCardMergeNotes {
-  @Test func aCardThatIsNotEmphasizedDrawsTheFailedTone() {
-    #expect(MergeNote.color(emphasized: false) == ProblemTone.failed.text)
+  @Test func aCardThatIsNotSelectedDrawsTheFailedTone() {
+    #expect(MergeNote.color(selected: false) == ProblemTone.failed.text)
   }
 
   @Test(arguments: Mode.allCases)
-  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(mode: Mode) {
-    let ratio = RGB(MergeNote.color(emphasized: true), in: mode).contrast(with: BoardCardPRNumbers.selection)
+  func aSelectedCardDrawsAColorThatIsReadableOnTheSelection(mode: Mode) {
+    let ratio = RGB(MergeNote.color(selected: true), in: mode).contrast(with: RGB(Surface.selection, in: mode))
 
     #expect(ratio >= 4.5, "in \(mode) the contrast is \(ratio)")
   }

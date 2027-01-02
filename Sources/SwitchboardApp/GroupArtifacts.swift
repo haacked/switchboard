@@ -93,12 +93,12 @@ struct GroupArtifactList: View {
             } label: {
               Text(verbatim: row.title)
             }
-            .buttonStyle(.link)
+            .linkButton()
             .help(row.artifact.url)
           } else {
             Text(verbatim: row.title)
           }
-          Text(verbatim: "\(row.sessionLabel) · \(row.caption)").font(.caption).foregroundStyle(.secondary)
+          Text(verbatim: "\(row.sessionLabel) · \(row.caption)").secondaryCaption()
         }
         Spacer(minLength: 0)
         action(row)
@@ -110,7 +110,7 @@ struct GroupArtifactList: View {
         }
         if let link = row.artifact.link {
           Button("Remove") { model.removeLink(link, of: .group(group.id)) }
-            .buttonStyle(.link).font(.caption)
+            .linkButton().captionFont()
             .help("Remove this link from the project")
             .accessibilityLabel("Remove link \(row.artifact.title)")
             .clickAnchor("group-artifact-\(link)-remove")

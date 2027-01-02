@@ -64,13 +64,13 @@ struct MergeNote: View {
   let session: SessionSummary
   @Environment(\.backgroundProminence) private var prominence
 
-  /// The failed tone is not readable on the emphasized selection of a Board card.
-  static func color(emphasized: Bool) -> Color { emphasized ? Ink.onEmphasizedSelection : ProblemTone.failed.text }
+  /// The failed tone is not readable enough on a selected Board card.
+  static func color(selected: Bool) -> Color { selected ? Ink.primary : ProblemTone.failed.text }
 
   var body: some View {
     if let error = session.mergeError {
       CaptionNote(
-        text: error, icon: "exclamationmark.triangle", style: Self.color(emphasized: prominence == .increased))
+        text: error, icon: "exclamationmark.triangle", style: Self.color(selected: prominence == .increased))
     }
   }
 }
@@ -86,7 +86,7 @@ struct MergeBatch: View {
     if sessions.count > 1 {
       let title = mergeBatchTitle(sessions)
       HStack {
-        Text(mergeBatchHeader(sessions)).font(.headline)
+        Text(mergeBatchHeader(sessions)).font(TypeScale.heading.font)
         Spacer()
         Button("\(title)…") { confirming = true }
       }

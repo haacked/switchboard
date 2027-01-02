@@ -12,7 +12,6 @@ struct InlineText: View {
   @Environment(\.referenceRepo) private var repo
   @Environment(\.referenceCard) private var card
   @Environment(\.referenceRects) private var rects
-  @Environment(\.usesTypeScale) private var scaled
   let text: MarkdownText
   let links: Bool
 
@@ -27,7 +26,7 @@ struct InlineText: View {
   }
 
   var body: some View {
-    let (segments, help) = Self.segments(text, names: names, repo: repo, links: links, scaled: scaled)
+    let (segments, help) = Self.segments(text, names: names, repo: repo, links: links)
     let tooltip = opensSessionCard(segments) ? Self.removedOnly(help) : help
     if let tooltip { content(segments).help(tooltip) } else { content(segments) }
   }
@@ -91,16 +90,14 @@ struct InlineText: View {
   /// `attributed`'s text, split so that each reference, live session name,
   /// and session link that links is a segment of its own. Text between them
   /// joins into one segment.
-  static func segments(_ text: MarkdownText, names: SessionNames, repo: String?, links: Bool, scaled: Bool = false)
-    -> (
-      [Segment], help: String?
-    )
-  {
+  static func segments(_ text: MarkdownText, names: SessionNames, repo: String?, links: Bool) -> (
+    [Segment], help: String?
+  ) {
     var segments: [Segment] = []
     var lines: [String] = []
     var listed: Set<String> = []
     for (index, piece) in InlineMentions(names: names, repo: repo).pieces(text).enumerated() {
-      var part = MarkdownText.attributed(piece.run, scaled: scaled)
+      var part = MarkdownText.attributed(piece.run)
       var reference: ReferenceAttribute?
       switch piece.mention {
       case .session(let match)? where links:
@@ -138,8 +135,7 @@ extension MarkdownText {
   /// draws presentation intents in the font around it.
   var attributed: AttributedString { runs.reduce(into: AttributedString()) { $0 += Self.attributed($1) } }
 
-  /// `scaled` says whether the view that draws the run uses `TypeScale`.
-  static func attributed(_ run: Run, scaled: Bool = false) -> AttributedString {
+  static func attributed(_ run: Run) -> AttributedString {
     var part = AttributedString(run.text.isEmpty ? run.image ?? "" : run.text)
     var intent: InlinePresentationIntent = []
     if run.style.contains(.emphasis) { intent.insert(.emphasized) }
@@ -149,7 +145,7 @@ extension MarkdownText {
     if !intent.isEmpty { part.inlinePresentationIntent = intent }
     if run.style.contains(.footnote) {
       part.baselineOffset = 6
-      part.font = scaled ? TypeScale.sectionLabel.font : .caption2
+      part.font = TypeScale.sectionLabel.font
     }
     if let link = (run.link ?? run.image).flatMap(URL.init(string:)) { part.link = link }
     return part

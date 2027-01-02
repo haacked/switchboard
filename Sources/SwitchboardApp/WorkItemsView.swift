@@ -130,7 +130,7 @@ private struct WorkItemsPane: View {
         ListDetailSplit(widthKey: "listWidth.source.\(source.id)") {
           VStack(spacing: 0) {
             WorkItemsHeader(source: source, shown: items.count)
-            Divider()
+            Divider().surfaceLine()
             WorkItemRows(source: source, sections: content.sections, current: current?.id)
               .overlay { NoWorkItems(source: source, content: content) }
           }
@@ -140,7 +140,7 @@ private struct WorkItemsPane: View {
             if let current {
               WorkItemDetailPane(source: source, item: current).id(current.key)
             } else {
-              Text("Pick an item").foregroundStyle(.secondary)
+              Text("Pick an item").secondaryText()
             }
           }
           .clickAnchor("items-detail")
@@ -293,12 +293,12 @@ private struct WorkItemsHeader: View {
         if source.views.count > 1 {
           WorkItemViewPicker(source: source)
         } else {
-          Text(verbatim: source.title).font(.headline).lineLimit(1)
+          Text(verbatim: source.title).font(TypeScale.heading.font).lineLimit(1)
         }
         Spacer(minLength: Spacing.xSmall)
         if refreshing { ProgressView().controlSize(.small).accessibilityLabel("Reading the items") }
         if let count = Self.count(list, shown: shown, searching: !query.isEmpty) {
-          Text(verbatim: count).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+          Text(verbatim: count).monospacedDigit().secondaryText().fixedSize()
         }
         ListRefreshButton(reading: refreshing, help: "Read the items again") {
           model.refreshItems(source.id, olderThan: 0)
@@ -404,18 +404,18 @@ private struct WorkItemBadge: View {
   let badge: WorkItem.Badge
 
   var body: some View {
-    Text(verbatim: badge.text).lineLimit(1).pill(badge.tone.color, plainText: true)
+    Text(verbatim: badge.text).lineLimit(1).pill(badge.tone.color)
   }
 }
 
 extension WorkItem.Badge.Tone {
   var color: Color {
     switch self {
-    case .neutral: .secondary
-    case .info: .blue
-    case .warning: .orange
-    case .critical: .red
-    case .good: .green
+    case .neutral: Ink.secondary
+    case .info: Hue.blue
+    case .warning: ProblemTone.warning.text
+    case .critical: ProblemTone.failed.text
+    case .good: Hue.greenText
     }
   }
 }
@@ -432,11 +432,11 @@ private struct NoWorkItems: View {
       ListSkeleton(title: "A work item's title", caption: "ITEM-1234 · 2d", label: "Loading items")
     } else if content == .empty || content == .noMatch {
       VStack(spacing: Spacing.small) {
-        Text(content == .empty ? "No items." : "No items match.").font(.headline)
+        Text(content == .empty ? "No items." : "No items match.").font(TypeScale.heading.font)
         if content == .noMatch {
           Button("Clear Search") { model.work.queries[source.id] = nil }
         } else if let polled = model.itemList(of: source.id)?.polledAt {
-          Text("Read \(ago(polled)) ago.").foregroundStyle(.secondary)
+          Text("Read \(ago(polled)) ago.").secondaryText()
         }
       }
       .multilineTextAlignment(.center)
@@ -455,7 +455,7 @@ struct WorkItemDetailPane: View {
     let state = model.itemState(item)
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(verbatim: item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
+        Text(verbatim: item.title).font(TypeScale.name.font).lineLimit(4).textSelection(.enabled)
         if !item.badges.isEmpty {
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Spacing.xSmall) {
@@ -465,14 +465,14 @@ struct WorkItemDetailPane: View {
         }
         HStack(spacing: Spacing.small) {
           if let url = item.url.flatMap({ URL(httpsOnly: $0) }) {
-            Link(destination: url) { Text(verbatim: item.id).lineLimit(1).truncationMode(.middle) }
+            Link(destination: url) { Text(verbatim: item.id).lineLimit(1).truncationMode(.middle) }.linkText()
               .help("Open the item in \(source.title)")
           } else {
             Text(verbatim: item.id).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
           }
-          Text(verbatim: Self.facts(item).joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(2)
+          Text(verbatim: Self.facts(item).joined(separator: " · ")).secondaryText().lineLimit(2)
         }
-        .font(.caption)
+        .captionFont()
         if let holder = model.itemHolder(item) {
           WorkItemHolderRow(source: source, item: item, holder: holder)
         }
@@ -480,11 +480,11 @@ struct WorkItemDetailPane: View {
         if !source.actions.isEmpty { WorkItemActions(source: source, item: item) }
       }
       .padding(Spacing.medium)
-      Divider()
+      Divider().surfaceLine()
       ScrollView {
         VStack(alignment: .leading, spacing: Spacing.small) {
           if let error = state.detailError {
-            Text(verbatim: error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            Text(verbatim: error).failedCaption().textSelection(.enabled)
           }
           if let detail = state.detail {
             WorkItemFields(fields: detail.fields)
@@ -492,7 +492,7 @@ struct WorkItemDetailPane: View {
               // A bare #N names nothing on GitHub here, so the text gets no repository to link it to.
               MarkdownView(text: body).environment(\.referenceRepo, nil).outsideTextLinks()
             } else {
-              Text("No description").foregroundStyle(.secondary)
+              Text("No description").secondaryText()
             }
           } else if state.detailError == nil {
             ProgressView().controlSize(.small).accessibilityLabel("Loading the item")
@@ -533,7 +533,7 @@ private struct WorkItemHolderRow: View {
 
   var body: some View {
     HStack(spacing: Spacing.small) {
-      Text(verbatim: WorkItemDetailPane.holderLine(holder, now: nowMs())).font(.caption).textSelection(.enabled)
+      Text(verbatim: WorkItemDetailPane.holderLine(holder, now: nowMs())).captionFont().textSelection(.enabled)
       if model.showsTakeOver(for: item) {
         Button("Take Over…") { asking = holder }.help("Ask before taking the item over from \(holder.name)")
       }
@@ -567,13 +567,13 @@ private struct WorkItemFields: View {
       Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.xSmall) {
         ForEach(Array(fields.enumerated()), id: \.offset) { field in
           GridRow {
-            Text(verbatim: field.element.label).foregroundStyle(.secondary)
+            Text(verbatim: field.element.label).secondaryText()
             Text(verbatim: field.element.value).textSelection(.enabled)
           }
         }
       }
-      .font(.callout)
-      Divider()
+      .captionFont()
+      Divider().surfaceLine()
     }
   }
 }
@@ -598,7 +598,7 @@ private struct WorkItemActions: View {
         if state.runningAction != nil { ProgressView().controlSize(.small) }
       }
       if let error = state.actionError {
-        Text(verbatim: error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+        Text(verbatim: error).failedCaption().textSelection(.enabled)
       }
     }
     .announcesRefusal(state.actionError)

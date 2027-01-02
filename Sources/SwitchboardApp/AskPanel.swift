@@ -22,10 +22,10 @@ struct AskPanel<Context: View, Buttons: View>: View {
       field
       context
       if state.phase != .editing {
-        Divider()
+        Divider().surfaceLine()
         result(state.phase)
       }
-      Divider()
+      Divider().surfaceLine()
       footer
     }
     .frame(width: 600)
@@ -46,7 +46,7 @@ struct AskPanel<Context: View, Buttons: View>: View {
       Image(systemName: "questionmark.bubble").foregroundStyle(.secondary)
       TextField(title, text: $question)
         .textFieldStyle(.plain)
-        .font(.title3)
+        .font(TypeScale.summary.font)
         .focused($fieldFocused)
         .accessibilityLabel(title)
         // An input method that is composing keeps Return. onSubmit only fires once it commits.
@@ -63,7 +63,7 @@ struct AskPanel<Context: View, Buttons: View>: View {
     case .asking:
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
-        Text("Asking…").foregroundStyle(.secondary)
+        Text("Asking…").secondaryText()
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)

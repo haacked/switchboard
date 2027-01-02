@@ -15,10 +15,10 @@ struct DocketView: View {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 8) {
-            Text(session.name).font(.title3.bold()).textSelection(.enabled)
+            Text(session.name).font(TypeScale.name.font).textSelection(.enabled)
             StateBadge(state: session.state)
           }
-          InlineText(plain: session.reason).foregroundStyle(.secondary)
+          InlineText(plain: session.reason).secondaryText()
         }
         Spacer()
         if let url = docket.link {
@@ -47,18 +47,18 @@ struct DocketView: View {
         if let notes = docket.review?.notesPath { DetailRow(label: "Notes", value: notes) }
         if let error = docket.review?.error, !error.isEmpty { DetailRow(label: "Error", value: error) }
       }
-      .font(.callout)
-      Divider()
+      .captionFont()
+      Divider().surfaceLine()
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 4) {
           ForEach(log.reversed(), id: \.id) { event in
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-              Text(ago(event.t) + " ago").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
+              Text(ago(event.t) + " ago").secondaryText().frame(width: 70, alignment: .leading)
               InlineText(plain: DocketView.line(event.data)).textSelection(.enabled)
             }
           }
         }
-        .font(.callout.monospaced())
+        .captionFont(.monospaced)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     }

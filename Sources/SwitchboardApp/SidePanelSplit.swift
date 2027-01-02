@@ -111,7 +111,7 @@ struct SidePanelSplit<Content: View>: View {
         if besidePanel {
           // The line is part of the panel's width, which is the room that the placement found beside the content.
           HStack(spacing: 0) {
-            Divider()
+            Divider().surfaceLine()
             // Escape doesn't close the brief beside the content.
             panel(shownReply, keys: keys, briefKeys: nil)
           }
