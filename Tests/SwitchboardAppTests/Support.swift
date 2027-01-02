@@ -65,7 +65,13 @@ final class CallStub<Request: Sendable>: Sendable {
 
 /// Waits for the main-actor work that `perform` queues after the request ends.
 @MainActor func settle(_ done: () -> Bool) async {
-  for _ in 0..<300 where !done() { try? await Task.sleep(nanoseconds: 10_000_000) }
+  for _ in 0..<300 {
+    var finished = false
+    let cost = ContinuousClock().measure { finished = done() }
+    if finished { return }
+    // A check that reads a view's accessibility elements can take 50 ms of the main actor, which all suites share.
+    try? await Task.sleep(for: max(.milliseconds(10), cost * 3))
+  }
 }
 
 /// Runs `body` with the terminal view of the pane that `root` draws in a window.
