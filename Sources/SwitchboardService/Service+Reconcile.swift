@@ -369,12 +369,14 @@ extension Service {
     var card: (id: Int64, t: Int64)?
 
     /// The id of the card when the tail holds a new reply and a prompt came between the card and that reply, so the
-    /// reply is not of the card's turn. A hookless Codex can write the card, other text, and its reply in one turn, so a
-    /// new reply alone shows nothing. It is nil too when sbd can't tell, as when the reply or the prompt has no time.
-    /// `offset` is what the tail's caller adds to a time of the conversation's machine to get sbd's time.
+    /// reply is not of the card's turn. A hookless Codex can write the card, other text, and its reply in one turn, so
+    /// a new reply alone shows nothing. Text that sbd has read can be a new reply while a prompt has no reply yet, and
+    /// `applyTail` uses the id only when it is one. It is nil too when sbd can't tell, as when the reply or the prompt
+    /// has no time. `offset` is what the tail's caller adds to a time of the conversation's machine to get sbd's time.
     func endedCard(_ tail: TranscriptTail?, in conversation: (any Conversation)?, offset: Int64) -> Int64? {
       guard let card, let conversation, let reply = tail?.lastReply, let at = tail?.lastReplyAt,
-        !facts.value.hasRead(reply), (try? conversation.hasPrompt(since: card.t - offset, beforeReplyAt: at)) == true
+        !facts.value.hasRead(reply) || facts.value.promptSinceReply,
+        (try? conversation.hasPrompt(since: card.t - offset, beforeReplyAt: at)) == true
       else { return nil }
       return card.id
     }
@@ -439,21 +441,21 @@ extension Service {
     }
   }
 
-  /// Records what the transcript's tail shows and the events did not. `reconciled` carries the tail's last
-  /// reply and last activity when the tail's activity is after the session's, or when no turn runs and the
-  /// session's facts have not read its reply, as `SessionFacts.hasRead` says. The tail ends no turn, because
-  /// claude also writes text in the middle of a turn. Only `claude agents` ends a turn whose Stop never reached
-  /// sbd. The tail's time is the host's clock, moved to this Mac's clock and held at now. Newer activity alone
-  /// counts only when it is more than `quietMs` newer. An `ack` and an `unack` write nothing to the transcript, so
-  /// the tail's time is compared with the session's last activity besides them. `endedCard` is the id that
-  /// `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. `known` is what sbd held when
-  /// the read began, and the tail's reply is ignored when `isOvertaken` says so. So is a reply for which
-  /// `replyFollowsNewestPrompt` is false. The whole tail is ignored when the session moved to another conversation after
-  /// the read began, as after a `/resume` in the pane.
+  /// Records what the transcript's tail shows and the events did not. `reconciled` carries the tail's last reply and
+  /// last activity when the tail's activity is after the session's, or when no turn runs and the tail holds a new
+  /// reply. The tail ends no turn, because claude also writes text in the middle of a turn. Only `claude agents` ends a
+  /// turn whose Stop never reached sbd. The tail's time is the host's clock, moved to this Mac's clock and held at now.
+  /// Newer activity alone counts only when it is more than `quietMs` newer. An `ack` and an `unack` write nothing to
+  /// the transcript, so the tail's time is compared with the session's last activity besides them. `endedCard` is the
+  /// id that `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. `known` is what sbd
+  /// held when the read began, and the tail's reply is ignored when `isOvertaken` says so. So is a reply for which
+  /// `replyFollowsNewestPrompt` is false. The whole tail is ignored when the session moved to another conversation
+  /// after the read began, as after a `/resume` in the pane.
   ///
-  /// A reply can have the same text as the last one that sbd read. It is a new reply when a prompt has no reply yet, no
-  /// turn runs, and `replyFollowsNewestPrompt` is true. The event then has `SessionFacts.repeatedReplyKey`, because the
-  /// facts can't tell it from the old reply. It runs on the state queue.
+  /// A reply that the facts have not read, as `SessionFacts.hasRead` says, is new. A reply can also have the same text
+  /// as the last one that sbd read. It is a new reply when a prompt has no reply yet, no turn runs, and
+  /// `replyFollowsNewestPrompt` is true. The event then has `SessionFacts.repeatedReplyKey`, because the facts can't
+  /// tell it from the old reply. It runs on the state queue.
   func applyTail(
     _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil,
     known: KnownReply? = nil

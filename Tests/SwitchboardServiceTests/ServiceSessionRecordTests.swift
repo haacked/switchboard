@@ -249,6 +249,24 @@ private func work(_ id: String = id, group: SessionGroup? = nil, byHand: Bool = 
           [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
         )),
       Named(
+        "a new reply with the text of the Stop, and then the next turn's Stop with that text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .other("UserPromptSubmit", at: 30, ["prompt": "P"]),
+            .stop("A", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A"), .init(t: 40, text: "A")]
+        )),
+      Named(
+        "a prompt and a Stop that both come late",
+        (
+          [
+            .read("reconciled", "A", at: 10), .other("UserPromptSubmit", at: 20, ["prompt": "P"]), .stop("A", at: 30),
+          ],
+          [.init(t: 30, text: "A")]
+        )),
+      Named(
         "a Stop that comes late",
         (
           [.read("reconciled", "A", at: 10), .stop("A\n", at: 20)],

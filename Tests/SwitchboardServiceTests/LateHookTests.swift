@@ -46,10 +46,12 @@ private let id = "s1"
 
     func idle() { record("idle") }
 
-    /// Reads a transcript whose last reply claude wrote `clock` ms after `start`.
-    func applyTail(_ reply: String, clock: Int64?, known: Service.KnownReply? = nil) {
+    /// Reads a transcript whose last reply claude wrote `clock` ms after `start`. `activity` is the clock of its last
+    /// line. Without one, that line is newer than everything that sbd recorded.
+    func applyTail(_ reply: String, clock: Int64?, activity: Int64? = nil, known: Service.KnownReply? = nil) {
       let tail = TranscriptTail(
-        lastReply: reply, lastReplyAt: clock.map { start + $0 }, lastActivity: nowMs() + 60_000)
+        lastReply: reply, lastReplyAt: clock.map { start + $0 },
+        lastActivity: activity.map { start + $0 } ?? nowMs() + 60_000)
       service.queue.sync { service.applyTail(tail, to: id, offset: 0, known: known) }
     }
 
@@ -202,7 +204,7 @@ private let id = "s1"
   }
 
   /// The transcript still ends with the older turn's text when the newer turn wrote none.
-  @Test(arguments: OlderEnd.allCases, [(5_000, true), (35_000, false)] as [(Int64, Bool)])
+  @Test(arguments: OlderEnd.allCases, [(5_000, true), (30_000, false), (35_000, false)] as [(Int64, Bool)])
   func theTranscriptsTextCountsOnlyWhenItWasWrittenAfterThePrompt(
     _ end: OlderEnd, _ written: (clock: Int64, awaitsReply: Bool)
   ) throws {
@@ -290,8 +292,8 @@ private let id = "s1"
       try b.prompt("Now the docs.", "p2", clock: 30_000)
       b.idle()
 
-      b.applyTail(reply, clock: 35_000)
-      b.applyTail(reply, clock: 35_000)
+      b.applyTail(reply, clock: 35_000, activity: 35_000)
+      b.applyTail(reply, clock: 35_000, activity: 35_000)
 
       let facts = try b.facts()
       #expect(!facts.promptSinceReply)
@@ -343,6 +345,41 @@ private let id = "s1"
       b.idle()
       b.applyTail("Should I merge?", clock: 35_000)
       #expect(try !b.facts().promptSinceReply)
+    }
+  }
+
+  /// The session wrote a card in the second turn. sbd then missed that turn's Stop, and maybe the next turn's prompt.
+  @Test(arguments: [true, false])
+  func aRepeatedReplyEndsTheCardOfAnEarlierTurn(_ missedPrompt: Bool) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop("OK", "p1", clock: 1_000)
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      b.record(Triage.sessionEvent, ["title": "Pick", "kind": "question", "summary": "It asks.", "options": []])
+      b.idle()
+      try #require(try b.facts().sessionSummary != nil)
+
+      // sbd records the card at the real time, which is 600,000 ms after `start`.
+      func line(_ role: String, _ content: String, clock: Int64) -> String {
+        let time = Date(timeIntervalSince1970: Double(b.start + clock) / 1000).ISO8601Format()
+        return #"{"type":"\#(role)","message":{"role":"\#(role)","content":\#(content)},"timestamp":"\#(time)"}"#
+      }
+      var lines = [line("assistant", #"[{"type":"text","text":"OK"}]"#, clock: 665_000)]
+      if missedPrompt { lines.insert(line("user", #""Go on.""#, clock: 660_000), at: 0) }
+      let dir = try tempFolder()
+      defer { try? FileManager.default.removeItem(atPath: dir) }
+      let path = "\(dir)/t.jsonl"
+      try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+      let transcript = ClaudeTranscript(path: path, machine: LocalMachine())
+
+      let known = try b.startRead()
+      let tail = transcript.tail()
+      let card = known.endedCard(tail, in: transcript, offset: 0)
+      b.service.queue.sync { b.service.applyTail(tail, to: id, offset: 0, endedCard: card, known: known) }
+
+      let facts = try b.facts()
+      #expect(!facts.promptSinceReply)
+      #expect((facts.sessionSummary == nil) == missedPrompt)
     }
   }
 
