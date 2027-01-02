@@ -581,6 +581,11 @@ private let id = "s1"
       #expect(entry.unconfirmedPastes.pastes.map(\.at) == [b.start + 31_000])
       #expect(entry.inFlight?.sent == b.start + 31_000)
       #expect(entry.facts.promptOnItsWaySince != nil)
+
+      // The user typed the same text before the second paste, so that paste stays.
+      try whileRecordingSpool(b.service) { try b.prompt("Go on.", "other", clock: 2_500) }
+
+      #expect(b.service.queue.sync { b.service.entries[id]?.unconfirmedPastes.pastes.count } == 1)
     }
   }
 

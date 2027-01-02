@@ -597,6 +597,7 @@ struct LatePromptPasteRow: Sendable, CustomTestStringConvertible {
 }
 
 private let goOn = "Go on"
+private let wrapped = "\n\n<pasted_content id=\"a\">\nGo on\n</pasted_content id=\"a\">"
 
 /// A prompt of "Go on" that a host delivered after a newer prompt. Claude ran it at `ranAt`.
 private func late(_ t: Int64, ranAt: Int64, _ text: String = goOn) -> PasteLogStep {
@@ -628,6 +629,45 @@ private let latePromptPastes = [
     "the second paste ends with a newline",
     [.pasting(1_000, goOn), .pasting(2_000, goOn + "\n"), .prompt(2_500, goOn), late(2_600, ranAt: 1_500)], left: []),
   LatePromptPasteRow(
+    "the newest of three pastes' prompts arrives first, and then the other two newest first",
+    [
+      .pasting(1_000, goOn), .pasting(2_000, goOn), .pasting(3_000, goOn), .prompt(3_500, goOn),
+      late(3_600, ranAt: 2_500), late(3_700, ranAt: 1_200),
+    ], left: []),
+  LatePromptPasteRow(
+    "the user typed the late prompt before the only paste",
+    [.pasting(2_000, goOn), .prompt(2_100), late(2_200, ranAt: 1_200)], left: [2_000]),
+  LatePromptPasteRow(
+    "the user typed the late prompt before both pastes, and one paste's prompt arrived",
+    [.pasting(1_000, goOn), .pasting(2_000, goOn), .prompt(2_500, goOn), late(2_600, ranAt: 500)], left: [2_000]),
+  LatePromptPasteRow(
+    "the first paste's prompt arrived before the second paste started",
+    [.pasting(1_000, goOn), .prompt(1_200, goOn), .pasting(2_000, goOn), late(2_100, ranAt: 1_100)], left: [2_000]),
+  LatePromptPasteRow(
+    "the first paste's prompt ran before the second paste started and arrived after it",
+    [
+      .pasting(1_000, goOn), .pasting(2_000, goOn),
+      PasteLogStep(2_100, "UserPromptSubmit", ["prompt": .string(goOn), Event.raisedFromKey: 1_200]),
+      late(2_200, ranAt: 1_100),
+    ], left: [2_000]),
+  LatePromptPasteRow(
+    "the older paste holds the text that claude puts around a pasted prompt",
+    [.pasting(1_000, wrapped), .pasting(2_000, goOn), .prompt(2_500, wrapped), late(2_600, ranAt: 1_500)],
+    left: [2_000]),
+  LatePromptPasteRow(
+    "the two pastes hold the same letters as other bytes",
+    [
+      .pasting(1_000, "caf\u{E9}"), .pasting(2_000, "cafe\u{301}"), .prompt(2_500, "caf\u{E9}"),
+      late(2_600, ranAt: 1_500, "cafe\u{301}"),
+    ],
+    left: [2_000]),
+  LatePromptPasteRow(
+    "sbd's clock goes back twice, and two late prompts ran after only one paste that is left",
+    [
+      .pasting(2_000, goOn), .pasting(1_000, goOn), .pasting(4_000, goOn), .pasting(3_000, goOn),
+      .prompt(5_000, goOn), late(5_100, ranAt: 1_500), late(5_200, ranAt: 1_600),
+    ], left: [4_000, 3_000]),
+  LatePromptPasteRow(
     "the second paste's prompt didn't arrive",
     [.pasting(1_000, goOn), .prompt(1_500), .pasting(2_000, goOn), late(2_100, ranAt: 1_200)], left: [2_000]),
   LatePromptPasteRow(
@@ -636,8 +676,9 @@ private let latePromptPastes = [
 ]
 
 @Suite struct LatePromptPasteTests {
-  /// Prompts with one text confirm as many pastes of that text as there are prompts, in any order of arrival.
-  @Test(arguments: latePromptPastes) func aLatePromptConfirmsTheOldestPasteWithItsText(_ row: LatePromptPasteRow) {
+  /// The prompts of several pastes with one text confirm them all, in any order of arrival. A late prompt that ran
+  /// before a paste started doesn't confirm it.
+  @Test(arguments: latePromptPastes) func aLatePromptConfirmsNoPasteThatStartedAfterItRan(_ row: LatePromptPasteRow) {
     #expect(fold(row.steps).pastes.map(\.at) == row.left)
   }
 }

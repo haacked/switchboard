@@ -40,6 +40,24 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
 
   public var pastes: [Paste] = []
 
+  /// A paste that left `pastes`, and the prompt that confirmed it.
+  private struct Confirmation: Codable, Equatable, Sendable {
+    let paste: Paste
+    var prompt: Prompt
+  }
+
+  /// A text that claude submitted, and when it ran, on sbd's clock.
+  private struct Prompt: Codable, Equatable, Sendable {
+    let text: String
+    let ranAt: Int64
+
+    func canBe(_ paste: Paste) -> Bool { paste.at <= ranAt && InboxRequest.isPrompt(text, ofPaste: paste.text) }
+  }
+
+  /// The confirmations since `pastes` was last empty. A host can deliver the prompts of two pastes with the same text in
+  /// the wrong order, and the first one to arrive then confirms the wrong paste. A late prompt moves it to the other.
+  private var confirmations: [Confirmation] = []
+
   /// The event that confirms a paste of a Codex without hooks. Its data is what `taken` returns.
   public static let takenEvent = "paste-taken"
 
@@ -84,6 +102,7 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       for index in pastes.indices { pastes[index].agentEnded = true }
     }
     let text = event.data["text"]?.string ?? ""
+    defer { if pastes.isEmpty { confirmations = [] } }
     switch event.kind {
     case "started", "resumed":
       pastes = []
@@ -102,9 +121,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       if let index = pastes.lastIndex(where: { $0.text == text }) { pastes.remove(at: index) }
     case "UserPromptSubmit" where !event.fromSubagent:
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
-      if let prompt = event.data["prompt"]?.string { confirm(prompt) }
+      if let prompt = event.data["prompt"]?.string { confirm(Prompt(text: prompt, ranAt: event.ranAt)) }
     case Event.lateHook:
-      if let prompt = event.latePrompt { confirm(prompt) }
+      if let prompt = event.latePrompt { confirmLate(Prompt(text: prompt, ranAt: event.ranAt)) }
     case Self.takenEvent:
       confirm(text, at: Int64(event.data["at"]?.int ?? 0), readTo: Self.bytes(event, "read_to"))
     default:
@@ -116,14 +135,47 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// removes none. A paste types its text unchanged, so a prompt with `/plan ` or white space before that text is
   /// another prompt. No prompt confirms a paste with images, because claude shows `[Image #n]` where the paste's text
   /// holds a path.
-  private mutating func confirm(_ prompt: String) {
-    removeThrough { InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
+  private mutating func confirm(_ prompt: Prompt) {
+    guard let index = pastes.firstIndex(where: { InboxRequest.isPrompt(prompt.text, ofPaste: $0.text) }) else { return }
+    remove(through: index, confirmedBy: prompt)
+  }
+
+  /// Removes the paste that a prompt of an older turn than the newest one confirms, and the ones before it. The paste
+  /// started before the prompt ran, because a later paste can have the same text.
+  private mutating func confirmLate(_ prompt: Prompt) {
+    var tried: Set<Int> = []
+    place(prompt, tried: &tried)
+  }
+
+  /// Gives `prompt` a paste in the list that it can be. When there is none, it takes the paste of a confirmation whose
+  /// own prompt can move to another paste. `tried` holds the confirmations that this search already asked to move.
+  @discardableResult
+  private mutating func place(_ prompt: Prompt, tried: inout Set<Int>) -> Bool {
+    if let index = pastes.firstIndex(where: prompt.canBe) {
+      remove(through: index, confirmedBy: prompt)
+      return true
+    }
+    for index in confirmations.indices where !tried.contains(index) && prompt.canBe(confirmations[index].paste) {
+      tried.insert(index)
+      if place(confirmations[index].prompt, tried: &tried) {
+        confirmations[index].prompt = prompt
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Removes a paste that `prompt` confirms, and the ones before it, because an agent submits messages in order.
+  private mutating func remove(through index: Int, confirmedBy prompt: Prompt) {
+    confirmations.append(Confirmation(paste: pastes[index], prompt: prompt))
+    pastes.removeSubrange(...index)
   }
 
   /// Removes the paste that a read of the rollout confirmed, and the ones before it. The read gave every user message
   /// before `end` to a paste or to none, so each paste that is left needs a message past `end`.
   private mutating func confirm(_ text: String, at: Int64, readTo end: UInt64) {
-    guard removeThrough({ $0.text == text && $0.at == at }) else { return }
+    guard let index = pastes.firstIndex(where: { $0.text == text && $0.at == at }) else { return }
+    pastes.removeSubrange(...index)
     for index in pastes.indices { pastes[index].offset = max(pastes[index].offset, end) }
   }
 
@@ -141,14 +193,5 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       rest = index + 1
     }
     return taken
-  }
-
-  /// Removes the oldest paste that matches, and the ones before it, because an agent submits messages in order. It
-  /// returns whether one matched.
-  @discardableResult
-  private mutating func removeThrough(_ matches: (Paste) -> Bool) -> Bool {
-    guard let index = pastes.firstIndex(where: matches) else { return false }
-    pastes.removeSubrange(...index)
-    return true
   }
 }
