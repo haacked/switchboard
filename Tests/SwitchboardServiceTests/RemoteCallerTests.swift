@@ -2232,8 +2232,22 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
 }
 
+/// tmux gives no answer until the test calls `answer`. A status of 143 is what the host's timeout gives.
+private let noAnswer = "[ -e \"$0.answers\" ] || exit 143"
+
+private func answer(_ facts: BoxFacts) throws {
+  try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
+}
+
 /// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
 @Suite struct RemoteQueuedStartTests {
+  /// Makes tmux answer, and waits for a read of the host that finds s1 stopped.
+  private func answerAndRead(_ service: Service, _ facts: BoxFacts) throws {
+    try answer(facts)
+    service.queue.sync { service.superviseSites(now: nowMs()) }
+    try #require(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+  }
+
   /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
   private func withQueuedStart(
     _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
@@ -2275,13 +2289,11 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   /// The link stays up and no session of the site has started, so only the queued start makes sbd read the host.
   @Test(.timeLimit(.minutes(1)))
   func aStartWhoseAnswerGotLostRunsAfterTheNextReadOnTheSameConnection() throws {
-    try withQueuedStart(.missing, script: "[ -e \"$0.answers\" ] || exit 143") { service, facts in
+    try withQueuedStart(.missing, script: noAnswer) { service, facts in
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
       #expect(try launches(service) == 0)
 
-      try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
-      service.queue.sync { service.superviseSites(now: nowMs()) }
-      #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+      try answerAndRead(service, facts)
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
       #expect(try launches(service) == 0, "the start didn't wait before its next try on the same connection")
       service.queue.sync { service.runQueuedStarts(now: nowMs() + Service.relaunchRetryMs) }
@@ -2732,19 +2744,21 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// The stopped sessions s1 and s2 of the project g1, which a project message reaches in that order. s1 is on the
-  /// host mini. s2 is there too, or on `secondHost`, whose tmux is the same script.
+  /// The stopped sessions s1 and s2 of the project g1, which a project message or resume reaches in that order. s1 is
+  /// on the host mini. s2 is there too, or on `secondHost`, whose tmux is the same script. Both have `pause`.
   private func withStoppedMembers(
-    script: String, secondHost: String? = nil, config: [String: JSON] = [:],
+    script: String, secondHost: String? = nil, pause: Pause? = nil, config: [String: JSON] = [:],
     runtime: ServiceRuntime = ServiceRuntime(),
     _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    try withStartingPane(
-      .missing, script: script, otherHost: secondHost, config: config, runtime: runtime, { $0.session.group = "g1" }
-    ) {
+    let join = { (e: inout Service.Entry) in
+      e.session.group = "g1"
+      e.session.pause = pause
+    }
+    try withStartingPane(.missing, script: script, otherHost: secondHost, config: config, runtime: runtime, join) {
       service, facts in
       let there = try secondHost.map { try ready($0, in: service) } ?? facts
-      holdSecond(in: service, there, onHost: secondHost ?? "mini") { $0.session.group = "g1" }
+      holdSecond(in: service, there, onHost: secondHost ?? "mini", join)
       try service.queue.sync {
         service.groups["g1"] = SessionGroup(id: "g1", name: "P", created: 1)
         for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
@@ -2791,11 +2805,14 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// The first start outlasts a limit of 2 s.
+  private static let slowOnce = "[ -e \"$0.slept\" ] || { : >\"$0.slept\"; /bin/sleep 2.5; }"
+
   /// The host answers the start of s1 after the request's limit. The limit also covers a member on another host.
   @Test(.timeLimit(.minutes(1)), arguments: [false, true], [String?.none, "other"])
   func aProjectMessageTriesNoStartAfterItsLimit(byCard: Bool, secondHost: String?) throws {
-    let slowOnce = "[ -e \"$0.slept\" ] || { : >\"$0.slept\"; /bin/sleep 2.5; }"
-    try withStoppedMembers(script: slowOnce, secondHost: secondHost, config: ["hostReadSeconds": 2]) { service, facts in
+    try withStoppedMembers(script: Self.slowOnce, secondHost: secondHost, config: ["hostReadSeconds": 2]) {
+      service, facts in
       #expect(try sendToProject(service, byCard: byCard) == bothQueued)
 
       #expect(startCommands(facts) == 1, "sbd tried the start of s2 after the limit")
@@ -2822,13 +2839,11 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   /// The lost answer makes the whole host unread, so sbd doesn't try the start of s2 either.
   @Test(.timeLimit(.minutes(1)))
   func aProjectMessageWhoseFirstStartGotNoAnswerWaitsForTheNextRead() throws {
-    try withStoppedMembers(script: "[ -e \"$0.answers\" ] || exit 143") { service, facts in
+    try withStoppedMembers(script: noAnswer) { service, facts in
       #expect(try sendToProject(service) == bothQueued)
       #expect(startCommands(facts) == 1)
 
-      try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
-      service.queue.sync { service.superviseSites(now: nowMs()) }
-      try #require(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+      try answerAndRead(service, facts)
 
       try expectTicksStartEachMemberOnce(service)
       #expect(startCommands(facts) == 3)
@@ -2851,6 +2866,193 @@ private func startCommands(_ facts: BoxFacts) -> Int {
 
       #expect(deliveries == bothQueued + [GroupSend.Result(session: "m1", delivery: .resumed)])
       #expect(startCommands(facts) == 0)
+    }
+  }
+
+  /// Its message is the text that `expectTicksStartEachMemberOnce` expects.
+  private let pausedByUser = Pause(by: .you, since: 1, message: "hi")
+
+  private func resumeProject(_ service: Service, message: String? = nil) throws -> [PauseRow] {
+    var args: [String: JSON] = ["group": "g1"]
+    if let message { args["message"] = .string(message) }
+    let response = service.handleOnLargeStack(Request(op: "resume", args: .object(args)))
+    try #require(response.ok, "\(response.error ?? "")")
+    return try JSONCoding.convert(response.result, to: PauseReport.self).sessions
+  }
+
+  private func row(_ id: String, _ result: PauseRow.Result) -> PauseRow {
+    PauseRow(session: id, name: id, result: result)
+  }
+
+  private func expectStaysPaused(_ row: PauseRow?, _ id: String, in service: Service) throws {
+    let row = try #require(row)
+    #expect(row.session == id && row.name == id && row.result == .failed, "\(row)")
+    #expect(row.error?.contains("stays paused") == true, "\(row)")
+    #expect(row.error?.contains("sb resume \(id)") == true, "\(row)")
+    try service.queue.sync {
+      let e = try #require(service.entries[id])
+      #expect(e.session.pause == pausedByUser && e.pending.isEmpty, "\(id)")
+      #expect(try service.store.events(session: id, kinds: ["unpaused", "sent"]).isEmpty, "\(id)")
+    }
+  }
+
+  /// Expects that the pause of the session ended and that its message waits once.
+  private func expectResumed(_ id: String, in service: Service) throws {
+    try service.queue.sync {
+      let e = try #require(service.entries[id])
+      #expect(e.session.pause == nil && e.pending.map(\.text) == ["hi"], "\(id)")
+      #expect(try service.store.events(session: id, kinds: ["unpaused", "sent"]).count == 2, "\(id)")
+    }
+  }
+
+  /// The host answers the start of s1 after the request's limit. The limit also covers a member on another host.
+  @Test(.timeLimit(.minutes(1)), arguments: [String?.none, "other"])
+  func aProjectResumeKeepsThePausesThatItsLimitLeaves(secondHost: String?) throws {
+    try withStoppedMembers(
+      script: Self.slowOnce, secondHost: secondHost, pause: pausedByUser, config: ["hostReadSeconds": 2]
+    ) { service, facts in
+      let rows = try resumeProject(service)
+
+      #expect(rows.count == 2 && rows.first == row("s1", .resumed), "\(rows)")
+      try expectStaysPaused(rows.last, "s2", in: service)
+      try expectResumed("s1", in: service)
+      #expect(startCommands(facts) == 1, "sbd tried the start of s2 after the limit")
+
+      #expect(try resumeProject(service) == [row("s1", .skipped), row("s2", .resumed)])
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  /// s1 and s2 share a folder, and the hook refuses only the first check of it.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeKeepsThePauseWhoseFolderCheckABusyShellRefused() throws {
+    let ssh = AnswerHookSSH()
+    try withStoppedMembers(script: "exit 0", pause: pausedByUser, runtime: ssh.runtime) { service, facts in
+      let check = RemoteShellProtocol.exists("\(facts.home)/work")
+      ssh.beforeSend(where: { $0 == check }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      let rows = try resumeProject(service)
+
+      try #require(ssh.ran)
+      #expect(rows.count == 2 && rows.last == row("s2", .resumed), "\(rows)")
+      try expectStaysPaused(rows.first, "s1", in: service)
+      try expectResumed("s2", in: service)
+      #expect(startCommands(facts) == 1)
+
+      #expect(try resumeProject(service) == [row("s1", .resumed), row("s2", .skipped)])
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeTriesTheNextMemberAfterABusyShellRefusesAStart() throws {
+    let ssh = AnswerHookSSH()
+    try withStoppedMembers(script: "exit 0", pause: pausedByUser, runtime: ssh.runtime) { service, facts in
+      refuseNextStart(ssh)
+
+      #expect(try resumeProject(service) == [row("s1", .resumed), row("s2", .resumed)])
+
+      try #require(ssh.ran)
+      for id in ["s1", "s2"] { try expectResumed(id, in: service) }
+      #expect(startCommands(facts) == 1, "sbd didn't try the start of s2")
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  /// The lost answer makes the whole host unread, so sbd can't end the pause of s2.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeWhoseFirstStartGotNoAnswerKeepsTheNextPause() throws {
+    try withStoppedMembers(script: noAnswer, pause: pausedByUser) { service, facts in
+      let rows = try resumeProject(service)
+
+      #expect(rows.count == 2 && rows.first == row("s1", .resumed), "\(rows)")
+      try expectStaysPaused(rows.last, "s2", in: service)
+      try expectResumed("s1", in: service)
+      #expect(startCommands(facts) == 1)
+
+      try answerAndRead(service, facts)
+
+      #expect(try resumeProject(service) == [row("s1", .skipped), row("s2", .resumed)])
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 3)
+    }
+  }
+
+  /// A later resume of s2 without the message would send the text of its pause.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeSaysThatAKeptPauseDidNotGetItsMessage() throws {
+    try withStoppedMembers(script: noAnswer, pause: pausedByUser) { service, _ in
+      let rows = try resumeProject(service, message: "go on")
+
+      #expect(rows.count == 2 && rows.first == row("s1", .resumed), "\(rows)")
+      try expectStaysPaused(rows.last, "s2", in: service)
+      let error = try #require(rows.last?.error)
+      #expect(error.contains("didn't get this request's message"), "\(error)")
+      #expect(error.hasSuffix("sb resume s2 --message \"…\""), "\(error)")
+      #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["go on"])
+    }
+  }
+
+  /// The resume uses the limit that its request already has, which passed here. m1 is on this Mac.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeAfterItsLimitResumesOnlyTheMembersOnThisMac() throws {
+    let ssh = AnswerHookSSH()
+    try withStoppedMembers(script: "exit 0", pause: pausedByUser, runtime: ssh.runtime) { service, facts in
+      let result = try onQueue(service) {
+        var local = remoteSession("m1", cwd: "\(facts.home)/work", host: nil)
+        local.group = "g1"
+        local.pause = pausedByUser
+        try service.store.save(local)
+        service.entries["m1"] = Service.Entry(session: local)
+        ssh.beforeSend(where: { _ in true }) { _ in }
+        return try HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) {
+          try service.resumeRequest(["group": "g1"], origin: .mac, gone: nil)
+        }
+      }
+
+      #expect(!ssh.ran, "sbd sent the host a command")
+      let rows = try JSONCoding.convert(result, to: PauseReport.self).sessions
+      try #require(rows.map(\.session) == ["m1", "s1", "s2"])
+      #expect(rows[0] == row("m1", .resumed))
+      #expect(service.queue.sync { service.entries["m1"]?.session.pause } == nil)
+      for r in rows.dropFirst() { try expectStaysPaused(r, r.session, in: service) }
+    }
+  }
+
+  /// The process 1 is never signalled, so the stop of a session on this Mac fails with another error.
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, "mini"])
+  func aPassedLimitRefusesOnlyTheStopOfASessionOnAHost(host: String?) throws {
+    try withStoppedMembers(script: "exit 0") { service, facts in
+      try onQueue(service) {
+        service.entries["m1"] = Service.Entry(session: remoteSession("m1", cwd: facts.home, host: host))
+        var read = Service.Snapshot()
+        read.taken = nowMs()
+        read.connection = facts.epoch
+        read.panes[service.paneName("m1", .claude)] = live(1)
+        read.claudePids["m1"] = 1
+        if host == nil { service.install(read) } else { service.install(read, onSite: .host("mini")) }
+
+        #expect {
+          try HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { try service.stop("m1", reason: "test") }
+        } throws: { "\($0)".contains("reached its limit") == (host != nil) }
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectResumeDoesNotReportAPauseThatEndedAsKept() throws {
+    let refuseOnce = "[ -e \"$0.refused\" ] || { : >\"$0.refused\"; echo refused >&2; exit 1; }"
+    try withStoppedMembers(script: refuseOnce, pause: pausedByUser) { service, facts in
+      let rows = try resumeProject(service)
+
+      #expect(rows.map(\.result) == [.failed, .resumed], "\(rows)")
+      let error = try #require(rows.first?.error)
+      #expect(error.contains("refused") && !error.contains("stays paused"), "\(error)")
+      for id in ["s1", "s2"] { try expectResumed(id, in: service) }
+      #expect(startCommands(facts) == 2)
     }
   }
 
@@ -2955,7 +3157,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// `sb resume --project` has no limit, and another session can send it.
+  /// Another session can also send `sb resume --project`.
   @Test(.timeLimit(.minutes(1)), arguments: [nil, "s2"])
   func aProjectResumeStartsAPausedMemberDuringTheHold(from: String?) throws {
     try withStartingPane(
@@ -3192,13 +3394,6 @@ private func startCommands(_ facts: BoxFacts) -> Int {
 /// message already (#1257).
 @Suite struct RemoteLostStartAnswerTests {
   private static let message = "check the deploy"
-  /// tmux gives no answer until the test calls `answer`. A status of 143 is what the host's timeout gives.
-  private static let noAnswer = "[ -e \"$0.answers\" ] || exit 143"
-
-  private func answer(_ facts: BoxFacts) throws {
-    try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
-  }
-
   private func withStopped(
     _ pane: ClaudePane = .missing, script: String = noAnswer, runtime: ServiceRuntime = ServiceRuntime(),
     _ change: (inout Service.Entry) -> Void = { _ in }, _ body: (Service, BoxFacts) throws -> Void
@@ -3285,7 +3480,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   /// resume would queue the message again. The tick starts claude. A start that tmux refuses still fails the resume.
   @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases, [false, true])
   fileprivate func aResumeOfARequestSucceedsOnceItsMessageWaitsForTheStart(pane: ClaudePane, refused: Bool) throws {
-    let script = refused ? "echo refused >&2; exit 1" : Self.noAnswer
+    let script = refused ? "echo refused >&2; exit 1" : noAnswer
     try withStopped(pane, script: script, { $0.session.pause = Pause(by: .you, since: 1) }) { service, facts in
       let limit = HostReadLimit(seconds: 20)
       if refused {

@@ -3562,7 +3562,8 @@ public final class Service {
   func stop(_ id: String, reason: String) throws {
     try requireRead(id)
     guard case .running(let pid) = claudeState(id) else { throw APIError("\(id) is not running") }
-    try HostReadLimit.request?.requireTimeToSend()
+    // A request that covers several sessions can use up its limit on a host and then stop a claude on this Mac.
+    if entries[id]?.session.host != nil { try HostReadLimit.request?.requireTimeToSend() }
     try stopClaude(id, pid) { deferQuestions(id) }
     record(id, "stopped", ["reason": .string(reason), "pid": .number(Double(pid))])
   }
