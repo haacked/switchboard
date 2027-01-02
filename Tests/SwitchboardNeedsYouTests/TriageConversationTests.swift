@@ -47,6 +47,7 @@ import Testing
     case .script: scriptCard()
     case .account: accountCard()
     case .projectServers: serversCard()
+    case .localStart: facts([localStartProposed()]).cards[0]
     }
   }
 

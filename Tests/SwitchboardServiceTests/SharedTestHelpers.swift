@@ -270,6 +270,13 @@ func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) 
   return try onLargeStack { try service.queue.sync { try body() } }
 }
 
+/// Runs `body` as if sbd recorded the spool of the host mini.
+func whileRecordingSpool(_ service: Service, _ body: () throws -> Void) rethrows {
+  service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].recordsSpool = true }
+  defer { service.queue.sync { service.siteStates[.host("mini")]?.recordsSpool = false } }
+  try body()
+}
+
 /// Runs `sql` on the database of the home.
 func changeSchema(_ home: Home, _ sql: String) throws {
   let r = try runCommand("/usr/bin/sqlite3", ["-cmd", ".timeout 5000", home.database, sql])
@@ -302,6 +309,12 @@ func refuseEvents(_ kind: String, _ home: Home) throws {
 
 /// Ends what `refuseEvents` started.
 func allowEvents(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_event;") }
+
+/// Makes each read and each write of the store's events fail.
+func hideEvents(_ home: Home) throws { try changeSchema(home, "ALTER TABLE events RENAME TO events_away;") }
+
+/// Ends what `hideEvents` started.
+func showEvents(_ home: Home) throws { try changeSchema(home, "ALTER TABLE events_away RENAME TO events;") }
 
 /// SplitMix64. Two generators with one seed draw one sequence, so they make an id function such as
 /// `newSessionID(using:)` try the same candidate ids in the same order.
@@ -349,6 +362,35 @@ func addOfflineOrigin(_ repository: String) -> String {
     + " && git remote set-url --push origin https://github.com/\(repository).git"
 }
 
+/// Makes a checkout on branch main with one commit, whose origin is github.com/o/n.
+func makeListedCheckout(_ path: String) throws {
+  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+  let p = gitShell(
+    "git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("o/n"))", in: path)
+  p.standardOutput = FileHandle.nullDevice
+  p.standardError = FileHandle.nullDevice
+  try p.run()
+  p.waitUntilExit()
+  try #require(p.terminationStatus == 0, "git in \(path) exited with \(p.terminationStatus)")
+}
+
+/// Makes the folder of a Claude account with a login.
+func makeClaudeAccount(_ folder: String) throws {
+  try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(folder)/.claude.json"))
+}
+
+/// The config of this Mac, whose sessions run no claude or tmux and use a Claude account below `root`.
+func macConfig(_ root: String) throws -> [String: JSON] {
+  let account = "\(root)/account"
+  try makeClaudeAccount(account)
+  let own: [String: JSON] = [
+    "claude": "/usr/bin/true", "tmux": "/usr/bin/true", "worktreeRoot": .string("\(root)/trees"),
+    "claudeConfigDirs": [.string(account)], "sessionNames": ["enabled": false],
+  ]
+  return offlineConfig.merging(own) { $1 }
+}
+
 /// A started session on the host mini, unless `host` names another.
 func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
   var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
@@ -381,4 +423,21 @@ func recordResume(
 func hostEventID(at ms: Int64, ns: Int64 = 0) throws -> HostEventID {
   let digits = String(ms * 1_000_000 + ns)
   return try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
+}
+
+/// The requests that read a session's transcript within `Config.hostReadSeconds`.
+let transcriptOps = ["reply", "item-context", "chat-log"]
+
+func requestTranscript(_ op: String, _ service: Service) -> Response {
+  // `chat-log` reads a work session only with this role.
+  service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "role": "assistant"]))
+}
+
+/// Writes a Claude transcript whose only message is the reply `text`.
+func writeReply(_ text: String, to path: String) throws {
+  let line: JSON = [
+    "type": "assistant", "isSidechain": false,
+    "message": ["role": "assistant", "content": [["type": "text", "text": .string(text)]]],
+  ]
+  try write(line.text + "\n", to: path)
 }

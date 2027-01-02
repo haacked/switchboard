@@ -167,6 +167,9 @@ extension Service {
       ) { try typeServers($0, card) }
     case .mcp: return try answerMCPRequest(card, args)
     case .script: return try answerScriptProposal(card, args, origin: origin, caller: caller)
+    case .localStart:
+      // `perform` passes it to `answerLocalStart`, because the start takes the state queue itself and this runs on it.
+      throw APIError("card \(card.id) asks to start a session on this Mac, which can't be answered this way")
     case .permission, .question: return try answerPrompt(card, args, extra: extra)
     }
   }

@@ -7,7 +7,7 @@ import Testing
 private let id = "s1"
 
 /// A host can deliver a hook of a turn after the prompt of the next turn. That hook must not count for the newer prompt
-/// (#821).
+/// (#821, #1410).
 @Suite(.timeLimit(.minutes(1))) struct LateHookTests {
   /// A session on the host mini. Every clock below counts ms from `start`.
   private struct Bench {
@@ -27,6 +27,11 @@ private let id = "s1"
       var fields: [String: JSON] = ["prompt": .string(text)]
       fields["prompt_id"] = promptId
       try hook("UserPromptSubmit", fields, clock: clock, ns: ns)
+    }
+
+    /// The prompt of the report's turn, which the host's spool held until after the follow-up prompt.
+    func latePrompt(_ text: String) throws {
+      try whileRecordingSpool(service) { try prompt(text, "report", clock: 2_000) }
     }
 
     @discardableResult
@@ -56,6 +61,13 @@ private let id = "s1"
 
     func events(_ kind: String) throws -> [Event] {
       try service.queue.sync { try service.store.events(session: id, kinds: [kind]) }
+    }
+
+    /// The report's turn of #821 before any of its hooks arrived.
+    func askThenFollowUp() throws {
+      try prompt("Fix it.", "p1", clock: 0)
+      try stop("Should I merge?", "p1", clock: 1_000)
+      try prompt("Is it ready?", "follow-up", clock: 30_000)
     }
 
     /// The report's turn of #821, up to the follow-up prompt that sbd sends after `idle` ended the turn.
@@ -339,8 +351,8 @@ private let id = "s1"
     }
   }
 
-  private static func call(_ promptId: JSON) -> [String: JSON] {
-    ["tool_name": "Bash", "tool_input": ["command": "make"], "prompt_id": promptId]
+  private static func call(_ promptId: JSON, _ extra: [String: JSON] = [:]) -> [String: JSON] {
+    ["tool_name": "Bash", "tool_input": ["command": "make"], "prompt_id": promptId].merging(extra) { $1 }
   }
 
   /// The prompt of the late Stop never reached sbd.
@@ -436,7 +448,7 @@ private let id = "s1"
     try withSession { b in
       try b.askThenReportThenFollowUp()
 
-      try b.hook("PreToolUse", Self.call("report").merging(["agent_id": "a1"]) { $1 }, clock: 5_000)
+      try b.hook("PreToolUse", Self.call("report", ["agent_id": "a1"]), clock: 5_000)
 
       #expect(try b.events(Event.lateHook).isEmpty)
       #expect(try b.events("PreToolUse").count == 1)
@@ -451,6 +463,301 @@ private let id = "s1"
       try b.stop("Done.", "p1", clock: 4_000)
 
       #expect(try b.facts().lastReply == "Done.")
+    }
+  }
+
+  // MARK: A late prompt
+
+  @Test func aTurnThatArrivesWholeAfterTheNewerPromptIsNoReplyToIt() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      let before = try b.facts()
+
+      try b.latePrompt("Check the job.")
+      try b.hook("PreToolUse", Self.call("report"), clock: 3_000)
+      try b.hook("PostToolUse", Self.call("report"), clock: 4_000)
+      try b.stop("The job finished.", "report", clock: 5_000)
+
+      for facts in [try b.facts(), try b.replayed()] {
+        #expect(facts.turnRunning)
+        #expect(facts.turnStarted == before.turnStarted)
+        #expect(facts.promptSinceReply)
+        #expect(facts.lastReply == "Should I merge?")
+      }
+      #expect(try b.events(Event.lateHook).count == 4)
+
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+
+      #expect(try b.facts().lastReply == "Yes, it is ready.")
+      #expect(try !b.facts().promptSinceReply)
+    }
+  }
+
+  @Test func aLatePromptStartsNoTurnAfterTheNewerReply() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+
+      try b.latePrompt("Check the job.")
+
+      let facts = try b.facts()
+      #expect(!facts.turnRunning)
+      #expect(!facts.promptSinceReply)
+      #expect(facts.lastReply == "Yes, it is ready.")
+    }
+  }
+
+  @Test func aLatePromptLeavesTheNewerCardAndPermissionMode() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      try b.hook(
+        "PermissionRequest", Self.call("follow-up", ["permission_mode": "plan"]), clock: 31_000)
+
+      try whileRecordingSpool(b.service) {
+        try b.hook(
+          "UserPromptSubmit", ["prompt": "Go.", "prompt_id": "report", "permission_mode": "acceptEdits"], clock: 2_000)
+      }
+
+      let facts = try b.facts()
+      #expect(facts.cards.count == 1)
+      #expect(facts.openPermission != nil)
+      #expect(facts.permissionMode == "plan")
+    }
+  }
+
+  @Test func aLatePromptIsRecordedOnceAndKeepsItsLinks() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+
+      try b.latePrompt("See https://example.slack.com/archives/C0123456789/p1700000000000100")
+      try b.latePrompt("See https://example.slack.com/archives/C0123456789/p1700000000000100")
+
+      #expect(try b.events(Event.lateHook).count == 1)
+      #expect(try b.events("UserPromptSubmit").count == 2)
+      #expect(try b.facts().links.map(\.url) == ["https://example.slack.com/archives/C0123456789/p1700000000000100"])
+    }
+  }
+
+  /// The message of a wait is sbd's own, and the user can send the same text later.
+  @Test func aLatePromptOfSbdsMessageLeavesTheUsersSameTextToTheUser() throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      b.record("sent", ["text": "CI passed", "by": "sbd"])
+      try b.prompt("Is it ready?", "follow-up", clock: 30_000)
+      let prompts = try b.facts().prompts
+
+      try b.latePrompt("CI passed")
+      #expect(try b.facts().prompts == prompts)
+      try b.prompt("CI passed", "p3", clock: 50_000)
+
+      #expect(try b.facts().prompts == prompts + 1)
+      #expect(try b.facts().interventions.all.map(\.kind) == [.prompt, .prompt])
+    }
+  }
+
+  /// The paste of a message, as the log holds it.
+  private func paste(_ text: String, at t: Int64, _ b: Bench) throws {
+    try b.service.queue.sync {
+      let event = try b.service.store.append(
+        Event(session: id, t: t, kind: "pasting", data: ["text": .string(text)]))
+      var entry = try #require(b.service.entries[id])
+      entry.unconfirmedPastes.apply(event, with: &entry.facts, now: nowMs())
+      b.service.entries[id] = entry
+    }
+  }
+
+  @Test func aLatePromptConfirmsItsOwnPasteAndLeavesALaterOne() throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try paste("Go on.", at: b.start + 1_500, b)
+      try b.prompt("Is it ready?", "follow-up", clock: 30_000)
+      try paste("Go on.", at: b.start + 31_000, b)
+      let flight = Service.InFlight(b.start + 31_000, startsTurn: true)
+      b.service.queue.sync { b.service.entries[id]?.inFlight = flight }
+
+      try b.latePrompt("Go on.")
+
+      let entry = try #require(b.service.queue.sync { b.service.entries[id] })
+      #expect(entry.unconfirmedPastes.pastes.map(\.at) == [b.start + 31_000])
+      #expect(entry.inFlight?.sent == b.start + 31_000)
+      #expect(entry.facts.promptOnItsWaySince != nil)
+
+      // The user typed the same text before the second paste, so that paste stays.
+      try whileRecordingSpool(b.service) { try b.prompt("Go on.", "other", clock: 2_500) }
+
+      #expect(b.service.queue.sync { b.service.entries[id]?.unconfirmedPastes.pastes.count } == 1)
+    }
+  }
+
+  // MARK: A prompt after the host's clock went back
+
+  /// claude waits for the hook of a prompt, so the prompts on the socket arrive in order.
+  @Test func aPromptOnTheSocketStartsATurnWhateverTheClockSays() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+
+      try b.prompt("Merge it.", "new", clock: 5_000)
+      #expect(try b.facts().turnRunning)
+      try b.hook("PermissionRequest", Self.call("new"), clock: 6_000)
+      #expect(try b.facts().cards.count == 1)
+      try b.stop("Merged.", "new", clock: 7_000)
+
+      #expect(try b.facts().lastReply == "Merged.")
+    }
+  }
+
+  /// sbd measures the host's clock on the new connection, so its own clock has the order of the two prompts.
+  /// sbd raises the prompt's time when the session already has a later event.
+  @Test(arguments: [nil, 50_000] as [Int64?])
+  func aPromptFromTheSpoolStartsATurnWhenItRanLaterOnSbdsClock(_ raisedFrom: Int64?) throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+      let stamp = HostEventStamp(
+        id: try hostEventID(at: b.start + 5_000), site: .host("mini"), t: nowMs(),
+        raisedFrom: raisedFrom.map { b.start + $0 })
+
+      try whileRecordingSpool(b.service) {
+        try onQueue(b.service) {
+          _ = try b.service.hook(
+            [
+              "session": .string(id),
+              "payload": ["hook_event_name": "UserPromptSubmit", "prompt": "Merge it.", "prompt_id": "new"],
+            ], stamp: stamp)
+        }
+      }
+
+      #expect(try b.facts().turnRunning)
+      #expect(try b.events(Event.lateHook).isEmpty)
+    }
+  }
+
+  // MARK: A late end of a call
+
+  private static let finished = ["PostToolUse", "PostToolUseFailure"]
+
+  @Test(arguments: finished)
+  func aLateFinishedCallLeavesTheSameCallsCardOfTheNewerTurn(_ kind: String) throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.hook("PermissionRequest", Self.call("follow-up"), clock: 31_000)
+
+      try b.hook(kind, Self.call("report"), clock: 4_000)
+
+      for facts in [try b.facts(), try b.replayed()] {
+        #expect(facts.cards.count == 1)
+        #expect(facts.openPermission != nil)
+      }
+
+      try b.hook(kind, Self.call("follow-up"), clock: 32_000)
+
+      #expect(try b.facts().cards.isEmpty)
+      #expect(try b.facts().openPermission == nil)
+    }
+  }
+
+  @Test(arguments: finished)
+  func aLateAnsweredQuestionLeavesTheNewerTurnsQuestion(_ kind: String) throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      let question: [String: JSON] = ["tool_name": "AskUserQuestion", "tool_input": ["questions": []]]
+      try b.hook("PreToolUse", question.merging(["prompt_id": "follow-up", "tool_use_id": "q2"]) { $1 }, clock: 31_000)
+
+      try b.hook(kind, question.merging(["prompt_id": "report", "tool_use_id": "q1"]) { $1 }, clock: 4_000)
+
+      #expect(try b.facts().openQuestion != nil)
+    }
+  }
+
+  @Test(arguments: finished)
+  func aLateFinishedCallClosesItsOwnCall(_ kind: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "report", clock: 0)
+      try b.hook("PreToolUse", Self.call("report", ["tool_use_id": "t1"]), clock: 1_000)
+      try b.prompt("Is it ready?", "follow-up", clock: 30_000)
+      try b.hook("PreToolUse", Self.call("follow-up", ["tool_use_id": "t2"]), clock: 31_000)
+      #expect(try Set(b.facts().openCalls.keys) == ["t1", "t2"])
+
+      try b.hook(kind, Self.call("report", ["tool_use_id": "t1"]), clock: 2_000)
+
+      #expect(try Set(b.facts().openCalls.keys) == ["t2"])
+      #expect(try b.facts().runningTool?.id == "t2")
+      #expect(try b.replayed().openCalls == b.facts().openCalls)
+    }
+  }
+
+  /// The id of the running call, the id that the finished call's hook names, and whether the hook ends the running
+  /// call.
+  private static let runningCalls: [Named<(running: String?, finished: String?, ends: Bool)>] = [
+    Named("the running call's id (#1424 finding 5)", ("t1", "t1", true)),
+    Named("another call's id", ("t1", "t0", false)),
+    Named("no id", ("t1", nil, false)),
+    Named("an id, while the running call has none", (nil, "t1", false)),
+  ]
+
+  /// Someone set the host's clock back during the call, and an older claude sends no `prompt_id`. So the call's end
+  /// has a lower id than its own prompt.
+  @Test(arguments: finished, runningCalls)
+  func aLateFinishedCallEndsTheRunningToolWithItsId(
+    _ kind: String, _ row: Named<(running: String?, finished: String?, ends: Bool)>
+  ) throws {
+    try withSession { b in
+      let call = { (id: String?) in
+        var fields: [String: JSON] = ["tool_name": "Bash", "tool_input": ["command": "make"]]
+        fields["tool_use_id"] = id.map(JSON.string)
+        return fields
+      }
+      try b.prompt("Fix it.", nil, clock: 10_000)
+      try b.hook("PreToolUse", call(row.value.running), clock: 11_000)
+      try #require(try b.facts().runningTool?.tool == "Bash")
+
+      try b.hook(kind, call(row.value.finished), clock: 5_000)
+
+      #expect(try b.events(Event.lateHook).count == 1)
+      for facts in [try b.facts(), try b.replayed()] {
+        #expect((facts.runningTool == nil) == row.value.ends)
+        #expect(facts.turnRunning)
+      }
+    }
+  }
+
+  @Test func theSlimmedEventLeavesOutALateCallsOutput() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.hook(
+        "PostToolUse", Self.call("report", ["tool_response": ["stdout": "hello"]]), clock: 4_000)
+
+      let slim = try #require(try b.events(Event.lateHook).first).slimmed
+
+      #expect(slim.data["hook"]?["tool_response"]?.string?.contains("bytes left out") == true)
+      #expect(slim.data["hook"]?["tool_name"] == "Bash")
+    }
+  }
+
+  @Test func aLateFinishedCallKeepsItsArtifactAndItsSlackLink() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      let page = "https://claude.ai/artifact/AbCdEfGhIjKlMnOpQrStUv"
+      let message = "https://example.slack.com/archives/C0123456789/p1700000000000100"
+
+      try b.hook(
+        "PostToolUse",
+        [
+          "prompt_id": "report", "tool_name": "Artifact", "tool_input": ["file_path": "/tmp/report.html"],
+          "tool_response": ["url": .string(page), "title": "Report"],
+        ], clock: 4_000)
+      try b.hook(
+        "PostToolUse",
+        [
+          "prompt_id": "report", "tool_name": "mcp__claude_ai_Slack__slack_send_message", "tool_input": [:],
+          "tool_response": ["message_link": .string(message)],
+        ], clock: 4_500)
+
+      for facts in [try b.facts(), try b.replayed()] {
+        #expect(facts.artifacts.count == 1)
+        #expect(facts.links.map(\.url) == [message])
+      }
     }
   }
 }

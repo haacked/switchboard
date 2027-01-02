@@ -7,7 +7,7 @@ import Testing
 /// A session `s1` on a host whose file commands the test can fail or hold, one path at a time.
 ///
 /// The service builds its own site, which has no `CallRecorder`. So the host's shell logs each file command instead.
-private struct SlowHost {
+struct SlowHost {
   struct FileCommand {
     var isRead: Bool
     var path: String
@@ -36,6 +36,7 @@ private struct SlowHost {
       """
       #!/bin/sh
       d=\(shellQuote(b.home))
+      if [ -f "$d/new-home" ]; then HOME=$(cat "$d/new-home"); export HOME; fi
       if [ "$3" = sb ]; then
         case $2 in *'tail -c'*) kind=read ;; *) kind=other ;; esac
         printf '%s\\t%s\\t%s\\t%s\\n' "$kind" "$4" "$5" "$6" >>"$d/file-commands"
@@ -84,6 +85,11 @@ private struct SlowHost {
 
   func leaveUnanswered(_ path: String) throws {
     try fault("if [ \"$4\" = \(shellQuote(path)) ]; then exit 143; fi\n")
+  }
+
+  /// The host still answers whether a transcript exists and how long it is.
+  func leaveTranscriptTextUnanswered() throws {
+    try fault("case $4 in *.jsonl) if [ \"$kind\" = read ]; then exit 143; fi ;; esac\n")
   }
 
   /// The commands on the path get no answer until `answerAgain`.
@@ -165,6 +171,14 @@ private struct SlowHost {
     try #require(waitUntil(seconds: 10) { link.status.state == .connected && link.status.connection > before })
   }
 
+  /// The host has another home folder on its next connection. Returns the folder.
+  func moveHome() throws -> String {
+    let moved = "\(b.home)/new-home-folder"
+    try FileManager.default.createDirectory(atPath: moved, withIntermediateDirectories: true)
+    try b.set("new-home", moved)
+    return moved
+  }
+
   func setUp() throws { _ = try #require(service.sites.site(.host("mini"))).prepare() }
 }
 
@@ -172,8 +186,43 @@ private func requestCommands(_ service: Service) -> Response {
   service.handleOnLargeStack(Request(op: "slash-commands", args: ["session": "s1"]))
 }
 
-private func withSlowHost(_ body: (SlowHost) throws -> Void) throws {
-  try withReadyService { b, service, facts in
+/// Runs a step once, after a request's work on the state queue and before its read of the host.
+private final class InterruptedScheduler: WorkScheduler, @unchecked Sendable {
+  private let base = DispatchScheduler()
+  private let lock = NSLock()
+  private var step: (@Sendable () throws -> Void)?
+  private var result: Result<Void, any Error>?
+
+  /// How the step ended, or nil when it has not run.
+  var interruption: Result<Void, any Error>? { lock.withLock { result } }
+
+  func beforeNextRead(_ step: @escaping @Sendable () throws -> Void) { lock.withLock { self.step = step } }
+
+  func run<T: Sendable>(until deadline: DispatchTime, _ body: @escaping @Sendable () -> T) -> T? {
+    let next = lock.withLock {
+      defer { step = nil }
+      return step
+    }
+    if let next {
+      let ended = Result { try next() }
+      lock.withLock { result = ended }
+    }
+    return base.run(until: deadline, body)
+  }
+
+  func async(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Void) { base.async(on: queue, work) }
+  func async(on queue: DispatchQueue, after seconds: Double, _ work: @escaping @Sendable () -> Void) {
+    base.async(on: queue, after: seconds, work)
+  }
+  func sleep(microseconds: UInt32) { base.sleep(microseconds: microseconds) }
+  func now() -> Date { base.now() }
+  func uptimeMs() -> Int64 { base.uptimeMs() }
+  func uptime() -> DispatchTime { base.uptime() }
+  func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { base.mapAtOnce(items, transform) }
+}
+
+func withSlowHost(runtime: ServiceRuntime = ServiceRuntime(), _ body: (SlowHost) throws -> Void) throws {
+  try withReadyService(runtime: runtime) { b, service, facts in
     let host = try SlowHost(b, service, facts)
     defer { host.answerAgain() }
     try body(host)
@@ -230,7 +279,7 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
 
   @Test(
     .timeLimit(.minutes(1)),
-    arguments: ["script-status 143", "script-status 127", "script-status 2", "a timeout", "a dropped link"])
+    arguments: noAnswerShapes)
   func aRequestWhoseCommandsGetNoAnswerFails(shape: String) throws {
     try withSlowHost { host in
       try host.writeCommands()
@@ -262,14 +311,53 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
-  /// The host answers whether the transcript exists and how long it is, and not what it holds.
+  /// Without the name from its SKILL.md, a skill has the name of its folder.
+  @Test(.timeLimit(.minutes(1)))
+  func aSkillFileThatTailCannotReadFailsTheRequest() throws {
+    try withSlowHost { host in
+      try write("---\nname: named-skill\n---\n", to: "\(host.account)/skills/a-folder/SKILL.md")
+      let broken = "\(host.b.home)/broken-bin"
+      try FileManager.default.createDirectory(atPath: broken, withIntermediateDirectories: true)
+      try SiteBench.write("#!/bin/sh\nexit 1\n", to: "\(broken)/tail")
+      try host.fault("case $4 in */SKILL.md) PATH=\(shellQuote(broken)):$PATH; export PATH ;; esac\n")
+
+      #expect(!host.request().ok)
+      host.answerAgain()
+
+      #expect(try Set(rows(host.request()).keys) == ["named-skill"])
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aTranscriptReadWithNoAnswerFailsTheRequest() throws {
     try withSlowHost { host in
       try write(listing(["listed": "x"], initial: true), to: host.transcript)
-      try host.fault("case $4 in *.jsonl) if [ \"$kind\" = read ]; then exit 143; fi ;; esac\n")
+      try host.leaveTranscriptTextUnanswered()
 
       #expect(!host.request().ok)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aHomeFolderThatMovesBeforeTheReadGivesTheCommandsOfTheNewOne() throws {
+    let work = InterruptedScheduler()
+    var runtime = ServiceRuntime()
+    runtime.work = work
+    try withSlowHost(runtime: runtime) { host in
+      try host.writeCommands()
+      let moved = try host.moveHome()
+      try write("moved skill", to: "\(moved)/.claude/skills/moved-skill/SKILL.md")
+      nonisolated(unsafe) let movedHost = host
+      work.beforeNextRead {
+        try movedHost.reconnect()
+        try movedHost.setUp()
+      }
+
+      let found = try rows(host.request())
+
+      try #require(work.interruption).get()
+      #expect(found["moved-skill"] == "moved skill")
+      #expect(found["account-skill"] == nil)
     }
   }
 
@@ -627,19 +715,15 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
-  /// The search gets the account that the request scans, whatever the site answers at that moment.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func theTranscriptSearchUsesTheAccountOfTheRequest(siteIsReady: Bool) throws {
+  @Test(.timeLimit(.minutes(1)))
+  func theTranscriptSearchUsesTheAccountThatItGets() throws {
     try withSlowHost { host in
       try write(listing(["listed": "x"], initial: true), to: host.transcript)
-      if !siteIsReady { try host.reconnect() }
 
-      let (find, findNone) = host.service.queue.sync {
-        (host.service.transcriptLookup("s1", account: host.account), host.service.transcriptLookup("s1", account: nil))
-      }
+      let find = try #require(host.service.queue.sync { host.service.transcriptLookup("s1") })
 
-      #expect(find(LocalMachine())?.path == host.transcript)
-      #expect(findNone(LocalMachine()) == nil)
+      #expect(find(LocalMachine(), host.account)?.path == host.transcript)
+      #expect(find(LocalMachine(), nil) == nil)
     }
   }
 

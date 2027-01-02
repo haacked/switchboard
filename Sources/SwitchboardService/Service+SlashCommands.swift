@@ -14,21 +14,20 @@ extension Service {
   /// next request. A request that starts while another one has that progress reads everything from the host and
   /// saves nothing. After its reads, the request does not wait for the state queue.
   func slashCommands(_ args: JSON) throws -> JSON {
-    let limit = HostReadLimit(seconds: slashReadSeconds)
+    let limit = HostReadLimit(seconds: slashReadSeconds, work: work)
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }
-    let (id, findTranscript, account, cwd, site, cached, decide, progress) = try queue.sync {
+    let (id, findTranscript, findAccount, cwd, site, cached, decide, progress) = try queue.sync {
       () -> (
-        String, (any Machine) -> (any Conversation)?, String, String, any SessionSite,
-        (path: String, state: SkillListing.State)?, SkillDecider?, SlashReadProgress?
+        String, ((any Machine, String?) -> (any Conversation)?)?, (any SessionSite) throws -> String, String,
+        any SessionSite, (path: String, state: SkillListing.State)?, SkillDecider?, SlashReadProgress?
       ) in
       let id = try lookup(args)
       let session = entries[id]!.session
       let site = try self.site(of: id)
-      let account = try conversationAccount(of: session)
       return (
-        id, transcriptLookup(id, account: account), account, session.cwd, site, slashListings[id],
+        id, transcriptLookup(id), accountLookup(of: session), session.cwd, site, slashListings[id],
         managerSkillDecider(id), site.siteKey.flatMap { slashProgress(of: id, on: $0) }
       )
     }
@@ -38,8 +37,10 @@ extension Service {
     let read = try limit.run(what) { [self] () -> (commands: [SlashCommand], listed: Bool) in
       try site.scoped(what) { scope in
         let machine = limit.gate(scope.site.machine)
+        let account = try findAccount(scope.site)
         let listing = skillListing(
-          id, findTranscript: { findTranscript(machine) }, cached: cached, within: limit, saved: progress?.walk)
+          id, findTranscript: { findTranscript?(machine, account) }, cached: cached, within: limit,
+          saved: progress?.walk)
         let files = progress.map { limit.gate($0.savingHeads(in: scope)) } ?? machine
         // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
         // scan.

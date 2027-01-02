@@ -732,6 +732,24 @@ private func withPasteHost(runtime: ServiceRuntime = ServiceRuntime(), _ body: (
     }
   }
 
+  /// The user typed a prompt after the message, and the host delivered that prompt first.
+  @Test func aPromptThatTheSpoolHeldBehindANewerOneIsASignOfTheMessage() throws {
+    try withPasteHost { host in
+      try host.sendUnanswered(Self.text, enter: .cut)
+      let pasting = try #require(try host.events("pasting").first)
+      try host.hook("UserPromptSubmit", ["prompt": "another", "prompt_id": "p2"], ranAt: pasting.t + 5)
+      Thread.sleep(forTimeInterval: 0.01)
+      try whileRecordingSpool(host.service) {
+        try host.hook("UserPromptSubmit", ["prompt": .string(Self.text), "prompt_id": "p1"], ranAt: pasting.t + 1)
+      }
+      #expect(try host.events(Event.lateHook).count == 1)
+
+      try host.waitFor("delivered", Self.text)
+
+      #expect(try host.deliveries() == ["pasting", "delivered"])
+    }
+  }
+
   @Test func anEqualPromptFromBeforeThePasteIsNoSignOfTheMessage() throws {
     try withPasteHost { host in
       try host.prompt(Self.text)

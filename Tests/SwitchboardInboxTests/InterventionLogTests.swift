@@ -35,6 +35,21 @@ import Testing
         == [Intervention(t: 2, kind: .prompt), Intervention(t: 4, kind: .prompt)])
   }
 
+  /// A host's late prompt is of an older turn, so the newer turn's open request stays.
+  @Test func aLatePromptCountsAndLeavesTheOpenRequest() {
+    let request = tool("PermissionRequest", "Bash", ["command": "make"])
+    var open = log([prompt("Build it"), request])
+    open.applyLatePrompt("Yes.", at: 3)
+    open.apply(Event(id: 4, session: "s1", t: 4, kind: "PostToolUse", data: request.data))
+    #expect(open.all.map(\.kind) == [.permission, .prompt])
+
+    var messages = log([prompt("Build it"), sent("CI passed", by: "sbd")])
+    messages.applyLatePrompt("CI passed", at: 3)
+    #expect(messages.all.isEmpty)
+    messages.apply(Event(id: 4, session: "s1", t: 4, kind: "UserPromptSubmit", data: prompt("CI passed").data))
+    #expect(messages.all.map(\.kind) == [.prompt])
+  }
+
   @Test(arguments: ["sbd", "claude"]) func aMessageThatTheUserDidNotWriteCountsOnlyWhenTheUserRepeatsIt(_ by: String) {
     #expect(kinds(prompt("Build it"), sent("CI passed", by: by), prompt("CI passed")).isEmpty)
     #expect(
@@ -151,6 +166,8 @@ import Testing
     ("mcp_decided", "allowed", true), ("mcp_decided", "denied", true),
     ("script_decided", "approved", true), ("script_decided", "denied", true), ("script_decided", "expired", false),
     ("script_decided", "stale", false),
+    ("local_start_decided", "approved", true), ("local_start_decided", "denied", true),
+    ("local_start_decided", "expired", false), ("local_start_decided", "failed", false),
   ])
   func aCardThatTheUserDecidedCounts(_ kind: String, _ decision: String, _ counts: Bool) {
     let decided = Step(kind: kind, data: ["card": 2, "decision": .string(decision)])

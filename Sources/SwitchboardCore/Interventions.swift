@@ -88,8 +88,8 @@ public struct InterventionLog: Codable, Equatable, Sendable {
       // claude asks whether to trust the folder before it reads the first prompt.
       guard prompted else { return }
       all.append(Intervention(t: event.t, kind: d["answers"] == nil ? .permission : .question))
-    case "send_decided", "mcp_decided", "script_decided":
-      // sbd itself closes an expired or a stale card.
+    case "send_decided", "mcp_decided", "script_decided", "local_start_decided":
+      // sbd itself closes an expired card, a stale one, and one whose start failed.
       guard prompted, let decision = d["decision"]?.string, Self.userDecisions.contains(decision) else { return }
       all.append(Intervention(t: event.t, kind: .permission))
     case "PostToolUse", "PostToolUseFailure":
@@ -112,6 +112,14 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     }
   }
 
+  /// Applies a prompt of an older turn than the newest one. The open requests stay, because sbd can't always tell which
+  /// of them came after the prompt.
+  mutating func applyLatePrompt(_ prompt: String, at t: Int64) {
+    let open = requests
+    applyPrompt(prompt, at: t)
+    requests = open
+  }
+
   private mutating func applyPrompt(_ prompt: String, at t: Int64) {
     guard !Attention.isSubagentResult(prompt), !Attention.isPeerMessage(prompt),
       !Attention.isIdleNotice(prompt)
@@ -130,10 +138,11 @@ public struct InterventionLog: Codable, Equatable, Sendable {
 
   private static let questionTool = "AskUserQuestion"
 
-  /// What the user can decide on a project message, an MCP server request, or a script proposal.
+  /// What the user can decide on a project message, an MCP server request, a script proposal, or a start on this Mac.
   private static let userDecisions: Set<String> = [
     SendDecision.sent.rawValue, SendDecision.cancelled.rawValue, MCPRequestDecision.allowed.rawValue,
     MCPRequestDecision.denied.rawValue, ScriptDecision.approved.rawValue, ScriptDecision.denied.rawValue,
+    LocalStartDecision.approved.rawValue, LocalStartDecision.denied.rawValue,
   ]
 
   /// Whether the user wrote the message of a `sent` event. Before 2026-11-15, sbd recorded no `by` on a message from

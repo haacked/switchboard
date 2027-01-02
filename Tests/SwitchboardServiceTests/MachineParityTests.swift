@@ -72,7 +72,7 @@ private func withBothMachines(
     let folder = try ParityFolder(root)
     let t = try TestShell.start(program, environment: environment)
     defer { t.shell.close() }
-    try body(LocalMachine(), SSHMachine(shell: { t.shell }), folder)
+    try body(LocalMachine(), SSHMachine(shell: { ScriptShell(t.shell, program: program) }), folder)
     #expect(t.events.closes.isEmpty, "the shell closed during the test: \(t.events.closes)")
   }
 }

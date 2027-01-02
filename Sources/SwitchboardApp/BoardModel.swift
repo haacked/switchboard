@@ -1961,7 +1961,11 @@ final class BoardModel: ObservableObject {
         }
         if !failed.isEmpty { self.actionError = "send: \(failed.joined(separator: "; "))" }
       },
-      failed: { self.cardErrors[card.id] = "\($0)" },
+      failed: {
+        self.cardErrors[card.id] = "\($0)"
+        // A start that fails closes its card, and the card's own error goes with it.
+        if card.kind == .localStart, behavior == "allow" { self.actionError = "Start a session on this Mac: \($0)" }
+      },
       finally: { self.answering.remove(card.id) }, advance: advance, place: place)
   }
 
@@ -2263,8 +2267,8 @@ final class BoardModel: ObservableObject {
         var read: [String: (lastActivity: Int64, transcript: SessionSearch.Transcript)] = [:]
         for (id, lastActivity) in stale {
           let args: [String: JSON] = ["session": .string(id), "limit": .number(Double(Self.searchedMessageCount))]
-          // `chat-log` answers an empty list when it cannot read the transcript. An archived conversation always has
-          // messages, so an empty answer counts as a failed read and the next open tries again.
+          // `chat-log` answers an empty list when it finds no transcript or can't read a file on this Mac. An archived
+          // conversation always has messages, so an empty answer counts as a failed read and the next open tries again.
           guard let messages = Self.chatMessages(send, args), !messages.isEmpty else { continue }
           read[id] = (lastActivity, SessionSearch.Transcript(messages.map(\.text)))
         }
@@ -2409,8 +2413,8 @@ final class BoardModel: ObservableObject {
   }
 
   /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
-  /// A failed read gives nil. So does an answer without messages, because sbd also gives that for a host that is not
-  /// connected.
+  /// A failed read gives nil. So does an answer without messages, because sbd also gives that when it finds no
+  /// transcript or can't read a file on this Mac.
   func loadBlockSources(
     _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources?) -> Void
   ) {
