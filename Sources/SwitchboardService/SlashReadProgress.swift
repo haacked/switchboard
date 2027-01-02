@@ -8,7 +8,8 @@ import SwitchboardCore
 /// One request at a time has it. A request that answered keeps it, so no second answer holds what it saved.
 final class SlashReadProgress: @unchecked Sendable {
   private struct Head: Hashable {
-    var path: String
+    /// The bytes of the file's path, because a Linux host can hold two paths that Swift compares as equal strings.
+    var path: Data
     var count: Int
   }
 
@@ -17,6 +18,9 @@ final class SlashReadProgress: @unchecked Sendable {
   private let lock = NSLock()
   /// The first bytes of each file, or nil for a file that the host answered it can't read.
   private var heads: [Head: Data?] = [:]
+  /// The transcripts that the host answered are missing from a folder that the search looked in. Each one is the
+  /// bytes of its path, as in `Head`.
+  private var missing: Set<Data> = []
   private var taken = false
 
   init(site: SiteKey) { self.site = site }
@@ -39,6 +43,50 @@ final class SlashReadProgress: @unchecked Sendable {
     HeadSavingMachine(base: scope.site.machine, progress: self, requireAnswered: scope.require)
   }
 
+  /// `scope`'s machine for the search of the session's transcript. It answers from here for a file that an earlier
+  /// search asked for and that the host answered is missing.
+  ///
+  /// `Transcript.find` asks for the paths that the transcript is most likely to get, and only then lists the other
+  /// folders and looks in each. The machine answers from here only after that list, so each search asks the host for
+  /// the likely paths.
+  func savingSearch(in scope: SiteScope) -> any Machine {
+    SearchSavingMachine(base: scope.site.machine, progress: self, requireAnswered: scope.require)
+  }
+
+  private final class SearchSavingMachine: WrappingMachine, @unchecked Sendable {
+    let base: any Machine
+    private let progress: SlashReadProgress
+    private let requireAnswered: @Sendable () throws -> Void
+    private let lock = NSLock()
+    private var hasListed = false
+
+    init(base: any Machine, progress: SlashReadProgress, requireAnswered: @escaping @Sendable () throws -> Void) {
+      self.base = base
+      self.progress = progress
+      self.requireAnswered = requireAnswered
+    }
+
+    func run(
+      _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+    ) throws -> CommandResult {
+      try base.run(executable, args, env: env, input: input, timeout: timeout)
+    }
+
+    func list(_ folder: String) -> [String] {
+      lock.withLock { hasListed = true }
+      return base.list(folder)
+    }
+
+    func exists(_ path: String) -> Bool {
+      let bytes = Data(path.utf8)
+      if lock.withLock({ hasListed }), progress.lock.withLock({ progress.missing.contains(bytes) }) { return false }
+      if base.exists(path) { return true }
+      // A command that got no answer also returns false.
+      if (try? requireAnswered()) != nil { _ = progress.lock.withLock { progress.missing.insert(bytes) } }
+      return false
+    }
+  }
+
   private struct HeadSavingMachine: WrappingMachine {
     let base: any Machine
     let progress: SlashReadProgress
@@ -52,7 +100,7 @@ final class SlashReadProgress: @unchecked Sendable {
 
     func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
       guard offset == 0, let count else { return base.read(path, from: offset, count: count) }
-      let head = Head(path: path, count: count)
+      let head = Head(path: Data(path.utf8), count: count)
       if let saved = progress.lock.withLock({ progress.heads[head] }) { return saved }
       let data = base.read(path, from: offset, count: count)
       // A read that got no answer also returns nil. Saved, it would leave the file out of the next read's list.

@@ -338,6 +338,39 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
+  /// The host answers each command, but a chunk of the transcript comes one byte short of a file that has its size
+  /// still, or the host can't read the transcript.
+  @Test(.timeLimit(.minutes(1)), arguments: ["a short chunk", "an unreadable file"])
+  func aTranscriptReadThatFailsFailsTheRequest(failure: String) throws {
+    try withSlowHost { host in
+      try write(listing(["listed": "from the transcript"], initial: true), to: host.transcript)
+      if failure == "a short chunk" {
+        try host.fault(
+          """
+          case $4 in *.jsonl)
+            if [ "$kind" = read ] && [ "$6" != 1 ]; then
+              \(shellQuote("\(host.b.home)/box-bin/sh-site")) "$@" | head -c "$(($6 - 1))"
+              exit 0
+            fi ;;
+          esac
+
+          """)
+      } else {
+        chmod(host.transcript, 0)
+      }
+
+      let failed = host.request()
+
+      #expect(!failed.ok)
+      #expect(failed.error?.contains("transcript") == true, "\(failed.error ?? "")")
+      host.answerAgain()
+      chmod(host.transcript, 0o644)
+      let answer = host.request()
+      #expect(try rows(answer) == ["listed": "from the transcript"])
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aHomeFolderThatMovesBeforeTheReadGivesTheCommandsOfTheNewOne() throws {
     let work = InterruptedScheduler()
@@ -379,23 +412,26 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     case noAnswer, outOfTime, droppedLink
   }
 
-  /// Sends a request that fails at `lastFile`, then lets the host answer again. It returns the skill and command files
-  /// that the host answered.
-  private func failOnce(_ failure: Failure, _ host: SlowHost) throws -> Set<String> {
+  /// Sends a request that fails at the path, which is `lastFile` without one, then lets the host answer again. It
+  /// returns the other paths that the host was asked for, out of those that `asked` takes from its log.
+  private func failOnce(
+    _ failure: Failure, _ host: SlowHost, at path: String? = nil, asked: (SlowHost) -> [String] = { $0.skillReads }
+  ) throws -> Set<String> {
+    let path = path ?? host.lastFile
     try host.clearLog()
     let usual = host.service.slashReadSeconds
     let dropped = DispatchSemaphore(value: 0)
     switch failure {
     case .noAnswer:
-      try host.leaveUnanswered(host.lastFile)
+      try host.leaveUnanswered(path)
     case .outOfTime:
-      try host.hold(host.lastFile)
+      try host.hold(path)
       host.service.slashReadSeconds = 3
     case .droppedLink:
-      try host.hold(host.lastFile)
+      try host.hold(path)
       nonisolated(unsafe) let host = host
       DispatchQueue.global().async {
-        _ = waitUntil(seconds: 15) { host.skillReads.contains(host.lastFile) }
+        _ = waitUntil(seconds: 15) { host.commands.contains { $0.path == path } }
         host.link?.disconnect()
         dropped.signal()
       }
@@ -407,14 +443,14 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     host.answerAgain()
     host.service.slashReadSeconds = usual
     #expect(!answer.ok)
-    let read = Set(host.skillReads)
-    try #require(read.contains(host.lastFile), "the request never reached the last file")
+    let read = Set(asked(host))
+    try #require(read.contains(path), "the request never reached \(path)")
     if failure == .droppedLink {
       try host.reconnect()
       try host.setUp()
     }
     try host.clearLog()
-    return read.subtracting([host.lastFile])
+    return read.subtracting([path])
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases)
@@ -558,6 +594,92 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       #expect(answered.isSubset(of: host.skillReads), "\(host.skillReads)")
     }
   }
+
+  private static let found = listing(["listed": "from the transcript"], initial: true)
+
+  /// The transcripts that the host was asked about since `clearLog`.
+  private func lookups(_ host: SlowHost) -> [String] {
+    host.commands.filter { !$0.isRead && $0.path.hasSuffix(".jsonl") }.map(\.path)
+  }
+
+  private func transcriptInCwdFolder(_ host: SlowHost) -> String {
+    "\(host.account)/projects/\(ClaudeFolder.name("\(host.home)/work"))/u-s1.jsonl"
+  }
+
+  /// Makes eight project folders without a transcript. Returns the path that the transcript would have in each, in the
+  /// order that a search asks for them.
+  private func makeProjects(_ host: SlowHost) throws -> [String] {
+    for i in 1...8 {
+      try FileManager.default.createDirectory(
+        atPath: "\(host.account)/projects/p\(i)", withIntermediateDirectories: true)
+    }
+    #expect(host.request().ok)
+    let search = lookups(host).filter { $0 != transcriptInCwdFolder(host) }
+    try #require(Set(search).count == 8 && search.count == 8, "\(search)")
+    try host.clearLog()
+    return search
+  }
+
+  /// The transcript is in the folder whose check fails, or in a later one.
+  @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases, [3, 5])
+  func theNextRequestSearchesOnlyTheFoldersThatTheHostDidNotAnswer(failure: Failure, holder: Int) throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      try write(Self.found, to: search[holder])
+      let answered = try failOnce(failure, host, at: search[3], asked: lookups).intersection(search)
+      try #require(!answered.isEmpty)
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+
+      let asked = lookups(host)
+      #expect(answered.isDisjoint(with: asked), "\(asked)")
+      // The held check can still get its answer after its request ran out of time.
+      if failure != .outOfTime { #expect(asked.contains(search[3])) }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aTranscriptThatAppearsWhereClaudeWritesItIsFound(atTheRecordedPath: Bool) throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      let path = atTheRecordedPath ? "\(host.home)/recorded/u-s1.jsonl" : transcriptInCwdFolder(host)
+      if atTheRecordedPath {
+        host.service.queue.sync { host.service.entries["s1"]!.facts.transcriptPath = path }
+      }
+      try #require(try failOnce(.noAnswer, host, at: search[3], asked: lookups).contains(path))
+      try write(Self.found, to: path)
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theRequestAfterASuccessSearchesEveryFolderAgain() throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      try write(Self.found, to: search[7])
+      _ = try failOnce(.noAnswer, host, at: search[3], asked: lookups)
+      #expect(host.request().ok)
+      try host.clearLog()
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+
+      #expect(Set(search).isSubset(of: lookups(host)), "\(lookups(host))")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aNewConversationIsFoundInAFolderThatLackedTheOldOne() throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      let answered = try failOnce(.noAnswer, host, at: search[3], asked: lookups).intersection(search)
+      let folder = (try #require(answered.first) as NSString).deletingLastPathComponent
+      try write(Self.found, to: "\(folder)/u-s2.jsonl")
+      host.service.queue.sync { host.service.entries["s1"]!.session.claudeSessionId = "u-s2" }
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+    }
+  }
 }
 
 /// The walk back through a transcript that is longer than one read.
@@ -644,6 +766,155 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       let again = bytesRead(host, from: lowest, to: size)
       #expect(again < (size - lowest) / 2, "\(again) of \(size - lowest) bytes were read again")
     }
+  }
+  /// The transcript ends in an empty line, and loses that line's new line after the host answered the read of the
+  /// last byte.
+  @Test(.timeLimit(.minutes(1)))
+  func aTranscriptThatBecomesShorterDuringTheWalkBackStillGivesItsListing() throws {
+    try withSlowHost { host in
+      let text = listing(["listed": "from the transcript"], initial: true)
+      try write(text + "\n", to: host.transcript)
+      let shorter = "\(host.b.home)/shorter"
+      try write(text, to: shorter)
+      try host.fault(
+        """
+        case $4 in *.jsonl)
+          if [ "$kind" = read ] && [ "$6" != 1 ] && [ -f "$d/shorter" ]; then /bin/mv "$d/shorter" "$4"; fi ;;
+        esac
+
+        """)
+
+      let answer = host.request()
+
+      try #require(!FileManager.default.fileExists(atPath: shorter), "the transcript never became shorter")
+      #expect(try rows(answer) == ["listed": "from the transcript"])
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+}
+
+/// A host whose project folders the test names. It compares paths by their bytes, as a Linux host does.
+private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
+  private let folders: [String]
+  private let transcript: [UInt8]
+  private let lock = NSLock()
+  private var unanswered: [UInt8]?
+  private var gotNoAnswer = false
+  private var checks: [[UInt8]] = []
+
+  init(folders: [String], transcript: String, unanswered: String? = nil) {
+    self.folders = folders
+    self.transcript = Array(transcript.utf8)
+    self.unanswered = unanswered.map { Array($0.utf8) }
+  }
+
+  /// Whether the host was asked if the path exists.
+  func wasAsked(_ path: String) -> Bool { lock.withLock { checks.contains(Array(path.utf8)) } }
+
+  func requireAnswered() throws {
+    if lock.withLock({ gotNoAnswer }) { throw APIError("a command got no answer") }
+  }
+
+  func list(_ folder: String) -> [String] { folders }
+
+  func exists(_ path: String) -> Bool {
+    lock.withLock {
+      let path = Array(path.utf8)
+      checks.append(path)
+      if path == unanswered { gotNoAnswer = true }
+      return !gotNoAnswer && path == transcript
+    }
+  }
+}
+
+/// The transcripts that a search saved as missing, for folders whose names differ.
+@Suite struct SavedSearchTests {
+  /// Swift compares the first two names as equal, and a Linux host holds them as two folders.
+  static let names = [["p\u{E9}", "pe\u{301}"], ["p1", "p2"]]
+
+  private func path(_ folder: String) -> String { "/account/projects/\(folder)/u-s1.jsonl" }
+
+  private func search(_ progress: SlashReadProgress, on machine: ProjectsMachine) -> String? {
+    let site = CheckedSite(ServiceSitesTests.HostSite(folder: ""), machine: machine)
+    let scope = SiteScope(site: site, require: { try machine.requireAnswered() })
+    return Transcript.find("u-s1", account: "/account", cwd: "/work", on: progress.savingSearch(in: scope))
+  }
+
+  @Test(arguments: names, [0, 1])
+  func aSearchFindsTheTranscriptInTheFolderThatHoldsIt(names: [String], holder: Int) throws {
+    let machine = ProjectsMachine(folders: names, transcript: path(names[holder]))
+
+    let found = search(SlashReadProgress(site: .host("mini")), on: machine)
+
+    #expect(found.map { Array($0.utf8) } == Array(path(names[holder]).utf8))
+  }
+
+  /// The first request got an answer for the first folder and none for the second, which holds the transcript.
+  @Test(arguments: names)
+  func theNextSearchAsksOnlyForTheFolderThatGotNoAnswer(names: [String]) throws {
+    let progress = SlashReadProgress(site: .host("mini"))
+    let holder = path(names[1])
+    #expect(search(progress, on: ProjectsMachine(folders: names, transcript: holder, unanswered: holder)) == nil)
+    let machine = ProjectsMachine(folders: names, transcript: holder)
+
+    let found = search(progress, on: machine)
+
+    #expect(found.map { Array($0.utf8) } == Array(holder.utf8))
+    #expect(!machine.wasAsked(path(names[0])))
+  }
+}
+
+/// What a read saved for one path, and a second path with other bytes.
+@Suite struct SavedPathBytesTests {
+  private func initial(_ name: String) -> String { listing([name: "x"], initial: true) }
+
+  @Test(arguments: SavedSearchTests.names)
+  func theListingOfAnEarlierRequestIsUsedOnlyForItsOwnPath(names: [String]) throws {
+    try withService { service, _ in
+      let paths = names.map { "/account/projects/\($0)/u-s1.jsonl" }
+      let machine = BytePathMachine([(paths[0], initial("first")), (paths[1], initial("second"))])
+      var earlier = SkillListing.State()
+      try #require(SkillListing.read(paths[0], into: &earlier, on: machine))
+
+      let found = service.skillListing(
+        "s1", findTranscript: { ClaudeTranscript(path: paths[1], machine: machine) }, cached: (paths[0], earlier))
+
+      #expect(found.commands?.map(\.name) == ["second"])
+    }
+  }
+
+  /// A read of the first path starts over and fails, while the session's entry is another request's listing of the
+  /// second path with the same state.
+  @Test(arguments: SavedSearchTests.names + [["p1", "p1"]])
+  func aReadThatStartsOverAndFailsRemovesOnlyTheEntryOfItsOwnPath(names: [String]) throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      let paths = names.map { "/account/projects/\($0)/u-s1.jsonl" }
+      var earlier = SkillListing.State()
+      earlier.offset = 4096
+      service.queue.sync { service.slashListings["s1"] = (paths[1], earlier) }
+      let machine = BytePathMachine([(paths[0], initial("first"))], answersChunks: false)
+
+      let found = service.skillListing(
+        "s1", findTranscript: { ClaudeTranscript(path: paths[0], machine: machine) }, cached: (paths[0], earlier))
+
+      #expect(!found.read)
+      let left = service.queue.sync { service.slashListings["s1"]?.state }
+      #expect(left == (names[0].utf8.elementsEqual(names[1].utf8) ? nil : earlier))
+    }
+  }
+
+  /// The host answers the first file's head, or that it can't read the file.
+  @Test(arguments: SavedSearchTests.names, [true, false])
+  func aSavedHeadAnswersOnlyForItsOwnPath(names: [String], firstIsReadable: Bool) {
+    let paths = names.map { "/account/skills/\($0)/SKILL.md" }
+    let machine = BytePathMachine((firstIsReadable ? [(paths[0], "first")] : []) + [(paths[1], "second")])
+    let site = CheckedSite(ServiceSitesTests.HostSite(folder: ""), machine: machine)
+    let heads = SlashReadProgress(site: .host("mini")).savingHeads(in: SiteScope(site: site, require: {}))
+
+    #expect(heads.read(paths[0], from: 0, count: 64) == (firstIsReadable ? Data("first".utf8) : nil))
+
+    #expect(heads.read(paths[1], from: 0, count: 64) == Data("second".utf8))
   }
 }
 

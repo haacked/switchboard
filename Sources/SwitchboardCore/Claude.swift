@@ -376,8 +376,7 @@ public enum Transcript {
   }
 
   /// Calls `body` with each non-empty line, last line first, until it returns
-  /// true. Each read is twice the size of the one before, up to 4 MB, so a
-  /// long line costs few reads. With `end`, it reads only the bytes before `end`.
+  /// true. With `end`, it reads only the bytes before `end`.
   /// It returns false when a read of the machine failed before `body` returned
   /// true or the walk reached the start of the file. `body` also gets the byte offset in the file where the line
   /// starts.
@@ -385,25 +384,58 @@ public enum Transcript {
   static func eachLineFromEnd(
     _ path: String, before end: UInt64? = nil, on machine: any Machine, _ body: (Data, UInt64) -> Bool
   ) -> Bool {
-    guard var offset = end ?? machine.size(path) else { return false }
-    var size: UInt64 = 1 << 16
-    // The start of the chunk after the current one, up to its first newline.
-    // It ends a line that starts in the current chunk. It is empty when that
-    // chunk starts with a newline, which ends the current chunk's last line.
-    var rest = Data()
-    while offset > 0 {
-      let count = min(size, offset)
-      offset -= count
-      size = min(size * 2, 1 << 22)
-      guard let chunk = machine.read(path, from: offset, count: Int(count)) else { return false }
-      let joined = chunk + rest
-      var lines = joined.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-      rest = offset > 0 ? Data(lines.removeFirst()) : Data()
-      for line in lines.reversed() where !line.isEmpty {
-        if body(Data(line), offset + UInt64(line.startIndex - joined.startIndex)) { return true }
-      }
+    guard let offset = end ?? machine.size(path) else { return false }
+    var reader = BackwardReader(path, at: BackwardPosition(offset: offset), on: machine)
+    while reader.position.offset > 0 {
+      guard let lines = reader.next() else { return false }
+      for line in lines where body(line.data, line.start) { return true }
     }
     return true
+  }
+
+  /// Where a read back through a file is. Every line that starts after `rest` was read.
+  struct BackwardPosition {
+    /// The lowest byte that was read.
+    var offset: UInt64
+    /// The bytes from `offset` up to the first new line after it. They end a line that starts before `offset`.
+    var rest = Data()
+  }
+
+  /// Reads a file's lines from `position` back to its start, one chunk at a time. Each chunk is twice the size of the
+  /// one before, up to 4 MB, so a long line costs few reads. A new reader starts with a small chunk, so a retry on a slow
+  /// host gets further when a large chunk failed.
+  struct BackwardReader {
+    private let path: String
+    private let machine: any Machine
+    private var size: UInt64 = 1 << 16
+    private(set) var position: BackwardPosition
+    /// Whether the last read got fewer bytes than it asked for. The file is then shorter than the position.
+    private(set) var cameShort = false
+
+    init(_ path: String, at position: BackwardPosition, on machine: any Machine) {
+      self.path = path
+      self.position = position
+      self.machine = machine
+    }
+
+    /// Reads the next chunk and returns the non-empty lines that start in it, last one first, each with the byte
+    /// offset where it starts. It returns nil and keeps its position when the read failed or got fewer bytes than it
+    /// asked for, because the lines would then have a gap.
+    mutating func next() -> (some Sequence<(data: Data, start: UInt64)>)? {
+      let count = min(size, position.offset)
+      let offset = position.offset - count
+      let read = machine.read(path, from: offset, count: Int(count))
+      cameShort = read.map { $0.count < Int(count) } ?? false
+      return read.flatMap { $0.count == Int(count) ? $0 : nil }.map { chunk in
+        size = min(size * 2, 1 << 22)
+        let joined = chunk + position.rest
+        var lines = joined.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        position = BackwardPosition(offset: offset, rest: offset > 0 ? Data(lines.removeFirst()) : Data())
+        return lines.reversed().lazy.filter { !$0.isEmpty }.map {
+          (data: Data($0), start: offset + UInt64($0.startIndex - joined.startIndex))
+        }
+      }
+    }
   }
 
   /// Calls `body` with each non-empty line, first line first, in reads of 4 MB. It throws when a read of the machine
