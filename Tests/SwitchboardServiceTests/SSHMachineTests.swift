@@ -206,6 +206,66 @@ private func write(_ text: String, to path: String) throws {
     }
   }
 
+  /// A shell whose `tool` runs the script instead. The shell's own `head -c <count> <file>` still works.
+  private func withTool(
+    _ tool: String, _ script: String, program: String, _ body: (SSHMachine, AnswerCheck, String) throws -> Void
+  ) throws {
+    try withRemoteShellTempFolder { folder in
+      let bin = folder + "/bin"
+      try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+      try SiteBench.write(
+        "#!/bin/sh\n[ $# -le 2 ] || exec /usr/bin/\(tool) \"$@\"\n\(script)\n", to: "\(bin)/\(tool)")
+      let t = try TestShell.start(program, environment: ["PATH": "\(bin):/usr/bin:/bin"])
+      defer { t.shell.close() }
+      let check = AnswerCheck()
+      try body(SSHMachine(shell: { t.shell }, check: check), check, folder + "/file")
+      #expect(t.events.closes.isEmpty)
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: remoteShellPrograms,
+    [
+      ["tail", "exit 1"], ["tail", "printf 012; exit 1"], ["tail", "printf 012; kill -KILL $$"],
+      ["head", "exit 1"], ["head", "printf 012; exit 1"],
+    ])
+  func aReadWhoseToolFailsIsNoAnswer(program: String, tool: [String]) throws {
+    try withTool(tool[0], tool[1], program: program) { machine, check, path in
+      try write("0123456789", to: path)
+
+      #expect(machine.read(path, from: 0, count: 10) == nil)
+
+      #expect(check.failure != nil)
+    }
+  }
+
+  /// `head` closes the pipe while `tail` still writes. SIGPIPE then ends `tail`, or `tail` fails with status 1 on a host
+  /// whose shell ignores SIGPIPE.
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, ["", "trap '' PIPE; "])
+  func aShortReadOfALongFileIsAnAnswer(program: String, trap: String) throws {
+    try withTool("tail", "\(trap)exec /usr/bin/tail \"$@\"", program: program) { machine, check, path in
+      let bytes = mixedBytes(4_000_000)
+      try bytes.write(to: URL(fileURLWithPath: path))
+
+      #expect(machine.read(path, from: 5, count: 1000) == bytes[5..<1005])
+
+      #expect(check.failure == nil, "\(String(describing: check.failure))")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, [0, 5])
+  func aReadOfAMissingFileIsAnAnswer(program: String, count: Int) throws {
+    try withRemoteShellTempFolder { folder in
+      let t = try TestShell.start(program)
+      defer { t.shell.close() }
+      let check = AnswerCheck()
+
+      #expect(SSHMachine(shell: { t.shell }, check: check).read(folder + "/none", from: 0, count: count) == nil)
+
+      #expect(check.failure == nil)
+    }
+  }
+
   /// `read` and `size` must refuse a FIFO before they open it. Opening one blocks the host's shell.
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func readAndSizeRefuseAFIFOWithoutBlocking(program: String) throws {
