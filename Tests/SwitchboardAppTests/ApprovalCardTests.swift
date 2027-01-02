@@ -67,9 +67,11 @@ final class InboxCard {
 
   private struct Pane: View {
     @EnvironmentObject var model: BoardModel
-    let id: String
+    /// Nil for the Inbox's current item.
+    let id: String?
 
     var body: some View {
+      let id = id ?? model.currentInboxItem
       if let session = model.allSessions.first(where: { $0.id == id }) {
         TriageDetail(session: session).id(id)
       } else {
@@ -78,7 +80,8 @@ final class InboxCard {
     }
   }
 
-  init(_ model: BoardModel, id: String, width: CGFloat = 700) {
+  /// The pane of session `id`, or without one the pane of the Inbox's current item, which follows the Inbox's focus.
+  init(_ model: BoardModel, id: String? = nil, width: CGFloat = 700) {
     self.model = model
     hosted = HostedView(
       Pane(id: id).environmentObject(model).inlineLinks(model)
@@ -159,10 +162,10 @@ private func sendCard(_ text: String = "Rebase on main.", id: Int64 = 7, session
   return card
 }
 
-private func questionCard(_ count: Int = 1) -> Card {
+private func questionCard(_ count: Int = 1, multiSelect: Bool = false) -> Card {
   let questions: [JSON] = (1...count).map {
     [
-      "question": .string("Which fruit \($0)?"), "header": .string("Fruit \($0)"), "multiSelect": false,
+      "question": .string("Which fruit \($0)?"), "header": .string("Fruit \($0)"), "multiSelect": .bool(multiSelect),
       "options": [["label": .string("apple \($0)")], ["label": .string("cherry \($0)")]],
     ]
   }
@@ -248,6 +251,45 @@ struct ApprovedText: Sendable {
       return frame.height >= fittedSize(of: Text(verbatim: text).font(font), offered: frame.width + 1).height - 1
     }
   }
+}
+
+/// A call's input, and the fields that the card's box leaves out, or nil when the box shows them all.
+struct CallInput: Sendable, CustomTestStringConvertible {
+  let testDescription: String
+  let tool: String
+  let input: [String: JSON]
+  var mode: String?
+  let other: [String: JSON]?
+
+  @MainActor var card: Card { callCard(tool, input, mode: mode) }
+
+  private static let prompts: JSON = [["tool": "Bash", "prompt": "run tests"]]
+
+  static let all = [
+    CallInput(
+      testDescription: "command and description", tool: "Bash",
+      input: ["command": "make all", "description": "Builds"], other: nil),
+    CallInput(
+      testDescription: "command beside a flag", tool: "Bash",
+      input: ["command": "make all", "description": "Builds", "dangerouslyDisableSandbox": true],
+      other: ["dangerouslyDisableSandbox": true]),
+    CallInput(
+      testDescription: "Write outside plan mode", tool: "Write", input: ["file_path": "/r/b.swift", "content": "b"],
+      other: nil),
+    CallInput(testDescription: "another tool", tool: "WebFetch", input: ["url": "https://example.com"], other: nil),
+    CallInput(
+      testDescription: "plan alone", tool: "ExitPlanMode", input: ["plan": .string(planText)], mode: "plan", other: nil),
+    CallInput(
+      testDescription: "plan beside allowed prompts", tool: "ExitPlanMode",
+      input: ["plan": .string(planText), "allowedPrompts": prompts], mode: "plan", other: ["allowedPrompts": prompts]),
+    CallInput(
+      testDescription: "plan file", tool: "Write", input: ["file_path": "/p/plan.md", "content": .string(planText)],
+      mode: "plan", other: ["file_path": "/p/plan.md"]),
+    // The box shows the whole input of a plan call without plan text.
+    CallInput(
+      testDescription: "plan without text", tool: "ExitPlanMode", input: ["plan": "", "allowedPrompts": prompts],
+      mode: "plan", other: nil),
+  ]
 }
 
 /// The input shapes that Risk 1 of the plan lists.
@@ -351,17 +393,17 @@ enum ApprovalShape: String, CaseIterable, CustomTestStringConvertible, Sendable 
     try expectWholeCalls(try shape.calls(), above: shape.answer, in: card)
   }
 
-  @Test func theInputBesideTheCommandShowsAboveTheButtons() throws {
-    let card = InboxCard(
-      held(callCard("Bash", ["command": "make all", "description": "Builds", "dangerouslyDisableSandbox": true])))
-    let other = JSON.object(["dangerouslyDisableSandbox": true]).prettyText
-
-    try expectWholeCalls([[ApprovedText(text: "make all"), ApprovedText(text: other)]], above: "Allow", in: card)
+  @Test(arguments: CallInput.all)
+  func otherInputHoldsEveryFieldThatTheBoxLeavesOut(_ call: CallInput) {
+    #expect(call.card.otherInput == call.other.map { JSON.object($0).prettyText })
   }
 
-  @Test func aCommandWithOnlyADescriptionHasNoOtherInput() {
-    #expect(callCard("Bash", ["command": "make all", "description": "Builds"]).otherInput == nil)
-    #expect(callCard("Write", ["file_path": "/r/b.swift", "content": "b"]).otherInput == nil)
+  @Test(arguments: CallInput.all.filter { $0.other != nil })
+  func theInputBesideTheBoxShowsAboveTheButtons(_ call: CallInput) throws {
+    let card = InboxCard(held(call.card))
+    let other = ApprovedText(text: try #require(call.card.otherInput))
+
+    try expectWholeCalls([[other]], above: "Allow", in: card)
   }
 
   /// The plan's raw input is the whole JSON, and it also shows above the buttons.
@@ -591,6 +633,82 @@ private let deny: [String: JSON] = ["behavior": "deny"]
     let answers = sent.value.filter { $0.op == "answer" }.map(\.args)
     #expect(answers.map { $0["card"] } == [7, 8])
     #expect(answers.allSatisfy { $0["behavior"] == .string(behavior) })
+  }
+
+  /// Send All sends every message in the pane, so each message and its recipients are above it.
+  @Test(arguments: [false, true])
+  func sendAllComesAfterEveryMessageThatItSends(ownCardIsACommand: Bool) throws {
+    let own = sendCard("Own text.")
+    let first = ownCardIsACommand ? held(callCard("Bash", ["command": "make all"]), own) : held(own)
+    let card = InboxCard(appliedModel([first, held(sendCard("Other text.", id: 8, session: "s2"))]), id: "s1")
+    let sendAll = try #require(card.elements.buttons("Send All").first?.frame)
+
+    for text in ["Own text.", "Other text."] {
+      #expect(try card.frame(of: text).minY >= sendAll.maxY - 1, "\(text) is not above Send All")
+    }
+    let targets = ["alpha", "bravo"].flatMap { card.reading($0) }.compactMap(\.frame)
+    #expect(targets.count == 4)
+    #expect(targets.allSatisfy { $0.minY >= sendAll.maxY - 1 })
+  }
+
+  @Test func oneProjectMessageHasNoSendAll() {
+    #expect(InboxCard(held(sendCard())).elements.buttons("Send All").isEmpty)
+  }
+
+  /// The options that a held question marks are the ones that Submit sends. Typed text is the answer in their place.
+  @Test(
+    arguments: [
+      ([], "", [], ""), (["apple 1"], "", ["apple 1"], "apple 1"), (["apple 1"], "  ", ["apple 1"], "apple 1"),
+      (["apple 1"], "a pear", [], "a pear"), ([], " a pear ", [], "a pear"),
+      (["apple 1", "cherry 1"], "", ["apple 1", "cherry 1"], "apple 1, cherry 1"),
+      (["apple 1", "cherry 1"], "a pear", [], "a pear"),
+    ] as [(Set<String>, String, Set<String>, String)])
+  func theMarkedOptionsAreTheOnesThatSubmitSends(
+    picks: Set<String>, typed: String, marked: Set<String>, answer: String
+  ) {
+    let question = questionCard().questions[0]
+
+    #expect(CardView.shownPicks(picks, typed: typed) == marked)
+    #expect(CardView.answer(to: question, picks: picks, typed: typed) == answer)
+  }
+
+  /// The pick shows again once the text is gone, because Submit would send it again.
+  @Test func typedTextTakesTheMarkFromThePickedOption() async throws {
+    let s = held(questionCard(2))
+    let model = appliedModel([s])
+    let draft = model.draft(for: s.cards[0])
+    let card = InboxCard(model, id: "s1")
+    func picked() -> Bool { card.elements.buttons("apple 1").first?.isSelected == true }
+
+    try await card.press("apple 1")
+    await settle { picked() }
+    #expect(picked())
+
+    draft.typed[0].text = "a pear"
+    await settle { !picked() }
+    #expect(!picked())
+
+    draft.typed[0].text = ""
+    await settle { picked() }
+    #expect(picked())
+  }
+
+  /// The typed text hides the marks of the earlier picks, so a click starts from no mark.
+  @Test(arguments: ["apple 1", "cherry 1"])
+  func aClickAfterTypedTextPicksOnlyThatOption(_ clicked: String) async throws {
+    let s = held(questionCard(multiSelect: true))
+    let model = appliedModel([s])
+    let draft = model.draft(for: s.cards[0])
+    let card = InboxCard(model, id: "s1")
+    try await card.press("apple 1")
+    await settle { draft.picks[0] == ["apple 1"] }
+    draft.typed[0].text = "a pear"
+
+    try await card.press(clicked)
+    await settle { draft.typed[0].text.isEmpty }
+
+    #expect(draft.typed[0].text == "")
+    #expect(draft.picks[0] == [clicked])
   }
 
   /// A question with one choice sends the typed text with its Send button, and the row comes after the options.

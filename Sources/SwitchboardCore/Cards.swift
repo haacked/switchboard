@@ -276,17 +276,21 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   }
 
   /// What the user approves: a Bash command, or the tool's whole input as
-  /// JSON. The summary cuts both short. `otherInput` has the rest of a call with a command.
+  /// JSON. The summary cuts both short. `otherInput` has the rest of a call with a command or a plan.
   public var details: String {
     if let command = input["command"]?.string { return command }
     return input.prettyText
   }
 
-  /// The input that `details` leaves out of a call with a `command`, as JSON, or nil when it leaves out none. It has
-  /// no description, which a card shows on its own line.
+  /// The input that a card's box leaves out, as JSON, or nil when it leaves out none. The box shows the plan alone of
+  /// a call that has one, and else the `command` alone of a call that has one. The result has no description, which a
+  /// card shows on its own line.
   public var otherInput: String? {
-    guard input["command"]?.string != nil, var fields = input.object else { return nil }
-    fields["command"] = nil
+    let plan = markdown == nil ? nil : Self.markdownField(tool, planMode: planMode)
+    guard let shown = plan ?? (input["command"]?.string == nil ? nil : "command"), var fields = input.object else {
+      return nil
+    }
+    fields[shown] = nil
     if input["description"]?.string != nil { fields["description"] = nil }
     return fields.isEmpty ? nil : JSON.object(fields).prettyText
   }

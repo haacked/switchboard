@@ -120,7 +120,7 @@ struct CardView: View {
       heading(
         placement == .terminals ? "Claude wants to use \(card.tool)" : card.permissionQuestion,
         description: card.claudesDescription)
-      ToolInputBox(text: card.details, markdown: card.markdown, maxHeight: 160)
+      ToolInputBox(text: card.details, markdown: card.markdown, maxHeight: 160).clickAnchor("card-command")
       if placement != .terminals, let other = card.otherInput {
         CaptionedSection(caption: "Other input") { Self.textBox(other, maxHeight: 80) }
       }
@@ -391,8 +391,9 @@ struct CardView: View {
       ForEach(Array(card.questions.enumerated()), id: \.offset) { i, q in
         VStack(alignment: .leading, spacing: 6) {
           questionText(q)
+          let picks = Self.shownPicks(draft.picks[i], typed: draft.typed[i].text)
           ForEach(q.options, id: \.label) { option in
-            let on = draft.picks[i]?.contains(option.label) == true
+            let on = picks.contains(option.label)
             Button {
               if oneClick {
                 model.answer(card, answers: [option.label])
@@ -439,7 +440,8 @@ struct CardView: View {
   }
 
   private func pick(_ i: Int, _ label: String, multiSelect: Bool) {
-    var picked = draft.picks[i] ?? []
+    // A click changes the marks that the card shows, and typed text hides the earlier picks.
+    var picked = Self.shownPicks(draft.picks[i], typed: draft.typed[i].text)
     if multiSelect {
       if picked.remove(label) == nil { picked.insert(label) }
     } else {
@@ -449,14 +451,20 @@ struct CardView: View {
     draft.typed[i].text = ""
   }
 
-  /// One answer per question: its typed text, or its picks in the options' order.
+  /// The picks that a question marks as selected: none while typed text is the answer in their place.
+  static func shownPicks(_ picks: Set<String>?, typed: String) -> Set<String> {
+    typed.isBlank ? picks ?? [] : []
+  }
+
+  /// A question's answer: its typed text, or its picks in the options' order.
+  static func answer(to question: Question, picks: Set<String>?, typed: String) -> String {
+    guard typed.isBlank else { return typed.trimmed }
+    let picked = shownPicks(picks, typed: typed)
+    return question.options.map(\.label).filter(picked.contains).joined(separator: ", ")
+  }
+
   private var answers: [String] {
-    card.questions.enumerated().map { i, q in
-      let typed = draft.typed[i].trimmed
-      if !typed.isEmpty { return typed }
-      let picked = draft.picks[i] ?? []
-      return q.options.map(\.label).filter(picked.contains).joined(separator: ", ")
-    }
+    card.questions.enumerated().map { i, q in Self.answer(to: q, picks: draft.picks[i], typed: draft.typed[i].text) }
   }
 }
 

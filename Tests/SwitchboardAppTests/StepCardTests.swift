@@ -264,6 +264,44 @@ extension InboxCard {
     #expect(card.elements.contains { $0.shows("Note 2") })
   }
 
+  /// The user closed the line over the first warning. Only a warning that it did not hold opens it again.
+  @Test(
+    arguments: [([.warning, .warning], true), ([.warning], false), ([.warning, .info], false)]
+      as [([Callout.Kind], Bool)])
+  func onlyANewWarningOpensTheLineThatTheUserClosed(_ later: [Callout.Kind], _ opens: Bool) async throws {
+    let model = appliedModel([asking(callouts: callouts([.warning]))])
+    let card = InboxCard(model, id: "a")
+    func shows(_ note: Int) -> Bool { card.elements.contains { $0.shows("Note \(note)") } }
+    let line = card.elements.first { $0.shows(StepNames.notes(1)) && $0.role != "AXStaticText" }
+    #expect(try #require(line).press())
+    await settle { !shows(1) }
+    try #require(!shows(1))
+
+    model.apply(.success([asking(callouts: callouts(later))]), followups: nil)
+    await settle { card.elements.contains { $0.shows(StepNames.notes(later.count)) } && shows(1) == opens }
+    await pause()
+
+    #expect(shows(1) == opens)
+  }
+
+  @Test(
+    arguments: [
+      ([], ["i1"], false), ([], ["w1"], true), (["w1"], ["w1"], false), (["w1"], ["w1", "w2"], true),
+      (["w1"], ["w2"], true), (["w1"], [], false), (["w1"], ["w1 new body"], true), (["i1"], ["i1", "i2"], false),
+      (["w1", "w2"], ["w2", "w1"], false), (["i1"], ["i1", "w1"], true),
+    ] as [([String], [String], Bool)])
+  func theLineOpensForAWarningThatItDidNotHold(_ before: [String], _ now: [String], _ opens: Bool) {
+    func callouts(_ names: [String]) -> [Callout] {
+      names.map { name in
+        let words = name.split(separator: " ", maxSplits: 1).map(String.init)
+        return Callout(
+          kind: name.hasPrefix("w") ? .warning : .info, title: words[0], body: words.count > 1 ? words[1] : "")
+      }
+    }
+
+    #expect(CalloutGroup.addsWarning(callouts(now), to: callouts(before)) == opens)
+  }
+
   @Test func aCardWithoutCalloutsHasNoLine() {
     #expect(!InboxCard(asking()).elements.contains { $0.shows("to read first") })
   }
@@ -599,6 +637,30 @@ extension InboxCard {
     #expect(InboxCard(model, id: "a").elements.contains { $0.shows("Your answer: Neither") })
   }
 
+  @Test(
+    arguments: [
+      (nil, "", []), (nil, "Monthly", ["Press Return to use this answer"]), ("Weekly", "", ["Your answer: Weekly"]),
+      ("Weekly", "  ", ["Your answer: Weekly"]),
+      ("Weekly", "Monthly", ["Your answer: Weekly", "Press Return to use the typed text instead"]),
+    ] as [(String?, String, [String])])
+  func theRowNamesTheAnswerThatSbdHoldsAndWhatReturnDoes(_ answered: String?, _ text: String, _ notes: [String]) {
+    #expect(OtherAnswer.notes(answered: answered, text: text) == notes)
+  }
+
+  /// Next and Submit use the answer that sbd holds, so it stays on the row while other text is unsent.
+  @Test func unsentTextLeavesTheAnswerThatSbdHoldsOnTheRow() async throws {
+    let model = appliedModel([asking(answers: [DecisionAnswer(number: 1, text: "Weekly")])])
+    model.setDecisionStep(.decision(1), session: "a", ref: "session:1")
+    let card = InboxCard(model, id: "a")
+
+    try card.type("Monthly", into: StepNames.typedAnswer)
+    await settle { card.shows(OtherAnswer.pressReturnToReplace) }
+
+    #expect(card.shows("Your answer: Weekly"))
+    #expect(card.shows(OtherAnswer.pressReturnToReplace))
+    #expect(!card.shows(StepNames.pressReturn))
+  }
+
   /// Leftover text could replace an option that the user picked, so only Return and Answer send it.
   @Test(arguments: ["Next", "step", "Submit"])
   func anythingElseLeavesTheTextUnsent(_ action: String) async throws {
@@ -751,7 +813,12 @@ enum UnsentField: String, CaseIterable, CustomTestStringConvertible, Sendable {
       sent.append(op, args)
       throw Refusal(description: "the list changed")
     }
-    var card = InboxCard(model, id: "a")
+    if path == .itemChange {
+      model.apply(.success([s, needsItem("b")]), followups: nil)
+      model.inboxFocus = "a"
+    }
+    // The pane follows the Inbox's focus, as the Inbox does.
+    var card = InboxCard(model)
     if field == .ask { try await card.openAskField() }
     try card.type("Why not B?", into: placeholder(field))
 
@@ -760,14 +827,17 @@ enum UnsentField: String, CaseIterable, CustomTestStringConvertible, Sendable {
       try await card.goTo("Limit")
       try await card.goTo("Counters")
     case .itemChange:
-      // The Inbox draws the pane again for the item that the user comes back to.
-      card = InboxCard(model, id: "a")
+      model.inboxFocus = "b"
+      await settle { card.field(placeholder(field)) == nil && card.question("Counters").isEmpty }
+      try #require(card.field(placeholder(field)) == nil && card.question("Counters").isEmpty)
+      model.inboxFocus = "a"
+      await card.waitForQuestion("Counters")
     case .restart:
       await settle {
         (try? String(contentsOfFile: "\(folder)/drafts.json", encoding: .utf8))?.contains("Why not B?") == true
       }
       model = launched(folder, s)
-      card = InboxCard(model, id: "a")
+      card = InboxCard(model)
     case .refusedSend:
       try await card.press(
         field == .ask ? StepNames.askSession("Counters") : StepNames.answer("Counters"))

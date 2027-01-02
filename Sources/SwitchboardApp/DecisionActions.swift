@@ -46,6 +46,31 @@ struct DecisionActions {
     model.answerDecision(session, ref: list.ref, number: decision.number, .skip)
   }
 
+  /// Runs the action of a key pressed in a view of the step that has the keyboard focus. It leaves the key alone when
+  /// it has no action, and when the action is Submit and `submit` is nil.
+  func handle(
+    _ press: KeyPress, focus: FocusState<DecisionFocus?>.Binding, openAsk: () -> Void, submit: (() -> Void)?
+  ) -> KeyPress.Result {
+    guard
+      let action = DecisionSteps.keyAction(
+        press.key, modifiers: press.modifiers, onReview: current == .review, options: decision?.options.count ?? 0,
+        focus: focus.wrappedValue)
+    else { return .ignored }
+    switch action {
+    case .next: step = steps.next(from: current)
+    case .previous: step = steps.previous(from: current)
+    case .review: step = .review
+    case .pick(let n): pick(n)
+    case .focusOther: focus.wrappedValue = .other
+    case .focusAsk: openAsk()
+    case .skip: skip()
+    case .submit:
+      guard let submit else { return .ignored }
+      submit()
+    }
+    return .handled
+  }
+
   /// Sends the answers. `confirmStale` asks the user first when the session replied since the decisions.
   func submit(confirmStale: () -> Void) {
     guard list.message != nil, list.pendingAskReason == nil else { return }

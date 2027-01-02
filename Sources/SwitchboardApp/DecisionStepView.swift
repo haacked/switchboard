@@ -27,7 +27,6 @@ struct DecisionStepView: View {
   @State private var finishingFirst = false
 
   private var actions: DecisionActions { DecisionActions(model: model, session: session.id, list: list, step: $step) }
-  private var steps: DecisionSteps { actions.steps }
   private var current: DecisionStep { actions.current }
   private var decision: PendingDecision? { actions.decision }
   /// Why sbd refuses an answer, Submit, or Discard now, or nil.
@@ -66,22 +65,7 @@ struct DecisionStepView: View {
   // MARK: Keys
 
   private func handle(_ press: KeyPress) -> KeyPress.Result {
-    guard
-      let action = DecisionSteps.keyAction(
-        press.key, modifiers: press.modifiers, onReview: current == .review, options: decision?.options.count ?? 0,
-        focus: focus.wrappedValue)
-    else { return .ignored }
-    switch action {
-    case .next: step = steps.next(from: current)
-    case .previous: step = steps.previous(from: current)
-    case .review: step = .review
-    case .pick(let n): actions.pick(n)
-    case .focusOther: focus.wrappedValue = .other
-    case .focusAsk: openAsk()
-    case .skip: actions.skip()
-    case .submit: submit()
-    }
-    return .handled
+    actions.handle(press, focus: focus, openAsk: openAsk, submit: submit)
   }
 
   // MARK: One decision
@@ -576,23 +560,28 @@ struct OtherAnswer: View {
   @ObservedObject var draft: MessageField.Draft
   var focus: FocusState<DecisionFocus?>.Binding
 
-  /// Text that sbd doesn't hold yet must not read as an answer.
-  static func note(answered: String?, text: String) -> String? {
-    text.isBlank ? answered.map { "Your answer: \($0)" } : "Press Return to use this answer"
+  static let pressReturn = "Press Return to use this answer"
+  static let pressReturnToReplace = "Press Return to use the typed text instead"
+
+  /// The answer that sbd holds, which the badge stands for, and what Return does with text that sbd doesn't hold yet.
+  /// That text must not read as an answer.
+  static func notes(answered: String?, text: String) -> [String] {
+    let hint = text.isBlank ? nil : answered == nil ? pressReturn : pressReturnToReplace
+    return [answered.map { "Your answer: \($0)" }, hint].compactMap(\.self)
   }
 
   var body: some View {
-    let note = Self.note(answered: answered, text: draft.text)
+    let notes = Self.notes(answered: answered, text: draft.text)
     TypedAnswerRow(
       mark: .number(decision.options.count + 1, on: answered != nil, checkbox: false), ticked: answered != nil,
-      note: note, focus: { focus.wrappedValue = .other }
+      notes: notes, focus: { focus.wrappedValue = .other }
     ) {
       TextField(TypedAnswer.prompt, text: $draft.text, axis: .vertical)
         .focused(focus, equals: .other)
         .sendsOnReturn(send)
         .onExitCommand { focus.wrappedValue = .steps }
         .accessibilityLabel("Your own answer to \(decision.header)")
-        .accessibilityHint(note ?? "")
+        .accessibilityHint(notes.joined(separator: ". "))
       if !draft.text.isBlank {
         Button("Answer", action: send)
           .disabled(disabledReason != nil || model.deciding.contains("\(session)/\(decision.number)"))

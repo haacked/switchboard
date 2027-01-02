@@ -11,6 +11,8 @@ struct DecisionCard: View {
   @Binding var step: DecisionStep?
   var decisionFocus: FocusState<DecisionFocus?>.Binding
   let openAsk: () -> Void
+  /// The reply that the card's link opens in the side panel, or nil for no link.
+  let replyPanel: ReplyPanel?
 
   static let rowSpacing: CGFloat = 14
 
@@ -19,7 +21,6 @@ struct DecisionCard: View {
     let held = Self.heldDrafts(item, listOpen: list != nil)
     let reply = Self.summaryReply(of: item, on: session, model: model)
     let cards = Self.cards(of: item, on: session, all: model.sessions)
-    let replyPanel = Self.replyPanel(of: item, on: session, model: model)
     VStack(alignment: .leading, spacing: Self.rowSpacing) {
       // The item's own card has a heading, and it draws the summary and the link under it.
       if cards.own == nil {
@@ -157,10 +158,21 @@ struct DecisionCard: View {
     return item.source == .fallback && item.summary.isEmpty && item.options.isEmpty
   }
 
-  /// The reply that the card's link opens in the side panel, or nil for a session that has no reply and never ran.
-  static func replyPanel(of item: TriageItem, on session: SessionSummary, model: BoardModel) -> ReplyPanel? {
+  /// Whether the side panel can hold a part for the session: its reply, the steps of a claude that ran, a PR that sbd
+  /// read late, or the recent events. Only the panel shows the last two.
+  static func hasReplyPanel(_ reply: ReplyPresentation, session: SessionSummary, showsRecentEvents: Bool) -> Bool {
+    reply != .none || (session.runsClaude && !session.waitsToStart) || session.pr?.lateRead != nil
+      || showsRecentEvents
+  }
+
+  /// The reply that the card's link opens in the side panel, or nil when the panel would be empty.
+  static func replyPanel(
+    of item: TriageItem, on session: SessionSummary, model: BoardModel, showsRecentEvents: Bool
+  ) -> ReplyPanel? {
     let reply = summaryReply(of: item, on: session, model: model)
-    guard reply.presentation != .none || (session.runsClaude && !session.waitsToStart) else { return nil }
+    guard hasReplyPanel(reply.presentation, session: session, showsRecentEvents: showsRecentEvents) else {
+      return nil
+    }
     return ReplyPanel(ref: item.ref, reply)
   }
 
@@ -198,7 +210,6 @@ struct DecisionCard: View {
       MergeBatch(sessions: session.readyToMergeSessions(all: model.sessions))
     }
     if item.source == .card {
-      GroupMessageBatch(cards: ([cards.own].compactMap { $0 } + cards.others).filter { $0.kind == .send })
       if let own = cards.own {
         let lead = CardLead(
           summary: own.repeatsSummary ? "" : item.summary, callouts: item.callouts, linkTitle: link)
@@ -206,6 +217,8 @@ struct DecisionCard: View {
         Divider().surfaceLine()
       }
       ForEach(cards.others) { CardView(card: $0, draft: model.draft(for: $0), placement: .inboxOther) }
+      // Send All sends every message, so it comes after all of them.
+      GroupMessageBatch(cards: ([cards.own].compactMap { $0 } + cards.others).filter { $0.kind == .send })
     } else if !item.options.isEmpty {
       OptionList(
         session: session, item: item, indices: Self.actionOptionIndices(item),
@@ -299,7 +312,13 @@ struct CalloutGroup: View {
     _open = State(initialValue: Self.startsOpen(callouts))
   }
 
-  static func startsOpen(_ callouts: [Callout]) -> Bool { callouts.contains { $0.kind == .warning } }
+  static func startsOpen(_ callouts: [Callout]) -> Bool { addsWarning(callouts, to: []) }
+
+  /// Whether `callouts` hold a warning that `before` lacks. sbd builds the callouts again on each refresh, so they
+  /// compare by their text.
+  static func addsWarning(_ callouts: [Callout], to before: [Callout]) -> Bool {
+    callouts.contains { $0.kind == .warning && !before.contains($0) }
+  }
 
   static func title(_ count: Int) -> String { "\(count) note\(count == 1 ? "" : "s") to read first" }
 
@@ -310,7 +329,7 @@ struct CalloutGroup: View {
       Text(Self.title(callouts.count)).secondaryText()
     }
     .font(TypeScale.body.font)
-    .onChange(of: Self.startsOpen(callouts)) { _, warns in if warns { open = true } }
+    .onChange(of: callouts) { before, now in if Self.addsWarning(now, to: before) { open = true } }
   }
 }
 

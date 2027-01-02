@@ -144,14 +144,49 @@ enum ReplyClosing: CaseIterable, Sendable {
     for old in ["Read full reply", "Details", "More from the reply"] { #expect(!card.shows(old), "\(old)") }
   }
 
-  @Test(arguments: ["docket row", "unstarted follow-up"])
-  func aSessionWithoutAReplyOrStepsHasNoLink(_ kind: String) {
+  /// A session that has no reply and ran no claude. Only the panel shows a PR's late read and the recent events.
+  private func quiet(_ kind: String, lateRead: Bool = false) -> SessionSummary {
     var s = replySession(reply: nil)
     if kind == "docket row" { s.cwd = "" } else { s.followup = Followup(prompt: "p") }
-    let card = InboxCard(s)
+    s.pr?.lateRead = lateRead ? 1 : nil
+    return s
+  }
+
+  @Test(arguments: ["docket row", "unstarted follow-up"])
+  func aSessionWithNothingForThePanelHasNoLink(_ kind: String) {
+    let card = InboxCard(quiet(kind))
 
     #expect(card.shows("It counts retries."))
     #expect(ReplyNames.links.allSatisfy { card.elements.buttons($0).isEmpty })
+  }
+
+  @Test(
+    arguments: ["docket row", "unstarted follow-up"],
+    [(false, false), (true, false), (false, true), (true, true)])
+  func theLinkShowsWheneverThePanelCanHoldAPart(_ kind: String, _ holds: (lateRead: Bool, events: Bool)) throws {
+    let s = quiet(kind, lateRead: holds.lateRead)
+    try #require((s.pr?.lateRead != nil) == holds.lateRead)
+    let shows = { DecisionCard.hasReplyPanel($0, session: $1, showsRecentEvents: holds.events) }
+
+    #expect(shows(.none, s) == (holds.lateRead || holds.events))
+    #expect(shows(.collapsed, s))
+    #expect(shows(.none, replySession(reply: nil)))
+  }
+
+  /// The link of a session that ran no claude opens what only the panel shows.
+  @Test(arguments: ["docket row", "unstarted follow-up"], [ReplyPart.pullRequest, .recentEvents])
+  func aSessionWithoutClaudeOpensThePanelsOwnParts(_ kind: String, _ part: ReplyPart) async throws {
+    let s = quiet(kind, lateRead: part == .pullRequest)
+    let settings = part == .recentEvents ? ["showsRecentEvents": true] : [:]
+    try await withStage(.inboxCard, session: s, stored: settings) { stage in
+      stage.model.recentEvents["s1"] = [Event(session: "s1", t: 1, kind: "coupon_event")]
+      try await stage.press(ReplyNames.stepsLink)
+      let shows = part == .pullRequest ? try #require(s.pr?.lateReadText()) : "coupon_event"
+      await settle { stage.elements.contains { $0.shows(shows) } }
+
+      #expect(stage.openReply == "s1")
+      #expect(stage.elements.contains { $0.shows(shows) })
+    }
   }
 
   @Test(arguments: [false, true])
@@ -312,7 +347,9 @@ enum ReplyEscapeFrom: CaseIterable, Sendable {
 @Suite struct ReplyPanelEscape {
   private func list() -> [PendingDecision] { [1, 2, 3].map(yesNoDecision) }
 
-  /// The first press closes only the reply. The field keeps its text, and the next press reaches it.
+  /// The first press closes only the reply, and the field keeps its text. The key monitor leaves the next press to
+  /// AppKit. A hidden window gives no key to a field, so the `card` check of `bin/test-gui` presses Escape twice with
+  /// the question field open and checks that the second press closes the field.
   @Test(arguments: [false, true], ReplyEscapeFrom.allCases)
   func onePressClosesOnlyTheReply(wide: Bool, _ from: ReplyEscapeFrom) async throws {
     try await withReply(ReplyPanelPlace(wide: wide, stored: nil), session: replySession(decisions: list())) { stage in

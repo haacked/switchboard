@@ -158,7 +158,7 @@ enum TypedAnswer {
 struct TypedAnswerRow<Field: View>: View {
   let mark: OptionCardLabel.Mark
   let ticked: Bool
-  var note: String?
+  var notes: [String] = []
   let focus: () -> Void
   @ViewBuilder let field: Field
 
@@ -170,7 +170,7 @@ struct TypedAnswerRow<Field: View>: View {
           HStack(alignment: .firstTextBaseline) { field }
             .textFieldStyle(.plain)
             .font(mark.isNumber ? TypeScale.summary.font : nil)
-          if let note { InlineText(plain: note, links: false).secondaryCaption() }
+          ForEach(notes, id: \.self) { InlineText(plain: $0, links: false).secondaryCaption() }
         }
       }
     }

@@ -100,7 +100,9 @@ struct CardDetails: View {
   @State private var scrollsToNewestStep = false
   @Environment(\.detailScroll) private var detailScroll
   /// A debug setting with no menu item: `defaults write <bundle id> showsRecentEvents -bool true`.
-  @AppStorage("showsRecentEvents") private var showsRecentEvents = false
+  @AppStorage(Self.recentEventsKey) private var showsRecentEvents = false
+
+  static let recentEventsKey = "showsRecentEvents"
 
   static let empty = "No reply or steps to show."
 
@@ -187,6 +189,7 @@ struct CardDetails: View {
         switch part {
         case .reply:
           MarkdownView(text: leadingReply ?? "").environment(\.markdownQuoteCopy, true)
+            .clickAnchor("session-reply-text")
         case .transcript:
           if let context { transcript(context, title: context.anchored ? "Transcript" : "Latest steps") }
         case .latestSteps:

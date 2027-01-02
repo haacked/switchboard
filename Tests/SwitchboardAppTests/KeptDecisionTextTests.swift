@@ -357,7 +357,8 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
         DecisionStepView(
           session: s, list: s.shownDecisions!, step: .constant(.decision(2)),
           focus: FocusState<DecisionFocus?>().projectedValue, openAsk: {})
-        DecisionStepBar(session: s, list: s.shownDecisions!, step: .constant(.decision(2)), openAsk: {})
+        DecisionStepBar(
+          session: s, list: s.shownDecisions!, step: .constant(.decision(2)), openAsk: {})
       }
       .environmentObject(model).frame(width: 700))
     model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "Call it task"

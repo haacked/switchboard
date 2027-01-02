@@ -7,6 +7,7 @@ struct TriageDetail: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   @AppStorage(SidePanel.inboxKey) private var showsPanelBeside = false
+  @AppStorage(CardDetails.recentEventsKey) private var showsRecentEvents = false
   /// The step view, the step bar, and the ask field share one focus, because they are in different parts of the pane.
   @FocusState private var decisionFocus: DecisionFocus?
   /// Set while the ask field opens because the user asked for it.
@@ -58,7 +59,9 @@ struct TriageDetail: View {
   }
 
   private var replyPanel: ReplyPanel? {
-    session.shownItem.flatMap { DecisionCard.replyPanel(of: $0, on: session, model: model) }
+    session.shownItem.flatMap {
+      DecisionCard.replyPanel(of: $0, on: session, model: model, showsRecentEvents: showsRecentEvents)
+    }
   }
 
   /// The decision card, and under it the step bar and the message field.
@@ -80,7 +83,9 @@ struct TriageDetail: View {
               .secondaryCaption()
           }
           PauseBanner(session: session)
-          DecisionCard(session: session, item: item, step: step, decisionFocus: $decisionFocus, openAsk: openAsk)
+          DecisionCard(
+            session: session, item: item, step: step, decisionFocus: $decisionFocus, openAsk: openAsk,
+            replyPanel: replyPanel)
         case .noItem:
           working
           reply
@@ -93,7 +98,9 @@ struct TriageDetail: View {
     }
     if let list = session.stepList {
       Divider().surfaceLine()
-      DecisionStepBar(session: session, list: list, step: step, openAsk: openAsk).inboxColumn()
+      DecisionStepBar(session: session, list: list, step: step, openAsk: openAsk)
+        .inboxColumn()
+        .onKeyPress(phases: .down) { pressed($0, in: list) }
     }
     Divider().surfaceLine()
     if let list = session.stepList, let decision = decision(of: list),
@@ -107,6 +114,7 @@ struct TriageDetail: View {
       .id("\(list.ref)/\(decision.number)")
       .inboxColumn()
       .padding(.vertical, 8)
+      .onKeyPress(phases: .down) { pressed($0, in: list) }
     } else if session.waitsToStart {
       // A follow-up has no claude to message yet.
       StartButton(session: session).padding(8)
@@ -118,6 +126,13 @@ struct TriageDetail: View {
         .inboxColumn()
         .padding(.vertical, 8)
     }
+  }
+
+  /// Handles a decision key while a button under the card has the keyboard focus, because the step view gets no key
+  /// then. Submit has its own shortcut.
+  private func pressed(_ press: KeyPress, in list: DecisionList) -> KeyPress.Result {
+    DecisionActions(model: model, session: session.id, list: list, step: step)
+      .handle(press, focus: $decisionFocus, openAsk: openAsk, submit: nil)
   }
 
   private func decision(of list: DecisionList) -> PendingDecision? {
