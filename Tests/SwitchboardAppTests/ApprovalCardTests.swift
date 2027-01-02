@@ -493,8 +493,10 @@ enum ApprovalShape: String, CaseIterable, CustomTestStringConvertible, Sendable 
     #expect(shown.first?.isHeading == true)
     #expect(shown.first?.isLargerThanAName == true)
     let others = card.elements.filter {
-      // The element of a script's command covers its box's padding too, so its height is not the text's.
-      $0.label != heading && $0.shownValue != heading && $0.shownValue?.hasPrefix("bin/sync") != true
+      // The element of a script's command covers its box's padding too, so its height is not the text's. macOS 26 gives
+      // the command only in the label.
+      $0.label != heading && $0.shownValue != heading && !$0.label.contains("bin/sync")
+        && $0.shownValue?.contains("bin/sync") != true
     }
     #expect(others.filter(\.isLargerThanAName).map { $0.shownValue ?? $0.label } == [])
   }
