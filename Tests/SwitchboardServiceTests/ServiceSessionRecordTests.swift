@@ -55,12 +55,15 @@ extension Event {
 
   /// The transcript's reply, which sbd reads 5 ms after the session's last activity at `t`. `transcript` is the
   /// time of the transcript's last activity.
-  fileprivate static func read(_ kind: String, _ text: String?, at t: Int64, transcript: Int64? = nil) -> Event {
+  fileprivate static func read(
+    _ kind: String, _ text: String?, at t: Int64, transcript: Int64? = nil, repeated: Bool = false
+  ) -> Event {
     Event(
       session: "s1", t: t + 5, kind: kind,
       data: [
         "lastReply": text.map(JSON.string) ?? .null, "lastActivity": .number(Double(t)),
         "transcriptActivity": transcript.map { .number(Double($0)) } ?? .null,
+        SessionFacts.repeatedReplyKey: .bool(repeated),
       ])
   }
 }
@@ -232,6 +235,18 @@ private func work(_ id: String = id, group: SessionGroup? = nil, byHand: Bool = 
         (
           [.stop("A\n", at: 10), .read("reconciled", "A", at: 20)],
           [.init(t: 10, text: "A\n")]
+        )),
+      Named(
+        "a new reply with the text of the Stop",
+        (
+          [.stop("A", at: 10), .read("reconciled", "A", at: 20, repeated: true)],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop, and then its own Stop",
+        (
+          [.stop("A", at: 10), .read("reconciled", "A", at: 20, repeated: true), .stop("A", at: 30)],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
         )),
       Named(
         "a Stop that comes late",

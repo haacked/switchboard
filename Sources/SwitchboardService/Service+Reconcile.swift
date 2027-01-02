@@ -360,6 +360,8 @@ extension Service {
   /// What sbd held of a session's last reply when a read of its transcript began. The read runs off the state queue,
   /// so sbd can record a Stop before it applies the read.
   struct KnownReply {
+    /// The id of the conversation whose transcript sbd reads.
+    var conversation: String
     var facts: Box<SessionFacts>
     /// `Entry.replies` at that time.
     var replies: Int
@@ -388,7 +390,7 @@ extension Service {
 
   /// It runs on the state queue.
   func knownReply(_ e: Entry) -> KnownReply {
-    var known = KnownReply(facts: Box(e.facts), replies: e.replies)
+    var known = KnownReply(conversation: e.session.claudeSessionId, facts: Box(e.facts), replies: e.replies)
     if e.facts.sessionSummary != nil, let card = try? store.event(id: e.facts.sessionSummaryId) {
       known.card = (card.id, card.t)
     }
@@ -446,28 +448,44 @@ extension Service {
   /// the tail's time is compared with the session's last activity besides them. `endedCard` is the id that
   /// `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. `known` is what sbd held when
   /// the read began, and the tail's reply is ignored when `isOvertaken` says so. So is a reply for which
-  /// `replyPredatesNewestPrompt` is true. It runs on the state queue.
+  /// `replyFollowsNewestPrompt` is false. The whole tail is ignored when the session moved to another conversation after
+  /// the read began, as after a `/resume` in the pane.
+  ///
+  /// A reply can have the same text as the last one that sbd read. It is a new reply when a prompt has no reply yet, no
+  /// turn runs, and `replyFollowsNewestPrompt` is true. The event then has `SessionFacts.repeatedReplyKey`, because the
+  /// facts can't tell it from the old reply. It runs on the state queue.
   func applyTail(
     _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil,
     known: KnownReply? = nil
   ) {
     guard let e = entries[id] else { return }
+    if let known, known.conversation != e.session.claudeSessionId { return }
     var tail = tail
     if let known, isOvertaken(tail, known, e, offset: offset) { tail.lastReply = nil }
-    if let reply = tail.lastReply, !e.facts.hasRead(reply), replyPredatesNewestPrompt(tail, of: id) {
-      tail.lastReply = nil
+    var isNew = false
+    var repeated = false
+    if let reply = tail.lastReply {
+      if e.facts.hasRead(reply) {
+        repeated =
+          e.facts.promptSinceReply && !e.facts.turnRunning && replyFollowsNewestPrompt(tail, of: id) == true
+        isNew = repeated
+      } else if replyFollowsNewestPrompt(tail, of: id) == false {
+        tail.lastReply = nil
+      } else {
+        isNew = true
+      }
     }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
     let newer = activity - e.facts.lastActivityBesidesAck > quietMs
-    let differs = tail.lastReply.map { !e.facts.hasRead($0) } ?? false
-    guard newer || (differs && !e.facts.turnRunning) else { return }
+    guard newer || (isNew && !e.facts.turnRunning) else { return }
     var data: [String: JSON] = [
       "lastReply": (tail.lastReply ?? e.facts.lastReply).map(JSON.string) ?? .null,
       "lastActivity": .number(Double(max(before, activity))),
       "transcriptActivity": .number(Double(activity)),
     ]
-    if differs, let endedCard { data[Triage.endedCardKey] = .number(Double(endedCard)) }
+    if repeated { data[SessionFacts.repeatedReplyKey] = true }
+    if isNew, let endedCard { data[Triage.endedCardKey] = .number(Double(endedCard)) }
     record(id, "reconciled", .object(data))
   }
 

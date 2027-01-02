@@ -47,9 +47,15 @@ private let id = "s1"
     func idle() { record("idle") }
 
     /// Reads a transcript whose last reply claude wrote `clock` ms after `start`.
-    func applyTail(_ reply: String, clock: Int64) {
-      let tail = TranscriptTail(lastReply: reply, lastReplyAt: start + clock, lastActivity: nowMs() + 60_000)
-      service.queue.sync { service.applyTail(tail, to: id, offset: 0) }
+    func applyTail(_ reply: String, clock: Int64?, known: Service.KnownReply? = nil) {
+      let tail = TranscriptTail(
+        lastReply: reply, lastReplyAt: clock.map { start + $0 }, lastActivity: nowMs() + 60_000)
+      service.queue.sync { service.applyTail(tail, to: id, offset: 0, known: known) }
+    }
+
+    /// What sbd holds when it starts to read the transcript.
+    func startRead() throws -> Service.KnownReply {
+      try onQueue(service) { service.knownReply(try #require(service.entries[id])) }
     }
 
     /// What a restarted sbd reads from the log.
@@ -271,6 +277,108 @@ private let id = "s1"
       #expect(try b.facts().lastReply == "From last week.")
     }
   }
+
+  // MARK: A reply with the text of the one before it
+
+  /// Claude answers a later prompt with the text of its last reply, and that Stop is lost (#1417).
+  @Test(arguments: ["OK", "Should I merge?"])
+  func aRepeatedReplyAnswersTheNewerPrompt(_ reply: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p1", clock: 0)
+      try b.stop(reply + "\n", "p1", clock: 1_000)
+      let first = try b.facts().lastReplyEvent
+      try b.prompt("Now the docs.", "p2", clock: 30_000)
+      b.idle()
+
+      b.applyTail(reply, clock: 35_000)
+      b.applyTail(reply, clock: 35_000)
+
+      let facts = try b.facts()
+      #expect(!facts.promptSinceReply)
+      #expect(facts.lastReplyEvent != first)
+      #expect(facts.lastReply == reply)
+      #expect((facts.lastAsk?.value.stop == facts.lastReplyEvent) == (reply != "OK"))
+      let marked = try b.events("reconciled").filter { $0.data[SessionFacts.repeatedReplyKey]?.bool == true }
+      #expect(marked.map(\.id) == [facts.lastReplyEvent])
+      let replayed = try b.replayed()
+      #expect(!replayed.promptSinceReply)
+      #expect(replayed.lastReplyEvent == facts.lastReplyEvent)
+      #expect(replayed.lastAsk == facts.lastAsk)
+    }
+  }
+
+  @Test(arguments: [1_000, 29_999, nil] as [Int64?])
+  func theOldReplyIsNoReplyToTheNewerPrompt(_ written: Int64?) throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+
+      b.applyTail("Should I merge?", clock: written)
+
+      #expect(try b.facts().promptSinceReply)
+      #expect(try b.replayed().promptSinceReply)
+    }
+  }
+
+  @Test func aRepeatedReplyOfAnotherConversationIsNoReplyToThePrompt() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-older"], clock: 40_000)
+
+      b.applyTail("Should I merge?", clock: 45_000)
+
+      #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  /// The text can come from the middle of the turn, so it counts only once the turn ended.
+  @Test func aRepeatedReplyCountsOnceTheTurnEnded() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+
+      b.applyTail("Should I merge?", clock: 35_000)
+      #expect(try b.facts().promptSinceReply)
+
+      b.idle()
+      b.applyTail("Should I merge?", clock: 35_000)
+      #expect(try !b.facts().promptSinceReply)
+    }
+  }
+
+  // MARK: A `/resume` during the read of the transcript
+
+  @Test func aReadOfTheConversationBeforeAResumeChangesNothing() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      let known = try b.startRead()
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-other"], clock: 40_000)
+      let before = try b.facts()
+
+      b.applyTail("Yes, it is ready.", clock: 35_000, known: known)
+
+      #expect(try b.events("reconciled").isEmpty)
+      let after = try b.facts()
+      #expect(after.lastReply == before.lastReply)
+      #expect(after.lastActivity == before.lastActivity)
+    }
+  }
+
+  @Test func aReadOfTheSameConversationCountsAfterAResumeOfIt() throws {
+    try withSession { b in
+      try b.askThenFollowUp()
+      b.idle()
+      let known = try b.startRead()
+      try b.hook("SessionStart", ["source": "resume"], clock: 40_000)
+
+      b.applyTail("Yes, it is ready.", clock: 35_000, known: known)
+
+      #expect(try b.facts().lastReply == "Yes, it is ready.")
+    }
+  }
+
+  // MARK: A late end of a conversation
 
   /// A `/clear` or a relaunch starts another conversation, whose prompt can arrive before the end of the older one.
   @Test(arguments: ["clear", "other"])

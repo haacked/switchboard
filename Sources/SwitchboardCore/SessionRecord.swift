@@ -150,9 +150,9 @@ extension SessionRecord {
         continue
       }
       // The transcript can repeat the reply of the Stop beside it, without the whitespace around it. Two Stops with
-      // the same text are two replies.
+      // the same text are two replies. So is text that sbd found to be a new reply.
       let repeats = !(isStop && lastIsStop) && found.last.map { trimmed($0.text) == trimmed(reply.text) } ?? false
-      if repeats && !isStop { continue }
+      if repeats, !isStop, event.data[SessionFacts.repeatedReplyKey]?.bool != true { continue }
       if isStop && (repeats || lastIsMidTurn) { found.removeLast() }
       found.append(reply)
       lastIsStop = isStop

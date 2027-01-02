@@ -341,21 +341,21 @@ extension Service {
     return turn == nil || turn != prompt.data["prompt_id"]?.string
   }
 
-  /// Whether the host wrote the tail's reply before the newest main prompt ran, so it can't be the reply to that prompt.
-  /// The transcript still ends with that text when no later turn wrote any. Both times come from the host's own clock.
-  /// A prompt of another conversation says nothing about this transcript, as after a `/resume` in the pane. A reply
-  /// without a time counts as new. A failed read of the log counts as true, so the prompt stays unanswered. It runs on
-  /// the state queue.
-  func replyPredatesNewestPrompt(_ tail: TranscriptTail, of id: String) -> Bool {
-    guard let session = entries[id]?.session, session.host != nil, let written = tail.lastReplyAt else { return false }
+  /// Whether the host wrote the tail's reply at or after the time that the newest main prompt ran. False means that it
+  /// can't be the reply to that prompt: the transcript still ends with that text when no later turn wrote any. Both
+  /// times come from the host's own clock. It is nil when sbd can't tell, as for a reply without a time. A prompt of
+  /// another conversation says nothing about this transcript, as after a `/resume` in the pane. A failed read of the log
+  /// counts as false, so the prompt stays unanswered. It runs on the state queue.
+  func replyFollowsNewestPrompt(_ tail: TranscriptTail, of id: String) -> Bool? {
+    guard let session = entries[id]?.session, session.host != nil, let written = tail.lastReplyAt else { return nil }
     do {
       guard let prompt = try newestMainPrompt(id),
         prompt.data["session_id"]?.string == session.claudeSessionId,
         let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init)
-      else { return false }
-      return written < asked.ms
+      else { return nil }
+      return written >= asked.ms
     } catch {
-      return true
+      return false
     }
   }
 
