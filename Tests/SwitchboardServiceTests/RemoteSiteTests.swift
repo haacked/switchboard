@@ -332,8 +332,9 @@ private func miniHost(_ extra: [String: JSON] = [:]) throws -> HostConfig {
 /// with the status in the home's `script-status` file, or runs until a signal ends it while the home's
 /// `script-hangs` file exists, and runs `/bin/sh` otherwise. The host's shell also finds `box-bin/sleep`, which
 /// ends after 0.2 s while the home's `short-timeouts` file exists, so a command's timeout ends it then. The
-/// scripts that look in a folder answer that it is missing while the home's `no-folders` file exists. The host's shell is then two
-/// processes, and killing the master does not close the connection, so a test that drops it leaves `scripts` off.
+/// scripts that look in a folder answer that it is missing while the home's `no-folders` file exists. The host's
+/// shell is then two processes, and killing the master does not close the connection, so a test that drops it
+/// leaves `scripts` off.
 final class SiteBench {
   let bench: LinkBench
   let host: HostConfig

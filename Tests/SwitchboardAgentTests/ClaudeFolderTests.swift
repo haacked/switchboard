@@ -62,7 +62,7 @@ struct ClaudeFolderTests {
       try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
       FileManager.default.createFile(atPath: "\(folder)/\(id).jsonl", contents: nil)
 
-      let found = Transcript.find(id, account: dir, cwd: cwd, on: UnlistableMachine())
+      let found = Transcript.find(id, account: dir, cwd: cwd, on: UnsearchableMachine())
 
       #expect(found == "\(folder)/\(id).jsonl")
     }
@@ -70,7 +70,7 @@ struct ClaudeFolderTests {
 }
 
 /// This Mac, except that a search of a folder's folders fails the test.
-private struct UnlistableMachine: ForwardingMachine {
+private struct UnsearchableMachine: ForwardingMachine {
   func find(_ name: String, inFoldersOf parent: String) -> String? {
     Issue.record("the search looked in every folder of \(parent)")
     return nil
