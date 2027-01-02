@@ -15,7 +15,7 @@ final class RemoteShell: @unchecked Sendable {
     var reason: String
     /// The shell took no byte of the command, so the command never ran.
     var unsent = false
-    /// The shell took the whole command, and the deadline passed before the answer's first line arrived.
+    /// The shell took the whole command, and at the deadline its process still ran and no byte of the answer had come.
     var unanswered = false
   }
 
@@ -119,7 +119,8 @@ final class RemoteShell: @unchecked Sendable {
   /// other throw is. It also throws when the shell closes before the whole answer
   /// arrives, when the answer breaks the framing, and when the deadline counted from the first write passes
   /// before the whole command is written or the whole answer arrives. Each of those throws also closes the shell. It
-  /// is a `HostCommandUnanswered` only when that deadline passed before the answer's first line arrived.
+  /// is a `HostCommandUnanswered` only when the whole command was written, and when at that deadline no byte of the
+  /// answer had arrived and the process still ran.
   func run(
     _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
   ) throws -> RemoteResult {
@@ -145,7 +146,7 @@ final class RemoteShell: @unchecked Sendable {
           throw unsent
         }
         let missed = "the host did not answer command \(seq) (\(argv[0])) before the deadline"
-        let line = try take(until: answerLimit, missed: Broken(reason: missed, unanswered: true)) { unread in
+        let line = try take(until: answerLimit, missed: missed, startsAnswer: true) { unread in
           if let newline = unread.prefix(RemoteShellProtocol.maxLineBytes + 1).firstIndex(of: UInt8(ascii: "\n")) {
             return newline - unread.startIndex + 1
           }
@@ -158,10 +159,10 @@ final class RemoteShell: @unchecked Sendable {
         } catch {
           throw Broken(reason: "\(error)")
         }
-        let stdout = try take(until: answerLimit, missed: Broken(reason: missed)) {
+        let stdout = try take(until: answerLimit, missed: missed) {
           $0.count >= header.stdoutBytes ? header.stdoutBytes : nil
         }
-        let stderr = try take(until: answerLimit, missed: Broken(reason: missed)) {
+        let stderr = try take(until: answerLimit, missed: missed) {
           $0.count >= header.stderrBytes ? header.stderrBytes : nil
         }
         state.withLock { awaitingAnswer = false }
@@ -276,8 +277,10 @@ final class RemoteShell: @unchecked Sendable {
   }
 
   /// Waits until `length` says how many bytes at the front of the unread stdout to take. When `limit` passes
-  /// first, it throws `missed`.
-  private func take(until limit: Date?, missed: Broken, _ length: (Data) throws -> Int?) throws -> Data {
+  /// first, it throws `Broken` with `missed` as the reason. `startsAnswer` says that no byte of the answer was taken yet.
+  private func take(
+    until limit: Date?, missed: String, startsAnswer: Bool = false, _ length: (Data) throws -> Int?
+  ) throws -> Data {
     state.lock()
     defer { state.unlock() }
     while true {
@@ -292,7 +295,10 @@ final class RemoteShell: @unchecked Sendable {
         state.wait()
         continue
       }
-      if Date() >= limit { throw missed }
+      if Date() >= limit {
+        // A child of a process that exited can keep stdout open, and `closed` is then still false.
+        throw Broken(reason: missed, unanswered: startsAnswer && unread.isEmpty && process.isRunning)
+      }
       _ = state.wait(until: limit)
     }
   }
