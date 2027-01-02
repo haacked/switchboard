@@ -208,7 +208,7 @@ private func write(_ text: String, to path: String) throws {
 
   /// A shell whose `tool` runs the script instead. The shell's own `head -c <count> <file>` still works.
   private func withTool(
-    _ tool: String, _ script: String, program: String, _ body: (SSHMachine, AnswerCheck, String) throws -> Void
+    _ tool: String, _ script: String, program: String, _ body: (TestShell, String) throws -> Void
   ) throws {
     try withRemoteShellTempFolder { folder in
       let bin = folder + "/bin"
@@ -217,25 +217,37 @@ private func write(_ text: String, to path: String) throws {
         "#!/bin/sh\n[ $# -le 2 ] || exec /usr/bin/\(tool) \"$@\"\n\(script)\n", to: "\(bin)/\(tool)")
       let t = try TestShell.start(program, environment: ["PATH": "\(bin):/usr/bin:/bin"])
       defer { t.shell.close() }
-      let check = AnswerCheck()
-      try body(SSHMachine(shell: { t.shell }, check: check), check, folder + "/file")
+      try body(t, folder + "/file")
       #expect(t.events.closes.isEmpty)
     }
+  }
+
+  /// Runs the read script in the program itself. `SSHMachine` always runs it in the host's /bin/sh.
+  private func readScript(_ path: String, from offset: UInt64, count: Int?, in program: String, _ t: TestShell) throws
+    -> RemoteResult
+  {
+    try t.run([program] + RemoteShellProtocol.read(path, from: offset, count: count).dropFirst())
   }
 
   @Test(
     .timeLimit(.minutes(1)), arguments: remoteShellPrograms,
     [
       ["tail", "exit 1"], ["tail", "printf 012; exit 1"], ["tail", "printf 012; kill -KILL $$"],
-      ["head", "exit 1"], ["head", "printf 012; exit 1"],
+      ["tail", "printf 012; exit 3"], ["head", "exit 1"], ["head", "printf 012; exit 1"], ["head", "exit 3"],
     ])
   func aReadWhoseToolFailsIsNoAnswer(program: String, tool: [String]) throws {
-    try withTool(tool[0], tool[1], program: program) { machine, check, path in
+    try withTool(tool[0], tool[1], program: program) { t, path in
       try write("0123456789", to: path)
+      // A read of the whole file doesn't use `head`.
+      for count in tool[0] == "tail" ? [10, nil] : [10] {
+        let check = AnswerCheck()
 
-      #expect(machine.read(path, from: 0, count: 10) == nil)
+        let ran = try readScript(path, from: 0, count: count, in: program, t)
+        #expect(ran.status != 0 && ran.status != RemoteShellProtocol.noStatus)
+        #expect(SSHMachine(shell: { t.shell }, check: check).read(path, from: 0, count: count) == nil)
 
-      #expect(check.failure != nil)
+        #expect(check.failure != nil, "count \(String(describing: count))")
+      }
     }
   }
 
@@ -243,11 +255,13 @@ private func write(_ text: String, to path: String) throws {
   /// whose shell ignores SIGPIPE.
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms, ["", "trap '' PIPE; "])
   func aShortReadOfALongFileIsAnAnswer(program: String, trap: String) throws {
-    try withTool("tail", "\(trap)exec /usr/bin/tail \"$@\"", program: program) { machine, check, path in
+    try withTool("tail", "\(trap)exec /usr/bin/tail \"$@\"", program: program) { t, path in
       let bytes = mixedBytes(4_000_000)
       try bytes.write(to: URL(fileURLWithPath: path))
+      let check = AnswerCheck()
 
-      #expect(machine.read(path, from: 5, count: 1000) == bytes[5..<1005])
+      #expect(try readScript(path, from: 5, count: 1000, in: program, t).stdout == bytes[5..<1005])
+      #expect(SSHMachine(shell: { t.shell }, check: check).read(path, from: 5, count: 1000) == bytes[5..<1005])
 
       #expect(check.failure == nil, "\(String(describing: check.failure))")
     }
