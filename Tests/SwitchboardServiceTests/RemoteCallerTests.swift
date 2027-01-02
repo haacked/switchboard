@@ -2821,15 +2821,21 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// The approval of a card of a session on a host runs within that request's limit.
+  /// The message uses the limit that its request already has, which passed here, and starts no limit of its own. The
+  /// limit doesn't stop the start of a session on this Mac.
   @Test(.timeLimit(.minutes(1)))
   func aProjectMessageKeepsTheLimitOfItsRequest() throws {
     try withStoppedMembers(script: "exit 0") { service, facts in
       let deliveries = try onQueue(service) {
-        HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { service.deliver("hi", to: ["s1", "s2"]) }
+        let local = remoteSession("m1", cwd: "\(facts.home)/work", host: nil)
+        try service.store.save(local)
+        service.entries["m1"] = Service.Entry(session: local)
+        return HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) {
+          service.deliver("hi", to: ["s1", "s2", "m1"])
+        }
       }
 
-      #expect(deliveries == bothQueued)
+      #expect(deliveries == bothQueued + [GroupSend.Result(session: "m1", delivery: .resumed)])
       #expect(startCommands(facts) == 0)
     }
   }
