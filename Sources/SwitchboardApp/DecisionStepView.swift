@@ -573,7 +573,7 @@ struct OtherAnswer: View {
   var body: some View {
     let notes = Self.notes(answered: answered, text: draft.text)
     TypedAnswerRow(
-      mark: .number(decision.options.count + 1, on: answered != nil, checkbox: false), ticked: answered != nil,
+      mark: .number(decision.options.count + 1, on: answered != nil, checkbox: false),
       notes: notes, focus: { focus.wrappedValue = .other }
     ) {
       TextField(TypedAnswer.prompt, text: $draft.text, axis: .vertical)

@@ -361,9 +361,9 @@ struct CardView: View {
     let on = !text.wrappedValue.isBlank
     // A card that answers on a click marks no row.
     let mark: OptionCardLabel.Mark = oneClick ? .none : q.multiSelect ? .checkbox(on) : .radio(on)
-    let selected: AccessibilityTraits = !oneClick && on ? .isSelected : []
+    let selected: AccessibilityTraits = mark.isOn ? .isSelected : []
     if placement.lead != nil {
-      TypedAnswerRow(mark: mark, ticked: on, focus: { typing = i }) {
+      TypedAnswerRow(mark: mark, focus: { typing = i }) {
         TextField(TypedAnswer.prompt, text: text, axis: .vertical)
           .focused($typing, equals: i)
           .sendsOnReturn { if oneClick { submit(answers) } }
@@ -399,6 +399,7 @@ struct CardView: View {
           let picks = Self.shownPicks(draft.picks[i], typed: draft.typed[i].text)
           ForEach(q.options, id: \.label) { option in
             let on = picks.contains(option.label)
+            let mark: OptionCardLabel.Mark = oneClick ? .go : q.multiSelect ? .checkbox(on) : .radio(on)
             Button {
               if oneClick {
                 model.answer(card, answers: [option.label])
@@ -406,12 +407,10 @@ struct CardView: View {
                 pick(i, option.label, multiSelect: q.multiSelect)
               }
             } label: {
-              OptionCardLabel(
-                mark: oneClick ? .go : q.multiSelect ? .checkbox(on) : .radio(on), title: option.label,
-                description: option.description)
+              OptionCardLabel(mark: mark, title: option.label, description: option.description)
             }
-            .buttonStyle(OptionCardStyle(ticked: on))
-            .accessibilityAddTraits(on ? .isSelected : [])
+            .buttonStyle(OptionCardStyle(ticked: mark.isOn))
+            .accessibilityAddTraits(mark.isOn ? .isSelected : [])
           }
           typedAnswer(i, q, answers)
         }

@@ -768,6 +768,17 @@ private let deny: [String: JSON] = ["behavior": "deny"]
     #expect(apple()?.isSelected == true)
   }
 
+  /// The row's border and its selected trait read `isOn`, so an empty mark can't be on a selected row.
+  @Test func onlyAFilledMarkIsOn() {
+    for on in [true, false] {
+      let marks: [OptionCardLabel.Mark] = [
+        .radio(on), .checkbox(on), .number(1, on: on, checkbox: false), .number(1, on: on, checkbox: true),
+      ]
+      #expect(marks.map(\.isOn) == [on, on, on, on])
+    }
+    #expect([OptionCardLabel.Mark.go, .none].map(\.isOn) == [false, false])
+  }
+
   /// A question that answers on a click marks no row, so its typed row has no mark either.
   @Test(arguments: QuestionPlace.allCases)
   func aQuestionThatAnswersOnAClickMarksNoTypedRow(_ place: QuestionPlace) async throws {

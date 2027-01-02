@@ -78,6 +78,14 @@ struct OptionCardLabel: View {
 
     /// A decision's options use the card's type scale.
     var isNumber: Bool { if case .number = self { true } else { false } }
+
+    /// Whether the mark shows its row as selected. The row's border and its selected trait read this.
+    var isOn: Bool {
+      switch self {
+      case .radio(let on), .checkbox(let on), .number(_, let on, _): on
+      case .go, .none: false
+      }
+    }
   }
 
   let mark: Mark
@@ -157,13 +165,12 @@ enum TypedAnswer {
 /// anywhere in the box focuses the field.
 struct TypedAnswerRow<Field: View>: View {
   let mark: OptionCardLabel.Mark
-  let ticked: Bool
   var notes: [String] = []
   let focus: () -> Void
   @ViewBuilder let field: Field
 
   var body: some View {
-    OptionCardChrome(ticked: ticked) {
+    OptionCardChrome(ticked: mark.isOn) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         OptionMark(mark: mark)
         VStack(alignment: .leading, spacing: 2) {

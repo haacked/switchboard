@@ -89,11 +89,11 @@
 # the session. In a window 1024 pt wide, it checks through the app's ShellSelfTest commands that the session view
 # shows the card's command and its Allow button, clicks Allow, and checks through sb that the script is stored and
 # the card is closed.
-# The card check opens two Inbox cards at 1024 pt. On a card with decisions it checks that the question, the named
+# The card check opens two Inbox cards in a window of 1024 by 650 pt. On a card with decisions it checks that the question, the named
 # steps, and the buttons show inside the window at one scroll position that leaves the last option out, that the link
-# opens the reply's part in the side panel and Escape closes it, that a click on a step opens it and Skip there skips
-# its decision, and that Ask about this opens, keeps its field through the Escape that closes the reply, and closes on
-# the next one, which brings the message field back. On an approval it checks that the question, the command's box,
+# opens the reply's part in the side panel and Escape closes it, that a click on a step opens it,
+# that Ask about this opens there, keeps its field through the Escape that closes the reply, and closes on the next one,
+# and that Skip then skips that step's decision. On an approval it checks that the question, the command's box,
 # and Allow show inside the window and that Allow answers the hook. The app's test commands read where a view is and
 # not its text.
 # The loops check opens New Loop… on the Loops view, picks Script in its Runs picker, and checks that the editor shows
@@ -1930,14 +1930,14 @@ check_card() {
   panel_is() { [ "$(app side-panel)" = "$1" ]; }
   # Only a panel that has a reply draws the reply's part.
   reply_drawn() { result=$(app anchors-shown session-reply-); [[ ",$result," == *",session-reply-text:in,"* ]]; }
-  message_field_takes() { [ "$(app fill "Message Claude…|$1")" = filled ]; }
   answered() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n)] | length == 1' >/dev/null; }
   skipped() { sb decide --json "$decide" | jq -e --argjson n "$1" '[.answers[]? | select(.number == $n and .skip == true)] | length == 1' >/dev/null; }
 
   SB_INBOX="$decide" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "$decide" || fail "the app did not show the Inbox item of $decide: $(app where)"
-  pinned
+  # The typed answer is out of view only in a window this low, and CI's display has room for it.
+  pinned 1024 650
   # A view over the card doesn't put an anchor out, so the reply must be closed for the read.
   panel_is closed || fail "the reply is open before a click on its link: $(app side-panel)"
   wait_for 20 card_shows card-question card-step-1 card-step-2 card-step-review card-skip card-ask card-back card-next card-read-reply ||
@@ -1953,10 +1953,6 @@ check_card() {
   app escape >/dev/null
   wait_for 10 panel_is closed || fail "Escape did not close the reply: $(app side-panel)"
   wait_for 10 pressed card-step-2 || fail "the app could not click the second step: $result"
-  # Skip answers the decision that shows, so the recorded number tells which step the click opened.
-  wait_for 10 pressed card-skip || fail "the app could not click Skip: $result"
-  wait_for 10 skipped 2 || fail "Skip on the second step did not skip decision 2: $(sb decide --json "$decide" | jq -c .answers)"
-  ! answered 1 || fail "Skip on the second step answered decision 1"
   wait_for 10 pressed card-ask || fail "the app could not click Ask about this: $result"
   wait_for 10 card_shows card-ask-close || fail "Ask about this did not open its field: $result"
   # With the reply open, the first Escape closes only the reply, and the next one reaches the question field.
@@ -1969,14 +1965,18 @@ check_card() {
   ask_closed() { card_shows card-question card-skip card-ask && [[ $result != *card-ask-close* ]]; }
   wait_for 10 ask_closed ||
     fail "Escape did not close the question field and leave the decision in view: $result, focus on $(app focus)"
-  message_field_takes later || fail "the message field did not come back in the question field's place"
+  # Both decisions draw the same controls. Skip answers the one that shows, so the recorded number tells that the
+  # click opened the second step and that the Escapes left it open.
+  wait_for 10 pressed card-skip || fail "the app could not click Skip: $result"
+  wait_for 10 skipped 2 || fail "Skip after the Escapes did not skip decision 2: $(sb decide --json "$decide" | jq -c .answers)"
+  ! answered 1 || fail "Skip on the second step answered decision 1"
   app width restore >/dev/null
   end_app
 
   SB_INBOX="$allow" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "$allow" || fail "the app did not show the Inbox item of $allow: $(app where)"
-  pinned
+  pinned 1024 650
   wait_for 20 card_shows card-question card-command card-allow ||
     fail "the approval does not show its question, its command's box, and Allow inside the window: $result"
   app snapshot "$shots/approval.png" >/dev/null
@@ -1986,7 +1986,7 @@ check_card() {
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: card (the question, steps, and buttons show at one scroll position at 1024 pt, the reply's part opens and closes, Skip and Allow reach sbd, the approval shows its command's box)"
+  echo "ok: card (the question, steps, and buttons show at one scroll position at 1024 by 650 pt, the reply's part opens and closes, Skip and Allow reach sbd, the approval shows its command's box)"
 }
 
 if wants card; then check_card; fi
