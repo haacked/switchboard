@@ -75,7 +75,7 @@ private struct FilterSection<Filter: KeyFilter>: View {
   var help: (FilterEntry) -> String
 
   var body: some View {
-    Text(heading).captionFont(.bold).secondaryText()
+    Text(heading).sectionLabel()
       .padding(.horizontal, 8).padding(.vertical, 2)
     row(
       title: Filter.allTitle, count: entries.reduce(0) { $0 + $1.count }, needsYou: 0, checked: filter.isAll,

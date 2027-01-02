@@ -162,7 +162,8 @@ private struct MarkdownBlocksView: View {
   }
 
   fileprivate static let headingFonts: [Font] = [
-    .title2.bold(), .title3.bold(), .headline, .subheadline.bold(), .subheadline.bold(), .subheadline,
+    TypeScale.name.font, TypeScale.goal.font.weight(.semibold), TypeScale.heading.font,
+    CaptionStyle.bold.font, CaptionStyle.bold.font, CaptionStyle.line.font,
   ]
 
   @ViewBuilder

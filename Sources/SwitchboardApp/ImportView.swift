@@ -232,7 +232,7 @@ struct ImportRow: View {
   }
 }
 
-/// Selectable text after an orange warning icon.
+/// Selectable text after a warning icon.
 struct WarningLabel: View {
   let text: String
 

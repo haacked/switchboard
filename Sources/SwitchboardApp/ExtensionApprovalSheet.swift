@@ -313,7 +313,7 @@ private struct SectionView: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: Spacing.small) {
-      Text(verbatim: title).captionFont(.section).accessibilityAddTraits(.isHeader)
+      Text(verbatim: title).sectionLabel().accessibilityAddTraits(.isHeader)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 110, alignment: .leading).padding(.top, 6)
       VStack(alignment: .leading, spacing: Spacing.xSmall) {

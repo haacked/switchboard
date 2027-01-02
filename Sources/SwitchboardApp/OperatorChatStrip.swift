@@ -66,7 +66,7 @@ struct OperatorTaskHistoryView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text("Earlier Tasks").captionFont(.bold).secondaryText()
+      Text("Earlier Tasks").sectionLabel()
       ScrollViewReader { proxy in
         ScrollView {
           VStack(alignment: .leading, spacing: 3) {

@@ -181,11 +181,12 @@ private enum IssueLook: String, CaseIterable, CustomTestStringConvertible {
 }
 
 private enum Floating: String, CaseIterable, CustomTestStringConvertible {
-  case popover, hoverCard, slashCommands
+  case popover, sheet, hoverCard, slashCommands
 
   @MainActor @ViewBuilder var view: some View {
     switch self {
     case .popover: NotesPopover(session: needsItem("s1")).popoverSurface().environmentObject(offlineModel())
+    case .sheet: Text("A sheet").padding().sheetContent(offlineModel())
     case .hoverCard: Text("A session").hoverCardFrame()
     case .slashCommands:
       SlashCompletionList(rows: SlashCommand.builtIns, highlighted: nil, accept: { _ in })
@@ -202,6 +203,67 @@ private enum Floating: String, CaseIterable, CustomTestStringConvertible {
     let edge = drawing.color(x: 5, y: drawing.size.height / 2)
 
     #expect(edge.isDrawn(from: Surface.detail, in: mode), "\(edge)")
+  }
+
+  @Test(arguments: Mode.allCases)
+  func aPopoversSurfaceReachesPastItsContent(mode: Mode) throws {
+    let drawing = try Drawing(Floating.popover.view.padding(Spacing.xLarge), in: mode)
+    let margin = drawing.color(x: Spacing.xLarge / 2, y: drawing.size.height / 2)
+
+    #expect(margin.isDrawn(from: Surface.detail, in: mode), "\(margin)")
+  }
+
+  @Test(arguments: Mode.allCases)
+  func theSelfDrivingListAndItsDetailDrawTheirOwnSurfaces(mode: Mode) throws {
+    let size = CGSize(width: 640, height: 300)
+    let view = SelfDrivingView().environmentObject(selfDrivingModel()).detailSheet()
+    let drawing = try Drawing(view, size: size, in: mode)
+    let bottom = size.height - 20
+
+    #expect(drawing.color(x: 20, y: bottom).isDrawn(from: Surface.list, in: mode))
+    #expect(drawing.color(x: size.width - 20, y: bottom).isDrawn(from: Surface.detail, in: mode))
+  }
+
+  @Test(arguments: Mode.allCases)
+  func theLoopsListAndItsDetailDrawTheirOwnSurfaces(mode: Mode) throws {
+    var session = needsItem("s1")
+    session.schedules = [scheduleFixture("r1", next: nowMs() + 60 * minuteMs)]
+    let model = appliedModel([session])
+    let size = CGSize(width: 800, height: 700)
+    let drawing = try Drawing(LoopsView().environmentObject(model).detailSheet(), size: size, in: mode)
+    // Below the only loop, and above Background Activity.
+    let y = size.height * 0.4
+
+    #expect(drawing.color(x: 6, y: y).isDrawn(from: Surface.list, in: mode))
+    #expect(drawing.color(x: size.width - 20, y: y).isDrawn(from: Surface.detail, in: mode))
+  }
+
+  @Test(arguments: Mode.allCases)
+  func aDisabledLinkDrawsFainter(mode: Mode) throws {
+    func contrast(disabled: Bool) throws -> Double {
+      let (ink, background) = try Drawing.text(size: CGSize(width: 320, height: 60), in: mode) {
+        Button($0) {}.linkButton().disabled(disabled).detailSheet()
+      }
+      return ink.contrast(with: background)
+    }
+
+    #expect(try contrast(disabled: true) < contrast(disabled: false))
+  }
+
+  /// The selection of a bordered list, as Settings ▸ Extensions has, reaches the list's edges.
+  @Test(arguments: Mode.allCases)
+  func aSelectedRowOfABorderedListCoversTheListsOwnSelection(mode: Mode) throws {
+    let list = List(selection: .constant("a" as String?)) {
+      Text("Tickets").sidebarRowChrome(selected: true, inset: 0).tag("a")
+    }
+    .listStyle(.bordered)
+    let size = CGSize(width: 200, height: 120)
+    let drawing = try Drawing(list, size: size, in: mode)
+
+    for x in [3, size.width - 3] {
+      let edge = drawing.color(x: x, y: 12)
+      #expect(edge.isDrawn(from: Surface.selection, in: mode), "\(x): \(edge)")
+    }
   }
 
   @Test(arguments: Mode.allCases)

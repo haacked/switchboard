@@ -340,9 +340,7 @@ struct NewSessionView: View {
         VStack(alignment: .leading) {
           Text("First prompt")
           TextEditor(text: $form.prompt)
-            .font(TypeScale.body.font.monospaced())
-            .frame(minHeight: 120)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
+            .monospacedEditor(minHeight: 120)
         }
       }
       // The request that sbd holds has the fields as they were at Start, so a later edit would be lost.

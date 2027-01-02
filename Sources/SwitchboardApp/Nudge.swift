@@ -171,7 +171,7 @@ struct NudgeDraftView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(title).captionFont(.bold).secondaryText()
+      Text(title).font(TypeScale.heading.font)
       // A nudge is plain text for Slack, and it holds a PR's title as GitHub gives it.
       DraftEditor(text: $text, editable: true, plainOnly: true, accessibilityLabel: title)
       if Self.showsReset(text: text, generated: generated) {

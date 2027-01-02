@@ -112,6 +112,15 @@ enum CaptionStyle {
   }
 }
 
+/// A link button that looks disabled while it is. `linkText` alone keeps the link color then.
+private struct LinkButton: ViewModifier {
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content.buttonStyle(.link).linkText().opacity(isEnabled ? 1 : 0.5)
+  }
+}
+
 private struct CaptionFont: ViewModifier {
   let style: CaptionStyle
 
@@ -142,12 +151,12 @@ extension View {
       .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Surface.line).allowsHitTesting(false))
   }
 
-  /// A raised box over other content. The box itself takes no clicks.
-  func floatingSurface(cornerRadius: CGFloat) -> some View {
+  /// A raised box over other content. With `passesClicks`, clicks on the box itself reach the content under it.
+  func floatingSurface(cornerRadius: CGFloat, passesClicks: Bool = false) -> some View {
     surfaceInk()
       .background {
         RoundedRectangle(cornerRadius: cornerRadius).fill(Surface.detail).stroke(Surface.line).shadow(radius: 4)
-          .allowsHitTesting(false)
+          .allowsHitTesting(!passesClicks)
       }
   }
 
@@ -164,7 +173,7 @@ extension View {
   /// `appSurface` sets the text color, which a link would otherwise take.
   func linkText() -> some View { foregroundStyle(Color(nsColor: .linkColor)) }
 
-  func linkButton() -> some View { buttonStyle(.link).linkText() }
+  func linkButton() -> some View { modifier(LinkButton()) }
 
   /// Draws a divider in the surfaces' line color.
   func surfaceLine() -> some View { overlay(Surface.line) }
@@ -174,13 +183,14 @@ extension View {
   /// The background and the text colors of a selected list row. The list's own selection uses the user's accent
   /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider. The list
   /// gives its rows a font whose size follows the system's sidebar size setting, so a row sets the size of its text.
-  func sidebarRowChrome(selected: Bool) -> some View {
+  /// A list whose selection reaches its edges passes 0 as `inset`.
+  func sidebarRowChrome(selected: Bool, inset: CGFloat = 9) -> some View {
     modifier(BodyFont())
       .foregroundStyle(Ink.primary, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
       .environment(\.backgroundProminence, selected ? .increased : .standard)
       .listRowBackground(
-        RoundedRectangle(cornerRadius: Radius.small).fill(selected ? Surface.selection : .clear)
-          .padding(.horizontal, 9))
+        RoundedRectangle(cornerRadius: inset == 0 ? 0 : Radius.small).fill(selected ? Surface.selection : .clear)
+          .padding(.horizontal, inset))
   }
 
   /// The title above a section of a list or a card.
@@ -193,6 +203,13 @@ extension View {
 
   /// Caption-size text that says what failed.
   func failedCaption() -> some View { captionFont().foregroundStyle(ProblemTone.failed.text) }
+
+  /// The font, the least height, and the border of an editor for a prompt or a command.
+  func monospacedEditor(minHeight: CGFloat) -> some View {
+    font(TypeScale.body.font.monospaced())
+      .frame(minHeight: minHeight)
+      .overlay(RoundedRectangle(cornerRadius: 4).stroke(Surface.line))
+  }
 
   /// A capsule badge on a tint of `color`. The text is primary, because colored text on its own tint is hard to read.
   func pill(_ color: Color, size: PillSize = .small) -> some View {

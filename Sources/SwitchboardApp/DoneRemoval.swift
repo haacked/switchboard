@@ -280,7 +280,7 @@ struct SkipList: View {
 
   var body: some View {
     if !skips.isEmpty {
-      Text(title).captionFont(.section).padding(.top, 4)
+      Text(title).sectionLabel().padding(.top, 4)
       ForEach(skips, id: \.id) { skip in
         VStack(alignment: .leading, spacing: 2) {
           Text(skip.name).fontWeight(.medium).textSelection(.enabled)

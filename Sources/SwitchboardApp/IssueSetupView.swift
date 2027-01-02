@@ -78,7 +78,7 @@ struct IssueSetupView: View {
               .keyboardShortcut(returnOwner == .add ? .defaultAction : nil)
           }
           if let problem = addProblem ?? sourceError {
-            Text(problem).failedCaption()
+            Text(problem).failedCaption().fixedSize(horizontal: false, vertical: true)
           } else {
             Text(
               "Sources decide which issues are fetched. A repository needs no filter. An org needs a label or a person."
@@ -113,7 +113,7 @@ struct IssueSetupView: View {
       }
       HStack {
         if let saveError {
-          Text(saveError).failedCaption()
+          Text(saveError).failedCaption().fixedSize(horizontal: false, vertical: true)
         }
         Spacer()
         Button("Save") { save() }

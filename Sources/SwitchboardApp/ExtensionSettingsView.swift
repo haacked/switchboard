@@ -64,7 +64,7 @@ private struct ExtensionList: View {
       List(selection: $model.extensionInSettings) {
         ForEach(installed, id: \.id) { info in
           ExtensionLabel(row: ExtensionRow(info))
-            .sidebarRowChrome(selected: model.extensionInSettings == info.id)
+            .sidebarRowChrome(selected: model.extensionInSettings == info.id, inset: 0)
             .accessibilityElement(children: .combine)
             .clickAnchor("ext-pane-item-\(info.id)")
         }

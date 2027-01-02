@@ -193,7 +193,7 @@ private struct MetricRow: View {
         Text("\(period.current) · \(period.previous): \(text(values.dropLast().last ?? nil))")
           .secondaryCaption()
       }
-      .frame(width: 185, alignment: .leading)
+      .frame(width: 200, alignment: .leading)
       Chart(Array(zip(buckets, values).enumerated()), id: \.offset) { i, item in
         let (bucket, value) = item
         BarMark(x: .value("Bucket", String(i)), y: .value("Value", value ?? 0))

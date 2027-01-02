@@ -270,9 +270,7 @@ struct LoopEditor: View {
         VStack(alignment: .leading) {
           Text("Command")
           TextEditor(text: $form.command)
-            .font(TypeScale.body.font.monospaced())
-            .frame(minHeight: 80)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
+            .monospacedEditor(minHeight: 80)
             .accessibilityLabel("Command")
             .clickAnchor("loop-editor-command")
           Text(
@@ -284,9 +282,7 @@ struct LoopEditor: View {
         VStack(alignment: .leading) {
           Text("Prompt")
           TextEditor(text: $form.prompt)
-            .font(TypeScale.body.font.monospaced())
-            .frame(minHeight: form.runner == .session ? 120 : 80)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
+            .monospacedEditor(minHeight: form.runner == .session ? 120 : 80)
             .accessibilityLabel("Prompt")
         }
       }

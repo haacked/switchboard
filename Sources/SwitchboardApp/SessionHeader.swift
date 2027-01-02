@@ -327,7 +327,6 @@ struct SessionStatus: View {
         ScrollView {
           Text(verbatim: running.command)
             .font(CaptionStyle.monospaced.font)
-            .foregroundStyle(.primary)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.medium)

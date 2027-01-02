@@ -1071,7 +1071,8 @@ struct BoardCard: View {
           BranchSwitchNote(session: s)
           MergeNote(session: s)
           // A Board column is too narrow for the badge beside the PR number.
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
+          // The status text moves to its own line when the badges leave it too little room.
+          WrappingRow(spacing: 6, lineSpacing: 2) {
             if s.hasNewReply { NewReplyMark() }
             if let pr = s.pr { QueueBadge(pr: pr) }
             if let holder = s.holderBadge { HolderBadge(holder: holder) }

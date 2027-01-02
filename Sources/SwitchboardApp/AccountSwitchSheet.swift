@@ -16,7 +16,7 @@ struct AccountSwitchSheet: View {
           if change.moves { Text(AccountMove.consequences) }
           let stays = change.stays
           if !stays.isEmpty {
-            Text("These sessions stay on their account:").captionFont(.section)
+            Text("These sessions stay on their account:").sectionLabel()
             ForEach(stays) { StayGroupView(group: $0) }
           }
         }

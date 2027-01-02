@@ -192,7 +192,7 @@ struct SessionView: View {
         ui.terminalRetry += 1
       }
     }
-    .sheet(item: $ui.removal) { removeSheet($0).appSurface(Surface.detail) }
+    .sheet(item: $ui.removal) { removeSheet($0).sheetContent(model) }
     .referenceRepo(session)
   }
 

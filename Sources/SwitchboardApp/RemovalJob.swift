@@ -129,7 +129,7 @@ private struct RemovalStatusPopover: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 8) {
         if !status.sessions.isEmpty {
-          Text(status.title).captionFont(.section)
+          Text(status.title).font(TypeScale.heading.font)
           ForEach(status.sessions) { s in
             HStack {
               Text(s.name).fontWeight(.medium)
@@ -139,7 +139,7 @@ private struct RemovalStatusPopover: View {
           }
         }
         if !status.notices.isEmpty {
-          Text("Left behind").captionFont(.section).padding(.top, status.sessions.isEmpty ? 0 : 4)
+          Text("Left behind").sectionLabel().padding(.top, status.sessions.isEmpty ? 0 : 4)
           ForEach(status.notices, id: \.id) { notice in
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 2) {

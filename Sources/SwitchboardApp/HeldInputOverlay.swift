@@ -103,7 +103,7 @@ private struct HeldCard<Content: View>: View {
   var body: some View {
     content
       .padding(10)
-      .floatingSurface(cornerRadius: 10)
+      .floatingSurface(cornerRadius: 10, passesClicks: true)
       .padding(16)
   }
 }
