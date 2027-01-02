@@ -73,7 +73,7 @@ extension Service {
   static let spoolReadScript =
     #"[ -e "$1" ] || [ -L "$1" ] || exit 3; [ -f "$1" ] && [ -r "$1" ] || exit 4; "#
     + #"size=$(wc -c <"$1") || exit 4; [ "$size" -lt "$2" ]; case $? in 0) ;; 1) exit 5 ;; *) exit 4 ;; esac; exec <"$1"; "#
-    + #"exec 4>&1; s=$({ { head -c "$2"; echo $? >&3; } | base64 >&4; } 3>&1) && [ "$s" = 0 ] || exit 4"#
+    + RemoteShellProtocol.pipe(#"head -c "$2""#, into: "base64") + " || exit 4"
 
   /// The bytes of the host's spool, read in one command. A missing file is an empty spool. It throws for a
   /// spool above `spoolLimitBytes` and for a file that it can't read.
