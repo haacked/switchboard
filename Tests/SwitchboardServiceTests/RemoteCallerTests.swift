@@ -2723,6 +2723,117 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// A host with the stopped sessions s1 and s2 of the project g1, which a project message reaches in that order.
+  private func withStoppedMembers(
+    script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+    _ body: (Service, BoxFacts) throws -> Void
+  ) throws {
+    try withStartingPane(.missing, script: script, config: config, runtime: runtime, { $0.session.group = "g1" }) {
+      service, facts in
+      holdSecond(in: service, facts) { $0.session.group = "g1" }
+      try service.queue.sync {
+        service.groups["g1"] = SessionGroup(id: "g1", name: "P", created: 1)
+        for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
+      }
+      try body(service, facts)
+    }
+  }
+
+  /// Sends "hi" to s1 and s2 as the app does, or by the approval of a card that a session on this Mac opened.
+  private func sendToProject(_ service: Service, byCard: Bool = false) throws -> [GroupSend.Result] {
+    var request = Request(
+      op: "send-group", args: ["group": "g1", "text": "hi", "confirmed": true, "targets": ["s1", "s2"]])
+    if byCard {
+      let opened = try service.queue.sync {
+        let asker = remoteSession("asker", cwd: "/", host: nil)
+        try service.store.save(asker)
+        service.entries["asker"] = Service.Entry(session: asker)
+        return try service.openGroupMessage(
+          from: "asker", group: "g1", text: "hi", targets: ["s1", "s2"].map { .init(id: $0, name: $0) })
+      }
+      let card = try #require(opened.pending)
+      request = Request(
+        op: "answer", args: ["session": "asker", "card": .number(Double(card)), "behavior": "allow"])
+    }
+    let response = service.handleOnLargeStack(request)
+    try #require(response.ok, "\(response.error ?? "")")
+    return try #require(try JSONCoding.convert(response.result, to: GroupSend.self).deliveries)
+  }
+
+  private let bothQueued = ["s1", "s2"].map { GroupSend.Result(session: $0, delivery: .queued) }
+
+  /// Expects that the ticks after the host's last read leave each member with one message and one recorded start.
+  private func expectTicksStartEachMemberOnce(_ service: Service) throws {
+    for _ in 1...2 {
+      try onQueue(service) {
+        for id in ["s1", "s2"] { service.relaunchIfDue(id, now: nowMs() + 2 * Service.relaunchRetryMs) }
+      }
+    }
+    for id in ["s1", "s2"] {
+      let events = try service.queue.sync { try service.store.events(session: id) }
+      #expect(events.filter { $0.kind == "sent" }.count == 1, "\(id)")
+      #expect(events.filter { ["started", "resumed"].contains($0.kind) }.count == 1, "\(id)")
+      #expect(service.queue.sync { service.entries[id]?.pending.map(\.text) } == ["hi"], "\(id)")
+    }
+  }
+
+  /// The host answers the start of s1 after the request's limit.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aProjectMessageTriesNoStartAfterItsLimit(byCard: Bool) throws {
+    let slowOnce = "[ -e \"$0.slept\" ] || { : >\"$0.slept\"; /bin/sleep 2.5; }"
+    try withStoppedMembers(script: slowOnce, config: ["hostReadSeconds": 2]) { service, facts in
+      #expect(try sendToProject(service, byCard: byCard) == bothQueued)
+
+      #expect(startCommands(facts) == 1, "sbd tried the start of s2 after the limit")
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectMessageTriesTheNextMemberAfterABusyShell() throws {
+    let ssh = AnswerHookSSH()
+    try withStoppedMembers(script: "exit 0", runtime: ssh.runtime) { service, facts in
+      refuseNextStart(ssh)
+
+      #expect(try sendToProject(service) == bothQueued)
+
+      try #require(ssh.ran)
+      #expect(startCommands(facts) == 1, "sbd didn't try the start of s2")
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 2)
+    }
+  }
+
+  /// The lost answer makes the whole host unread, so sbd doesn't try the start of s2 either.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectMessageWhoseFirstStartGotNoAnswerWaitsForTheNextRead() throws {
+    try withStoppedMembers(script: "[ -e \"$0.answers\" ] || exit 143") { service, facts in
+      #expect(try sendToProject(service) == bothQueued)
+      #expect(startCommands(facts) == 1)
+
+      try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+      try #require(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+
+      try expectTicksStartEachMemberOnce(service)
+      #expect(startCommands(facts) == 3)
+    }
+  }
+
+  /// The approval of a card of a session on a host runs within that request's limit.
+  @Test(.timeLimit(.minutes(1)))
+  func aProjectMessageKeepsTheLimitOfItsRequest() throws {
+    try withStoppedMembers(script: "exit 0") { service, facts in
+      let deliveries = try onQueue(service) {
+        HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { service.deliver("hi", to: ["s1", "s2"]) }
+      }
+
+      #expect(deliveries == bothQueued)
+      #expect(startCommands(facts) == 0)
+    }
+  }
+
   /// The condition of each pause ends in the same tick. The hook refuses only the first command that it matches, so
   /// another try would start claude.
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
