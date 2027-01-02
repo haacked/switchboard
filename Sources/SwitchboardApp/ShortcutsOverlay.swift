@@ -113,19 +113,19 @@ struct ShortcutsOverlay: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Keyboard Shortcuts").font(.title2.bold()).padding()
-      Divider()
+      Text("Keyboard Shortcuts").font(TypeScale.name.font).padding()
+      Divider().surfaceLine()
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           ForEach(request.areas) { section($0) }
         }
         .padding()
       }
-      Divider()
+      Divider().surfaceLine()
       HStack {
         Text(
           "Press \(AppShortcut.glyphs(AppShortcut.keyboardShortcuts.keys[1])) or \(AppShortcut.searchClose.glyphs) to close"
-        ).font(.caption).foregroundStyle(.secondary)
+        ).secondaryCaption()
         Spacer()
         if request.areas != ShortcutArea.allCases {
           Button("Show All Shortcuts", action: model.showAllShortcuts)
@@ -140,12 +140,12 @@ struct ShortcutsOverlay: View {
 
   private func section(_ area: ShortcutArea) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(area.title).font(.headline).accessibilityAddTraits(.isHeader)
+      Text(area.title).font(TypeScale.heading.font).accessibilityAddTraits(.isHeader)
       ForEach(AppShortcut.available(in: model.tabs).filter { $0.area == area }) { entry in
         HStack(alignment: .firstTextBaseline) {
           Text(entry.title(in: model.tabs))
           Spacer(minLength: 12)
-          Text(entry.glyphs).font(.body.monospaced()).foregroundStyle(.secondary)
+          Text(entry.glyphs).font(TypeScale.body.font.monospaced()).secondaryText()
         }
         .accessibilityElement(children: .combine)
       }

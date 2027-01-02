@@ -53,10 +53,10 @@ struct SessionSearchView: View {
     let current = SearchPanelKeys.current(search.highlighted, in: ids)
     VStack(spacing: 0) {
       field(ids: ids, current: current)
-      Divider()
+      Divider().surfaceLine()
       if results.isEmpty {
         Text(search.sessions.isEmpty ? "No sessions" : "No sessions match")
-          .foregroundStyle(.secondary)
+          .secondaryText()
           .frame(maxWidth: .infinity, minHeight: 80)
       } else {
         list(results, current: current)
@@ -99,7 +99,7 @@ struct SessionSearchView: View {
       Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
       TextField("Search sessions", text: $search.query)
         .textFieldStyle(.plain)
-        .font(.title3)
+        .font(TypeScale.summary.font)
         .focused($fieldFocused)
         .onKeyPress(phases: [.down, .repeat]) { press in
           // SwiftUI calls this before the input method sees the key. The check for marked text has to happen here.
@@ -168,17 +168,17 @@ struct SearchResultRow: View {
       }
       let place = [result.repo, session.branch].compactMap { $0 }.joined(separator: " · ")
       if !place.isEmpty {
-        Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, StateGlyph.size + 6)
+        Text(place).secondaryCaption().lineLimit(1).padding(.leading, StateGlyph.size + 6)
       }
       if let hint = result.hint {
         InlineText(plain: "\(hint.field.title): \(oneLine(hint.text, max: 90))", links: false)
-          .font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, StateGlyph.size + 6)
+          .secondaryCaption().lineLimit(1).padding(.leading, StateGlyph.size + 6)
       }
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 5)
     .background(
-      RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.accentColor.opacity(0.2) : Color.clear)
+      RoundedRectangle(cornerRadius: 6).fill(highlighted ? Surface.selection : Color.clear)
     )
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("search-row-\(result.id)")

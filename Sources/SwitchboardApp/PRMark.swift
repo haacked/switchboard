@@ -11,8 +11,6 @@ struct ProblemMark: View {
   @Environment(\.waitHolder) private var holder
   @Environment(\.backgroundProminence) private var prominence
   let session: SessionSummary
-  /// The color on a selected row or card, where the problem colors are not readable.
-  var onSelection = Ink.secondary
   /// The time that `session` is from, for a list that keeps its summaries while the model refreshes. At a later time, a
   /// wait that was resolved since then would count as overdue. Nil for a summary that the model keeps current.
   var asOf: Int64? = nil
@@ -33,7 +31,7 @@ struct ProblemMark: View {
     if let problem = SessionInfo(session: session).rowProblem(now: now, holder: holder) {
       Image(systemName: problem.tone.markIcon)
         .captionFont()
-        .foregroundStyle(prominence == .increased ? onSelection : problem.tone.colors.text)
+        .foregroundStyle(prominence == .increased ? Ink.secondary : problem.tone.colors.text)
         .help(problem.help)
         .accessibilityLabel(problem.title)
     }
@@ -45,7 +43,6 @@ struct PRNumber: View {
   let pr: PRSummary
   /// False where the number sits in a button's label, in which a link gets no click.
   var linked = true
-  var color = Ink.secondary
 
   var body: some View {
     Group {
@@ -58,7 +55,7 @@ struct PRNumber: View {
     .captionFont()
     .monospacedDigit()
     .fixedSize()
-    .foregroundStyle(color)
+    .foregroundStyle(Ink.secondary)
     .help(pr.tooltip)
     .accessibilityValue(pr.status.rawValue)
   }

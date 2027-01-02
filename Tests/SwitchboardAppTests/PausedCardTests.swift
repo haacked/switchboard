@@ -4,7 +4,7 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// A paused session's Board card draws greyed out: dimmer text and a gray fill and edge.
+/// A paused session's Board card draws in gray: gray text, and a gray fill and edge.
 @Suite struct PausedCardTests {
   static func card(paused: Bool) -> SessionSummary {
     var s = needsItem("s1", state: .waiting)
@@ -12,16 +12,17 @@ import Testing
     return s
   }
 
-  @Test func aPausedCardIsDimmed() {
-    #expect(Self.card(paused: true).boardCardOpacity < 1)
+  /// `TextContrast` checks that `Ink.secondary` is readable.
+  @Test func aPausedCardDrawsItsTextInTheSecondaryInk() {
+    #expect(Self.card(paused: true).boardCardInk == Ink.secondary)
   }
 
-  @Test func anUnpausedCardIsNotDimmed() {
-    #expect(Self.card(paused: false).boardCardOpacity == 1)
+  @Test func anUnpausedCardDrawsItsTextInThePrimaryInk() {
+    #expect(Self.card(paused: false).boardCardInk == Ink.primary)
   }
 
   @Test func aPausedCardIsTintedGray() {
-    #expect(Self.card(paused: true).boardCardTint == .gray)
+    #expect(Self.card(paused: true).boardCardTint == Hue.gray)
   }
 
   @Test func anUnpausedCardKeepsItsStateColor() {

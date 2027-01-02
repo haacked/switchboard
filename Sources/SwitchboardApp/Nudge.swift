@@ -171,7 +171,7 @@ struct NudgeDraftView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+      Text(title).captionFont(.bold).secondaryText()
       // A nudge is plain text for Slack, and it holds a PR's title as GitHub gives it.
       DraftEditor(text: $text, editable: true, plainOnly: true, accessibilityLabel: title)
       if Self.showsReset(text: text, generated: generated) {
@@ -198,6 +198,7 @@ struct NudgeButton: View {
     .popover(isPresented: $presented, arrowEdge: .bottom) {
       if let text = Nudge.text(for: session, now: nowMs()), let pr = session.pr {
         NudgeDraftView(title: "Nudge for #\(pr.number)", generated: text)
+          .popoverSurface()
       }
     }
   }
@@ -232,6 +233,7 @@ struct NudgeAllMenu: View {
     }
     .popover(item: $chosen, arrowEdge: .bottom) { team in
       NudgeDraftView(title: "Nudge \(team.mention)", generated: Nudge.allText(team))
+        .popoverSurface()
     }
   }
 }

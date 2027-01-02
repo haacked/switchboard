@@ -27,6 +27,7 @@ struct SessionFilterMenu: View {
     .actionAnchor(.filter)
     .popover(isPresented: $model.showingFilter, arrowEdge: .bottom) {
       SessionFilterList(orgEntries: orgEntries, groupEntries: groupEntries)
+        .popoverSurface()
     }
   }
 }
@@ -47,13 +48,13 @@ private struct SessionFilterList: View {
           entry.key == OrgFilter.localKey
             ? "Sessions with no GitHub or GitLab remote" : "Sessions in \(entry.title) repos"
         }
-        Divider().padding(.vertical, 4)
+        Divider().surfaceLine().padding(.vertical, 4)
         FilterSection(heading: "Projects", filter: $model.groupFilter, entries: groupEntries, empty: "No projects yet.")
         {
           entry in
           entry.key == GroupFilter.ungroupedKey ? "Sessions in no project" : "Sessions in \(entry.title)"
         }
-        Divider().padding(.vertical, 4)
+        Divider().surfaceLine().padding(.vertical, 4)
         Text("The filter only hides sessions. They keep running.")
           .secondaryCaption().padding(.horizontal, 8)
       }
@@ -74,14 +75,14 @@ private struct FilterSection<Filter: KeyFilter>: View {
   var help: (FilterEntry) -> String
 
   var body: some View {
-    Text(heading).font(.caption.weight(.semibold)).secondaryText()
+    Text(heading).captionFont(.bold).secondaryText()
       .padding(.horizontal, 8).padding(.vertical, 2)
     row(
       title: Filter.allTitle, count: entries.reduce(0) { $0 + $1.count }, needsYou: 0, checked: filter.isAll,
       help: "Don't filter by \(heading.lowercased())"
     ) { filter = Filter(keys: [String]()) }
     if entries.isEmpty {
-      Text(empty).font(.callout).secondaryText().padding(8)
+      Text(empty).secondaryCaption().padding(8)
     }
     ForEach(entries) { entry in
       row(
@@ -158,7 +159,7 @@ struct FilterBar: View {
       }
       .padding(.horizontal, 10)
       .padding(.vertical, 6)
-      .background(.bar)
+      .background(Surface.shell)
     }
   }
 

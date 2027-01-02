@@ -18,7 +18,7 @@ struct GroupDescriptionView: View {
     if editing {
       TextField("Description", text: $draft, axis: .vertical)
         .lineLimit(1...5)
-        .font(.caption)
+        .captionFont()
         .textFieldStyle(.roundedBorder)
         .focused($focused)
         .onAppear { focused = true }
@@ -50,8 +50,8 @@ struct GroupDescriptionView: View {
       editing = true
     } label: {
       descriptionText
-        .font(.caption)
-        .foregroundStyle(group.description == nil ? .tertiary : .secondary)
+        .captionFont()
+        .foregroundStyle(group.description == nil ? Ink.tertiary : Ink.secondary)
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -83,15 +83,15 @@ struct GroupDescriptionView: View {
   /// that leaves the text as it was does not.
   private func approval(_ note: String, shown: String) -> some View {
     HStack(spacing: 4) {
-      Text(note).foregroundStyle(.secondary)
+      Text(note).secondaryText()
       Button("Approve") { model.approveGroupDescription(group.id, shown: shown) }
-        .buttonStyle(.link)
+        .linkButton()
         .help("Let this project's sessions see this description as yours")
         .accessibilityLabel("Approve the description of \(group.name)")
         .accessibilityIdentifier("group-description-approve-\(group.id)")
         .clickAnchor("group-description-approve-\(group.id)")
     }
-    .font(.caption2)
+    .captionFont()
     .lineLimit(1)
   }
 

@@ -214,14 +214,14 @@ struct LoopEditor: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(editing ? "Edit Loop" : "New Loop").font(.title2.bold())
+      Text(editing ? "Edit Loop" : "New Loop").font(TypeScale.name.font)
       if missing {
-        Text("This loop no longer exists.").foregroundStyle(.secondary)
+        Text("This loop no longer exists.").secondaryText()
       } else {
         fields
       }
       if let error = model.loopEditorError {
-        Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+        Text(error).failedCaption().textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
       }
       HStack {
@@ -270,7 +270,7 @@ struct LoopEditor: View {
         VStack(alignment: .leading) {
           Text("Command")
           TextEditor(text: $form.command)
-            .font(.body.monospaced())
+            .font(TypeScale.body.font.monospaced())
             .frame(minHeight: 80)
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
             .accessibilityLabel("Command")
@@ -278,13 +278,13 @@ struct LoopEditor: View {
           Text(
             "The command runs in the session's folder with your login shell. A command that runs a file there runs code that the session's Claude can edit."
           )
-          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          .secondaryCaption().fixedSize(horizontal: false, vertical: true)
         }
       } else {
         VStack(alignment: .leading) {
           Text("Prompt")
           TextEditor(text: $form.prompt)
-            .font(.body.monospaced())
+            .font(TypeScale.body.font.monospaced())
             .frame(minHeight: form.runner == .session ? 120 : 80)
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
             .accessibilityLabel("Prompt")
@@ -349,7 +349,7 @@ struct LoopEditor: View {
   }
 
   private func errorText(_ error: String) -> some View {
-    Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+    Text(error).failedCaption().fixedSize(horizontal: false, vertical: true)
   }
 
   static func runnerTitle(_ runner: Schedule.Runner) -> String {

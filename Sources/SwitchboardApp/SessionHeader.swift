@@ -313,7 +313,7 @@ struct SessionStatus: View {
   var body: some View {
     let reason = prefix + session.plainReason
     let text = InlineText(plain: reason, links: session.runningCommand == nil)
-      .foregroundStyle(.secondary).lineLimit(wraps ? nil : 1).truncationMode(.tail)
+      .secondaryText().lineLimit(wraps ? nil : 1).truncationMode(.tail)
     if let running = session.runningCommand {
       Button {
         showing = true
@@ -326,7 +326,7 @@ struct SessionStatus: View {
       .popover(isPresented: $showing, arrowEdge: .bottom) {
         ScrollView {
           Text(verbatim: running.command)
-            .font(CaptionStyle.monospaced.scaledFont)
+            .font(CaptionStyle.monospaced.font)
             .foregroundStyle(.primary)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,6 +336,7 @@ struct SessionStatus: View {
         .frame(width: 420)
         .frame(maxHeight: 240)
         .fixedSize(horizontal: false, vertical: true)
+        .popoverSurface()
       }
     } else {
       text.help(reason).textSelection(.enabled)

@@ -41,13 +41,13 @@ struct PanelRow<Actions: View>: View {
             open.action?()
             NSWorkspace.shared.open(open.url)
           }
-          .buttonStyle(.link)
+          .linkButton()
           .help(open.help)
           .accessibilityLabel(open.label)
         }
       }
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(verbatim: caption).font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: caption).secondaryCaption()
         Spacer(minLength: 0)
         actions()
       }
@@ -86,6 +86,7 @@ struct PopoverListButton<Content: View>: View {
         }
         .frame(maxHeight: 360)
         .frame(width: 420)
+        .popoverSurface()
       }
       // `showing` stays true when the button leaves the view because its list is empty. Without the reset, the
       // popover would open by itself when the list fills again.
@@ -93,6 +94,6 @@ struct PopoverListButton<Content: View>: View {
   }
 
   @ViewBuilder private func styled(_ button: Button<Text>) -> some View {
-    if link { button.buttonStyle(.link).font(.caption).lineLimit(1) } else { button }
+    if link { button.linkButton().captionFont().lineLimit(1) } else { button }
   }
 }

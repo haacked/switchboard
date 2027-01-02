@@ -156,7 +156,7 @@ private func approval(atHead: Bool?, commitsSince: Int? = nil, url: String? = ni
     let icon = MergeReviewPanel.icon(amber: false)
 
     #expect(icon.name == "checkmark.circle.fill")
-    #expect(icon.color == .green)
+    #expect(icon.color == Hue.green)
   }
 
   // MARK: Thread place

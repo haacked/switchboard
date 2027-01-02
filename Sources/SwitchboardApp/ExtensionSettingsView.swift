@@ -19,7 +19,7 @@ struct ExtensionSettingsView: View {
             // A new identity drops what the user typed for another extension.
             ExtensionDetail(info: info, offline: offline).id(info.id)
           } else {
-            Text("Choose an extension").foregroundStyle(.secondary)
+            Text("Choose an extension").secondaryText()
               .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }
@@ -27,7 +27,7 @@ struct ExtensionSettingsView: View {
         .frame(height: 520)
       } else if !offline {
         Text("No extensions are installed. The + button after the main window's tabs adds one.")
-          .foregroundStyle(.secondary)
+          .secondaryText()
       }
     }
     .padding(20)
@@ -64,6 +64,7 @@ private struct ExtensionList: View {
       List(selection: $model.extensionInSettings) {
         ForEach(installed, id: \.id) { info in
           ExtensionLabel(row: ExtensionRow(info))
+            .sidebarRowChrome(selected: model.extensionInSettings == info.id)
             .accessibilityElement(children: .combine)
             .clickAnchor("ext-pane-item-\(info.id)")
         }
@@ -98,8 +99,8 @@ private struct ExtensionDetail: View {
       VStack(alignment: .leading, spacing: 14) {
         HStack(alignment: .top) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: info.name).font(.title3.bold()).lineLimit(2).textSelection(.enabled)
-            Text(verbatim: info.id).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+            Text(verbatim: info.name).font(TypeScale.name.font).lineLimit(2).textSelection(.enabled)
+            Text(verbatim: info.id).captionFont(.monospaced).secondaryText().lineLimit(1)
               .truncationMode(.middle).help(Text(verbatim: info.id))
           }
           Spacer(minLength: Spacing.small)
@@ -213,7 +214,7 @@ private struct ExtensionSettingsFields: View {
         ForEach(form.settings, id: \.key) { setting in
           VStack(alignment: .leading, spacing: Spacing.xSmall) {
             // The font of the extension's own texts, as in the rows of its permissions.
-            Text(verbatim: setting.label).font(.callout.monospaced()).lineLimit(2).help(Text(verbatim: setting.label))
+            Text(verbatim: setting.label).captionFont(.monospaced).lineLimit(2).help(Text(verbatim: setting.label))
               .accessibilityHidden(true)
             field(setting)
           }

@@ -74,7 +74,7 @@ struct ListDetailSplit<ListContent: View, Detail: View>: View {
   }
 
   private func divider(base: CGFloat, width: CGFloat) -> some View {
-    Divider()
+    Divider().surfaceLine()
       .opacity(showsDivider ? 1 : 0)
       .frame(width: Self.dividerWidth)
       .overlay {
@@ -178,7 +178,7 @@ struct ListSectionHeader: View {
   var body: some View {
     HStack(spacing: 4) {
       if let collapsed {
-        Image(systemName: collapsed ? "chevron.right" : "chevron.down").captionFont(.small).accessibilityHidden(true)
+        Image(systemName: collapsed ? "chevron.right" : "chevron.down").captionFont().accessibilityHidden(true)
       }
       CountedTitle(title: title, count: count)
     }

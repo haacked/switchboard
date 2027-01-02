@@ -81,7 +81,7 @@ struct ExtensionLabel: View {
     HStack(spacing: Spacing.small) {
       // sbd lists the symbol only with the source of an extension that is on.
       Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
-        .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+        .frame(width: 18).foregroundStyle(info.enabled ? Ink.primary : Ink.secondary).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: info.name).lineLimit(1)
         Text(verbatim: row.stateText).secondaryCaption().lineLimit(1).help(Text(verbatim: row.stateText))
@@ -162,7 +162,7 @@ struct AddExtensionButton: View {
     .help(hasProblem ? "Extensions: something went wrong. Click to see it" : "Add, order, and update extensions")
     .accessibilityValue(hasProblem ? "Something went wrong" : "")
     .actionAnchor(.addExtension)
-    .popover(isPresented: $model.showingExtensions, arrowEdge: .trailing) { ExtensionsPopover() }
+    .popover(isPresented: $model.showingExtensions, arrowEdge: .trailing) { ExtensionsPopover().popoverSurface() }
   }
 }
 
@@ -182,11 +182,11 @@ private struct ExtensionsPopover: View {
 
   @ViewBuilder private var installedPage: some View {
     let installed = model.extensions.installed
-    Text("Extensions").font(.headline)
+    Text("Extensions").font(TypeScale.heading.font)
     ExtensionProblems(surface: .popover)
     if installed.isEmpty {
       Text("No extensions are installed. Each one adds a tab with the items of a tracker.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .secondaryText().fixedSize(horizontal: false, vertical: true)
     } else {
       List {
         ForEach(installed, id: \.id) { info in
@@ -199,7 +199,7 @@ private struct ExtensionsPopover: View {
       .scrollContentBackground(.hidden)
       .frame(height: min(CGFloat(installed.count) * 45, 315))
     }
-    Divider()
+    Divider().surfaceLine()
     HStack {
       Button("Browse Extensions…") { isBrowsing = true }.clickAnchor("ext-browse")
       Spacer()
@@ -236,9 +236,9 @@ struct ExtensionProblems: View {
       Text(verbatim: text).lineLimit(8).textSelection(.enabled).help(Text(verbatim: text))
         .fixedSize(horizontal: false, vertical: true)
     } icon: {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.warning.text)
     }
-    .font(.callout)
+    .captionFont()
   }
 }
 
@@ -296,7 +296,7 @@ private struct MarketplacePage: View {
     HStack {
       CardIconButton(systemImage: "chevron.left", label: "Back", help: "Installed extensions", action: back)
         .clickAnchor("ext-back")
-      Text("Browse Extensions").font(.headline)
+      Text("Browse Extensions").font(TypeScale.heading.font)
       Spacer()
       if state.isBrowsing { ProgressView().controlSize(.small) }
     }
@@ -306,7 +306,7 @@ private struct MarketplacePage: View {
         ForEach(state.listings, id: \.marketplace) { listing in
           VStack(alignment: .leading, spacing: Spacing.small) {
             // The marketplace gives itself its name, so its place on GitHub comes first.
-            Text(verbatim: listing.marketplace.text).font(.caption.bold()).lineLimit(2)
+            Text(verbatim: listing.marketplace.text).captionFont(.bold).lineLimit(2)
               .help(Text(verbatim: listing.name ?? listing.marketplace.text))
             if let error = listing.error { note(error) }
             ForEach(listing.entries, id: \.id) { entry in
@@ -341,7 +341,7 @@ private struct MarketplaceEntryView: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: entry.name).lineLimit(1).help(Text(verbatim: entry.name))
         Text(verbatim: "\(entry.id), by \(entry.publisher)").secondaryCaption().lineLimit(2)
-        Text(verbatim: entry.description).font(.caption).lineLimit(3).help(Text(verbatim: entry.description))
+        Text(verbatim: entry.description).captionFont().lineLimit(3).help(Text(verbatim: entry.description))
       }
       Spacer(minLength: 0)
       if model.extensions.working.contains(entry.id) {

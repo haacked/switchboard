@@ -100,8 +100,8 @@ struct CardView: View {
       }
       CardLeadView(lead: lead, session: card.session)
     } else {
-      Text(verbatim: text).font(.headline).accessibilityAddTraits(.isHeader)
-      if let description { InlineText(plain: description).foregroundStyle(.secondary) }
+      Text(verbatim: text).font(TypeScale.heading.font).accessibilityAddTraits(.isHeader)
+      if let description { InlineText(plain: description).secondaryText() }
     }
   }
 
@@ -304,7 +304,7 @@ struct CardView: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
           ForEach(proposal.settings, id: \.label) { row in
             GridRow {
-              Text(verbatim: row.label).foregroundStyle(.secondary).fixedSize()
+              Text(verbatim: row.label).secondaryText().fixedSize()
               Text(verbatim: Self.leftToRight(row.value.printable))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -367,7 +367,7 @@ struct CardView: View {
             HStack(spacing: 6) {
               Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary).accessibilityHidden(true)
               Text(verbatim: target.name)
-              Text(verbatim: target.id).captionFont(.monospaced).foregroundStyle(.secondary)
+              Text(verbatim: target.id).captionFont(.monospaced).secondaryText()
             }
           }
         }
@@ -604,7 +604,7 @@ struct CardList: View {
       }
       .frame(maxHeight: 360)
       .fixedSize(horizontal: false, vertical: true)
-      Divider()
+      Divider().surfaceLine()
     }
   }
 }
@@ -617,7 +617,7 @@ private struct TextBox: View {
   var body: some View {
     ScrollBox(maxHeight: maxHeight) {
       Text(verbatim: text)
-        .font(.body.monospaced())
+        .font(TypeScale.body.font.monospaced())
         .textSelection(.enabled)
     }
   }

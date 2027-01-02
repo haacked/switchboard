@@ -52,6 +52,7 @@ private struct MoreActionsButton: View {
         .buttonStyle(PopoverRowStyle())
         .padding(8)
         .frame(minWidth: 200)
+        .popoverSurface()
       }
     }
   }

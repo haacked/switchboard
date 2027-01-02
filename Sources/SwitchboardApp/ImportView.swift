@@ -32,7 +32,7 @@ struct ImportView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("Import Sessions").font(.title2.bold())
+        Text("Import Sessions").font(TypeScale.name.font)
         Spacer()
         Button(action: reload) {
           Label("Reload", systemImage: "arrow.clockwise")
@@ -50,7 +50,7 @@ struct ImportView: View {
       Text(
         "Claude sessions that run outside Switchboard. A session imports once no claude runs it, so exit claude in its terminal or stop its background job first."
       )
-      .foregroundStyle(.secondary)
+      .secondaryText()
       .fixedSize(horizontal: false, vertical: true)
       content
       ForEach(form.problems, id: \.self) { problem in
@@ -82,12 +82,12 @@ struct ImportView: View {
   @ViewBuilder private var content: some View {
     if let error = form.error {
       Text("Can't list the sessions: \(error)")
-        .foregroundStyle(.secondary)
+        .secondaryText()
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let list = form.list, list.sessions.isEmpty {
       Text((list.hidden > 0 ? "No Claude sessions in a worktree to import" : "No Claude sessions to import") + inRepo)
-        .foregroundStyle(.secondary)
+        .secondaryText()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if form.list == nil {
       ProgressView("Listing Claude sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -112,7 +112,7 @@ struct ImportView: View {
                   form.selected.formUnion(selectable)
                 }
               }
-              .buttonStyle(.link)
+              .linkButton()
               .disabled(selectable.isEmpty)
               .accessibilityLabel("\(label) in \(group.title)")
             }
@@ -208,6 +208,7 @@ struct ImportRow: View {
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.title).fontWeight(.medium).lineLimit(1)
+            .foregroundStyle(session.importable ? Ink.primary : Ink.secondary)
           Spacer()
           Text((session.account as NSString).abbreviatingWithTildeInPath)
             .secondaryCaption()
@@ -218,15 +219,14 @@ struct ImportRow: View {
           .truncationMode(.middle)
         if session.stoppable {
           WarningLabel("It waits idle in another terminal. Importing it exits that claude.")
-            .font(.caption)
+            .captionFont()
         } else if let runs = session.whereItRuns("It") {
           WarningLabel(runs)
-            .font(.caption)
+            .captionFont()
         }
       }
     }
     .padding(.vertical, 2)
-    .opacity(session.importable ? 1 : 0.75)
     .contentShape(Rectangle())
     .onTapGesture { if session.importable { selected.toggle() } }
   }
@@ -242,7 +242,7 @@ struct WarningLabel: View {
     Label {
       Text(text).textSelection(.enabled)
     } icon: {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.warning.text)
     }
   }
 }

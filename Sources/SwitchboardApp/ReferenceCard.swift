@@ -119,35 +119,35 @@ struct ReferenceCardView: View {
     let c = ReferenceCardContent(ref, load: store.details[ref.key], sessions: model.allSessions, now: nowMs())
     VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(header(c)).font(.caption).foregroundStyle(.secondary)
+        Text(header(c)).secondaryCaption()
         // The title is plain, so no card opens inside the card.
-        if let title = c.title { Text(verbatim: title).font(.headline).lineLimit(2) }
-        if let meta = c.meta { Text(verbatim: meta).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        if let title = c.title { Text(verbatim: title).font(TypeScale.heading.font).lineLimit(2) }
+        if let meta = c.meta { Text(verbatim: meta).secondaryCaption().lineLimit(1) }
       }
       if let chip = c.chip {
         Text(verbatim: chip.text)
-          .pill(chip.tone.color, size: .regular, plainText: true)
+          .pill(chip.tone.color, size: .regular)
       }
       if !c.labels.isEmpty {
         WrappingRow(spacing: 4) {
           ForEach(c.labels, id: \.self) { label in
-            Text(verbatim: label).font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-              .background(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
+            Text(verbatim: label).captionFont().padding(.horizontal, 6).padding(.vertical, 2)
+              .background(Capsule().strokeBorder(Surface.line))
           }
-          if c.extraLabels > 0 { Text(verbatim: "+\(c.extraLabels)").font(.caption2).foregroundStyle(.secondary) }
+          if c.extraLabels > 0 { Text(verbatim: "+\(c.extraLabels)").secondaryCaption() }
         }
       }
       if !c.prLines.isEmpty {
-        Text(verbatim: c.prLines.joined(separator: " · ")).font(.caption)
+        Text(verbatim: c.prLines.joined(separator: " · ")).captionFont()
       }
       if c.loading {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
-          Text("Loading…").font(.caption).foregroundStyle(.secondary)
+          Text("Loading…").secondaryCaption()
         }
       }
       if let message = c.message {
-        Text(verbatim: message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: message).secondaryCaption().fixedSize(horizontal: false, vertical: true)
       }
       if !c.sessions.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
@@ -179,10 +179,10 @@ struct ReferenceCardView: View {
 extension ReferenceCardContent.Tone {
   var color: Color {
     switch self {
-    case .green: .green
-    case .purple: .purple
-    case .red: .red
-    case .gray: .secondary
+    case .green: Hue.greenText
+    case .purple: Hue.purple
+    case .red: ProblemTone.failed.text
+    case .gray: Ink.secondary
     }
   }
 }

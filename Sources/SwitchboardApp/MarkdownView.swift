@@ -129,7 +129,7 @@ private struct MarkdownBlocksView: View {
               tableCell(cell, alignments[c], header: true).gridColumnAlignment(alignments[c].horizontal)
             }
           }
-          Divider()
+          Divider().surfaceLine()
           ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
             GridRow {
               ForEach(Array(row.enumerated()), id: \.offset) { c, cell in
@@ -143,12 +143,12 @@ private struct MarkdownBlocksView: View {
       }
       .scrollIndicators(.visible)
     case .rule:
-      Divider()
+      Divider().surfaceLine()
     case .details(let summary, let open, let blocks):
       DetailsView(summary: summary, blocks: blocks, expanded: open)
     case .footnotes(let notes):
       VStack(alignment: .leading, spacing: 4) {
-        Divider()
+        Divider().surfaceLine()
         ForEach(notes, id: \.number) { note in
           HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("\(note.number).").monospacedDigit()
@@ -156,7 +156,7 @@ private struct MarkdownBlocksView: View {
           }
         }
       }
-      .font(.callout)
+      .captionFont()
       .foregroundStyle(.secondary)
     }
   }
@@ -399,7 +399,7 @@ struct MarkdownCodeBlock: View {
 
   var body: some View {
     ScrollView(.horizontal) {
-      Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+      Text(verbatim: text).captionFont(.monospaced).padding(8).fixedSize(horizontal: true, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 6).fill(Surface.chip))

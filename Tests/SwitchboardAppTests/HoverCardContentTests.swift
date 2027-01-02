@@ -489,7 +489,8 @@ enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
       let inside = HoverCardBody.width - 24
 
       for (text, font) in [
-        (card.title, Font.headline), (card.problems[0].title, .caption), (try #require(card.summary), .callout),
+        (card.title, TypeScale.heading.font), (card.problems[0].title, TypeScale.secondary.font),
+        (try #require(card.summary), TypeScale.secondary.font),
       ] {
         let line = fittedSize(of: Text(verbatim: text).font(font), offered: .greatestFiniteMagnitude)
         try #require(line.width > inside)

@@ -37,7 +37,7 @@ struct RecentPlacesButton: View {
     ) {
       model.showingRecentPlaces.toggle()
     }
-    .popover(isPresented: $model.showingRecentPlaces, arrowEdge: .bottom) { RecentPlacesList() }
+    .popover(isPresented: $model.showingRecentPlaces, arrowEdge: .bottom) { RecentPlacesList().popoverSurface() }
   }
 }
 
@@ -86,7 +86,7 @@ private struct RecentPlacesList: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Recent").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 4)
+      Text("Recent").secondaryCaption().padding(.horizontal, 8).padding(.bottom, 4)
       ForEach(model.recentPlaces, id: \.self) { place in
         PlaceRow(title: model.label(for: place)) {
           model.go(to: place)

@@ -43,7 +43,7 @@ struct TriageDetail: View {
         SessionHeader(
           session: session, placement: .inboxCard,
           sidePanel: SidePanelToggle(session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside))
-        Divider()
+        Divider().surfaceLine()
         SidePanelSplit(
           session: session, showsBeside: showsPanelBeside, placement: $panelPlacement,
           contentMinWidth: { _ in ListDetailSplit<EmptyView, EmptyView>.detailMinWidth },
@@ -70,7 +70,7 @@ struct TriageDetail: View {
       VStack(alignment: .leading, spacing: 14) {
         switch session.inboxContent {
         case .failedRemoval:
-          InlineText(plain: session.reason).foregroundStyle(.secondary).textSelection(.enabled)
+          InlineText(plain: session.reason).secondaryText().textSelection(.enabled)
           FailedRemovalActions(session: session)
           reply
         case .pauseDue(let due):

@@ -2,13 +2,16 @@ import SwiftUI
 import SwitchboardCore
 
 extension View {
+  /// Draws the content of a sheet, which inherits neither the model nor the surface of the view that presents it.
+  func sheetContent(_ model: BoardModel) -> some View { appSurface(Surface.detail).environmentObject(model) }
+
   /// Shows `content` in a sheet while `key` holds a value. Dismissing the sheet sets `key` to nil.
   fileprivate func sheet<T, Content: View>(
     _ model: BoardModel, presenting key: ReferenceWritableKeyPath<BoardModel, T?>,
     @ViewBuilder content: @escaping (T) -> Content
   ) -> some View {
     sheet(isPresented: model.isPresent(key)) {
-      if let value = model[keyPath: key] { content(value).environmentObject(model) }
+      if let value = model[keyPath: key] { content(value).sheetContent(model) }
     }
   }
 }
@@ -136,22 +139,22 @@ struct ContentView: View {
       Text(model.sessionNames.replacingIDs(in: confirmation.message))
     }
     .sheet(item: $model.newSession) {
-      NewSessionView(request: $0).environmentObject(model)
+      NewSessionView(request: $0).sheetContent(model)
     }
     .sheet(isPresented: $model.showingImport) {
-      ImportView().environmentObject(model)
+      ImportView().sheetContent(model)
     }
     .sheet(isPresented: $model.showingSearch) {
-      SessionSearchView().environmentObject(model)
+      SessionSearchView().sheetContent(model)
     }
     .sheet(isPresented: isShowingQuickAsk) {
-      QuickAskView().environmentObject(model)
+      QuickAskView().sheetContent(model)
     }
     .sheet(isPresented: isShowingExplain) {
-      ExplainView().environmentObject(model)
+      ExplainView().sheetContent(model)
     }
     .sheet(isPresented: isShowingDoneRemoval) {
-      DoneRemovalSheet().environmentObject(model).inlineLinks(model)
+      DoneRemovalSheet().inlineLinks(model).sheetContent(model)
     }
     .sheet(model, presenting: \.pickingPauseTime) { id in
       UntilPicker(
@@ -237,7 +240,7 @@ private struct AccountChangeDialogs: View {
   var body: some View {
     Color.clear
       .sheet(item: $model.switchingAccount) {
-        AccountSwitchSheet(change: $0).environmentObject(model)
+        AccountSwitchSheet(change: $0).sheetContent(model)
       }
       .confirmationDialog(
         model.confirmingAccountMove?.title ?? "", isPresented: model.isPresent(\.confirmingAccountMove),
@@ -371,7 +374,7 @@ struct ServiceBanner: View {
 
   var body: some View {
     HStack {
-      Image(systemName: "bolt.horizontal.circle").foregroundStyle(.red)
+      Image(systemName: "bolt.horizontal.circle").foregroundStyle(ProblemTone.failed.text)
       VStack(alignment: .leading) {
         Text("sbd isn't answering").fontWeight(.medium)
         Text(problem).secondaryCaption().lineLimit(2)
@@ -383,7 +386,8 @@ struct ServiceBanner: View {
       }
     }
     .padding(10)
-    .background(.red.opacity(0.08))
+    .surfaceInk()
+    .background(ProblemTone.failed.background)
   }
 }
 
@@ -489,7 +493,7 @@ struct BoardView: View {
             LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
               Section {
                 ForEach(layout.lanes) { lane in
-                  Divider()
+                  Divider().surfaceLine()
                   VStack(alignment: .leading, spacing: 8) {
                     LaneHeader(title: lane.title, group: lane.group, count: lane.cells.joined().count)
                       .frame(width: rowWidth, alignment: .leading)
@@ -502,7 +506,7 @@ struct BoardView: View {
                         VStack(spacing: 8) {
                           ForEach(stack) { s in
                             BoardCard(
-                              session: s, keyboardFocused: s.id == ring, boardActive: focused, draggable: drops
+                              session: s, keyboardFocused: s.id == ring, draggable: drops
                             ) {
                               focused = true
                             }
@@ -527,7 +531,7 @@ struct BoardView: View {
                   .accessibilityLabel(lane.title)
                   .accessibilityIdentifier("board-row-\(lane.id)")
                 }
-                DoneFooter(sessions: layout.done, boardActive: focused) { focused = true }
+                DoneFooter(sessions: layout.done) { focused = true }
               } header: {
                 VStack(alignment: .leading, spacing: 8) {
                   WrappingRow(spacing: Self.columnSpacing) {
@@ -546,7 +550,7 @@ struct BoardView: View {
                   HStack(alignment: .center, spacing: Self.columnSpacing) {
                     ForEach(layout.columns, id: \.self) { column in
                       HStack(spacing: 4) {
-                        Text(column.title.uppercased()).captionFont(.bold).foregroundStyle(.secondary)
+                        Text(column.title).sectionLabel()
                           .lineLimit(1)
                         if column == .inReview { NudgeAllMenu(sessions: layout.cards) }
                       }
@@ -713,13 +717,13 @@ private struct LaneHeader: View {
           let pending = group.pendingApprovals
           if pending > 0 {
             Text(pending == 1 ? "1 change to approve" : "\(pending) changes to approve")
-              .captionFont().foregroundStyle(.orange)
+              .captionFont().foregroundStyle(AttentionState.needsYou.badgeText)
               .help("Approve each change at the description, under Links, or under Artifacts")
           }
           GroupAccountMenu(group: group)
           GroupChatButton(group: group)
           Button("Delete") { model.requestDeleteGroup(group) }
-            .buttonStyle(.link).captionFont()
+            .linkButton().captionFont()
             .help(
               group.sessions.isEmpty
                 ? "Delete this project" : "Delete this project and move its sessions to \(BoardRows.ungroupedTitle)"
@@ -745,8 +749,6 @@ private struct LaneHeader: View {
 /// The Done sessions and the sessions whose PR merged, collapsed to one line.
 private struct DoneFooter: View {
   let sessions: [SessionSummary]
-  /// The Board has keyboard focus.
-  let boardActive: Bool
   /// Gives the Board keyboard focus.
   let activate: () -> Void
   @State private var expanded = false
@@ -755,7 +757,7 @@ private struct DoneFooter: View {
 
   private func grid(_ cards: [SessionSummary]) -> some View {
     LazyVGrid(columns: Self.columns, spacing: 8) {
-      ForEach(cards) { s in BoardCard(session: s, boardActive: boardActive, activate: activate) }
+      ForEach(cards) { s in BoardCard(session: s, activate: activate) }
     }
   }
 
@@ -765,7 +767,7 @@ private struct DoneFooter: View {
       // steps. Its card stays visible while the rest collapse.
       let inInbox = sessions.filter { AttentionState.inbox.contains($0.state) }
       let collapsed = sessions.filter { !AttentionState.inbox.contains($0.state) }
-      Divider()
+      Divider().surfaceLine()
       if !inInbox.isEmpty { grid(inInbox) }
       // Every Done session is outside the Inbox states, so Delete All has
       // nothing to delete when the collapsed list is empty.
@@ -826,11 +828,11 @@ struct PlanArtifactList: View {
     ForEach(plans.filter { $0.source.kind == .artifact }) { plan in
       VStack(alignment: .leading, spacing: 4) {
         if let error = plan.error {
-          Text(error).captionFont().foregroundStyle(.red).lineLimit(3).help(error)
+          Text(error).failedCaption().lineLimit(3).help(error)
         }
         if plan.copyStale == true {
           Text(plan.read == nil ? "No copy of the artifact yet" : "Copy of the artifact may be old")
-            .captionFont().foregroundStyle(.orange)
+            .captionFont().foregroundStyle(ProblemTone.warning.text)
             .help("sb plan artifact read \(plan.id) asks the chat to read it again")
         }
         if let proposal = plan.proposal {
@@ -840,7 +842,7 @@ struct PlanArtifactList: View {
           Text(diffText)
             .captionFont(.monospaced).lineLimit(12).textSelection(.enabled)
           Button("Show changes") { diffShown = plan.id }
-            .buttonStyle(.link).captionFont()
+            .linkButton().captionFont()
             .popover(
               isPresented: Binding(get: { diffShown == plan.id }, set: { if !$0 { diffShown = nil } })
             ) {
@@ -849,6 +851,7 @@ struct PlanArtifactList: View {
                   .captionFont(.monospaced).textSelection(.enabled).fixedSize().padding()
               }
               .frame(width: 640, height: 360)
+              .popoverSurface()
             }
           // Reject stays available while publishing. A chat whose read or
           // publish fails never reports, and sbd refuses a new update until
@@ -890,12 +893,13 @@ struct GroupSuggestionButton: View {
       } label: {
         Label(label, systemImage: "lightbulb")
       }
-      .buttonStyle(.link)
+      .linkButton()
       .help("Show the projects that Switchboard suggests")
       .accessibilityLabel("Project suggestions: \(model.shownSuggestions.count)")
       .accessibilityIdentifier("group-suggestions-button")
       .popover(isPresented: $showing, arrowEdge: .bottom) {
         GroupSuggestionList().frame(width: 420)
+          .popoverSurface()
       }
       // GroupSuggestionButton keeps `showing` after the last suggestion
       // removes this button. Without the reset, the popover would open by
@@ -958,11 +962,11 @@ extension SessionSummary {
   /// Needs you is not a column, so its card keeps its column and gets an orange edge.
   var hasNeedsYouEdge: Bool { state == .needsYou }
 
-  /// A paused card draws its text at this opacity, so it reads as greyed out.
-  var boardCardOpacity: Double { pause == nil ? 1 : 0.45 }
+  /// The color of the card's main text. A paused card is gray, and its text stays readable.
+  var boardCardInk: Color { pause == nil ? Ink.primary : Ink.secondary }
 
   /// The color of the card's fill and edge. A paused card uses gray in place of its state's color.
-  var boardCardTint: Color { pause == nil ? state.color : .gray }
+  var boardCardTint: Color { pause == nil ? state.color : Hue.gray }
 }
 
 extension BoardHolder {
@@ -999,11 +1003,11 @@ struct HolderBadge: View {
 struct BoardCard: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.boardGeometry) private var boardGeometry
+  /// The width of the buttons in the lower corner, or 0 for a card without any.
+  @State private var buttonsWidth: CGFloat = 0
   let session: SessionSummary
   /// The Board has keyboard focus on this card, so it draws a ring.
   var keyboardFocused = false
-  /// The Board has keyboard focus, so a selected card draws the emphasized selection color.
-  var boardActive = false
   /// A drag of the card moves it, or the Board selection it belongs to, onto a lane.
   var draggable = false
   /// Gives the Board keyboard focus, so Escape, Return, and Space reach it after a click.
@@ -1025,12 +1029,9 @@ struct BoardCard: View {
     return parts.compactMap { $0 }.joined(separator: " · ")
   }
 
-  static func prNumberColor(emphasized: Bool) -> Color { emphasized ? Ink.onEmphasizedSelection : Ink.secondary }
-
   var body: some View {
     let s = session
     let selected = model.multiSelection.contains(s.id)
-    let emphasized = selected && boardActive
     ZStack(alignment: .bottomTrailing) {
       Button {
         activate()
@@ -1046,9 +1047,9 @@ struct BoardCard: View {
             Spacer()
             IssueBadge(session: s, linked: false)
             HStack(spacing: Spacing.xSmall) {
-              ProblemMark(session: s, onSelection: Ink.onEmphasizedSelection)
+              ProblemMark(session: s)
               if let pr = s.pr {
-                let number = PRNumber(pr: pr, linked: false, color: Self.prNumberColor(emphasized: emphasized))
+                let number = PRNumber(pr: pr, linked: false)
                 if pr.link != nil {
                   number.hidden().anchorPreference(key: PRLinkBounds.self, value: .bounds) { $0 }
                 } else {
@@ -1060,7 +1061,10 @@ struct BoardCard: View {
           }
           InlineText(plain: s.boardLine, links: false).secondaryCaption().lineLimit(2)
           if let note = s.backNote {
-            InlineText(plain: note, links: false).captionFont(.small).foregroundStyle(.orange).lineLimit(2)
+            // The warning tone is not readable enough on a selected card.
+            InlineText(plain: note, links: false).captionFont()
+              .foregroundStyle(selected ? Ink.primary : ProblemTone.warning.text)
+              .lineLimit(2)
           }
           CleanupNote(session: s)
           DoneWorktreeNote(session: s, isOnCard: true)
@@ -1079,22 +1083,19 @@ struct BoardCard: View {
               Text(statusLine(widestAge: true)).hidden()
               Text(statusLine())
             }
-            .captionFont(.small).monospacedDigit().foregroundStyle(.secondary)
+            .captionFont().monospacedDigit().foregroundStyle(.secondary)
           }
+          // The buttons lie over the card's lower corner.
+          .padding(.trailing, buttonsWidth)
         }
-        .opacity(s.boardCardOpacity)
+        .foregroundStyle(s.boardCardInk, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(
           RoundedRectangle(cornerRadius: 8)
-            .fill(
-              !selected
-                ? s.boardCardTint.opacity(0.08)
-                : Color(
-                  nsColor: emphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
-            )
+            .fill(selected ? Surface.selection : s.boardCardTint.opacity(0.08))
         )
-        .environment(\.backgroundProminence, emphasized ? .increased : .standard)
+        .environment(\.backgroundProminence, selected ? .increased : .standard)
         .overlay {
           RoundedRectangle(cornerRadius: 8)
             .stroke(
@@ -1122,8 +1123,7 @@ struct BoardCard: View {
         if let bounds, let pr = s.pr {
           GeometryReader { proxy in
             let rect = proxy[bounds]
-            PRNumber(pr: pr, color: Self.prNumberColor(emphasized: emphasized))
-              .opacity(s.boardCardOpacity)
+            PRNumber(pr: pr)
               .frame(width: rect.width, height: rect.height)
               .offset(x: rect.minX, y: rect.minY)
           }
@@ -1140,6 +1140,11 @@ struct BoardCard: View {
           if let base = s.mergeBase { MergeBaseButton(session: s, base: base) }
           if CleanupOffer.canCleanUp(s) { CleanupButton(session: s) }
           if s.isRemovableDone { DeleteButton(session: s) }
+        }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.size.width
+        } action: {
+          buttonsWidth = $0
         }
         .padding(6)
       }

@@ -57,7 +57,7 @@ struct PlanProposalCard: View {
     }
     .padding(.horizontal, Design.listInset / 2)
     .padding(.vertical, 10)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(Surface.list))
     .disabled(model.answeringProposals.contains(proposal.id))
     .accessibilityElement(children: .contain)
     .accessibilityLabel(proposal.title)

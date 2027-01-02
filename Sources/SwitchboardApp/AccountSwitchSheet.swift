@@ -9,14 +9,14 @@ struct AccountSwitchSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(change.title).font(.headline)
+      Text(change.title).font(TypeScale.heading.font)
       ScrollView {
         VStack(alignment: .leading, spacing: 10) {
           if change.switches { Text("New sessions use \(change.name) either way.") }
           if change.moves { Text(AccountMove.consequences) }
           let stays = change.stays
           if !stays.isEmpty {
-            Text("These sessions stay on their account:").font(.subheadline.bold())
+            Text("These sessions stay on their account:").captionFont(.section)
             ForEach(stays) { StayGroupView(group: $0) }
           }
         }
@@ -60,7 +60,7 @@ private struct StayGroupView: View {
     } else {
       DisclosureGroup {
         Text(verbatim: englishList(group.names))
-          .foregroundStyle(.secondary)
+          .secondaryText()
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
       } label: {

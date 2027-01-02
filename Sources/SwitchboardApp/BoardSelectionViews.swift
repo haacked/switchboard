@@ -194,7 +194,8 @@ struct CardDrag: ViewModifier {
         content.draggable(BoardDrag.payload(ids)) {
           Label("\(ids.count) sessions", systemImage: "square.stack")
             .padding(8)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .appSurface(Surface.detail)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
       } else {
         content.draggable(id)

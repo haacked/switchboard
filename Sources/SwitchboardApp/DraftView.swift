@@ -133,7 +133,7 @@ struct DraftView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).secondaryText() }
       DraftQuote(text: draft.text, plainOnly: Self.copiesPlain(draft))
       if let caption = DraftReplyView.mode(for: draft).caption { DraftCaption(text: caption) }
     }
@@ -281,12 +281,12 @@ struct DraftReplyView: View {
 
   private func posted(text: String, url: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).secondaryText() }
       DraftQuote(text: text, plainOnly: DraftView.copiesPlain(draft))
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
           .linkText()
-          .font(.callout)
+          .captionFont()
       }
     }
     .accessibilityElement(children: .contain)
@@ -295,7 +295,7 @@ struct DraftReplyView: View {
 
   private func editor(_ mode: Mode) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).secondaryText() }
       if let target { targetLine(target) }
       DraftEditor(
         text: $field.text, editable: mode.fieldEditable, plainOnly: DraftView.copiesPlain(draft),
@@ -314,7 +314,7 @@ struct DraftReplyView: View {
     author.link = URL(string: target.url)
     var line = AttributedString("Replies to ") + author + AttributedString(" \(target.place)")
     if !target.excerpt.isEmpty { line += AttributedString(": ‘\(target.excerpt)’") }
-    return Text(line).font(.callout).secondaryText()
+    return Text(line).secondaryCaption()
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }
@@ -357,7 +357,7 @@ struct DraftErrorLabel: View {
   let text: String
 
   var body: some View {
-    Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.failed.text).font(.callout)
+    Label(text, systemImage: "exclamationmark.triangle.fill").failedCaption()
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }
@@ -422,7 +422,7 @@ struct DraftEditor: View {
       QuoteBar()
       // The trailing padding leaves room for the copy button.
       TextEditor(text: $text)
-        .font(.body)
+        .font(TypeScale.body.font)
         .scrollContentBackground(.hidden)
         .disabled(!editable)
         .padding(.leading, 6)

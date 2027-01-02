@@ -48,9 +48,9 @@ struct DecisionThread: View {
           Text("Claude is answering…").secondaryText()
         }
       } else if let reply = exchange.reply {
-        MarkdownView(text: reply).font(.callout)
+        MarkdownView(text: reply).captionFont()
       } else if let error = exchange.error {
-        Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+        Label(error, systemImage: "exclamationmark.triangle").secondaryCaption()
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
       }
@@ -163,7 +163,7 @@ struct PendingAskNote: View {
   var systemImage = "hourglass"
 
   var body: some View {
-    Label("\(reason).", systemImage: systemImage).font(.callout).foregroundStyle(.secondary)
+    Label("\(reason).", systemImage: systemImage).secondaryCaption()
       .fixedSize(horizontal: false, vertical: true)
   }
 }

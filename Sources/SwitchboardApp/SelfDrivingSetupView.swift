@@ -38,7 +38,7 @@ struct SelfDrivingSetupView: View {
         VStack(alignment: .leading, spacing: 8) {
           projectPicker(setup)
           if let error = setup?.projectsError { caption(error) }
-          Text("Reviewers").font(.subheadline)
+          Text("Reviewers").sectionLabel()
           SelfDrivingReviewerPicker(
             rows: Self.reviewerRows(
               loaded: draft.loaded?.reviewers ?? [], selected: draft.fields.reviewers, members: setup?.members ?? []),
@@ -56,10 +56,10 @@ struct SelfDrivingSetupView: View {
       }
       Toggle("Show the Self-driving view", isOn: $draft.fields.enabled)
       ForEach(problems, id: \.self) { line in
-        Label(line, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        Label(line, systemImage: "exclamationmark.triangle").captionFont().foregroundStyle(ProblemTone.warning.text)
       }
       HStack {
-        if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
+        if let saveError { Text(saveError).failedCaption() }
         Spacer()
         Button("Save") { save() }
           .disabled(!draft.canSave(loading: model.selfDrivingSetupLoading))
@@ -254,7 +254,7 @@ struct SelfDrivingKeyField: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(Self.status(setup)).font(.headline).fixedSize(horizontal: false, vertical: true)
+      Text(Self.status(setup)).font(TypeScale.heading.font).fixedSize(horizontal: false, vertical: true)
       HStack {
         SecureField("Paste a personal API key", text: $text)
           .onSubmit { send(save: true) }
@@ -263,8 +263,10 @@ struct SelfDrivingKeyField: View {
         Button("Save Key") { send(save: true) }.disabled(!SelfDriving.isKeyShaped(key))
       }
       if let message = Self.message(answer) {
-        Text(message).font(.caption).foregroundStyle(answer?.setup.keyError == nil ? Color.secondary : Color.red)
-          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        Text(message).captionFont().foregroundStyle(
+          answer?.setup.keyError == nil ? Ink.secondary : ProblemTone.failed.text
+        )
+        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
       HStack {
         Button("Create Key…") {
@@ -370,9 +372,9 @@ struct SelfDrivingReviewerPicker: View {
         .padding(Spacing.xSmall)
       }
       .frame(height: 140)
-      .background(RoundedRectangle(cornerRadius: Radius.small).fill(.quaternary.opacity(0.5)))
+      .background(RoundedRectangle(cornerRadius: Radius.small).fill(Surface.chip))
       .overlay {
-        if rows.isEmpty { Text("Add a key to list the reviewers").foregroundStyle(.secondary) }
+        if rows.isEmpty { Text("Add a key to list the reviewers").secondaryText() }
       }
     }
   }
@@ -398,11 +400,11 @@ struct SelfDrivingReviewerPicker: View {
   @ViewBuilder
   private static func label(_ row: SelfDrivingSetup.ReviewerRow) -> some View {
     if row.unknown {
-      Text("Unknown person (\(row.uuid))").foregroundStyle(.secondary)
+      Text("Unknown person (\(row.uuid))").secondaryText()
     } else {
       HStack(spacing: Spacing.xSmall) {
         Text((row.name.isEmpty ? row.email : row.name) + (row.isKeyOwner ? " (you)" : ""))
-        if !row.name.isEmpty { Text(row.email).foregroundStyle(.secondary) }
+        if !row.name.isEmpty { Text(row.email).secondaryText() }
       }
     }
   }

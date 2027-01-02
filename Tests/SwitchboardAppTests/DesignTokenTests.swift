@@ -66,7 +66,16 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     TextPair("\($0.title) badge", $0.badgeText, on: $0.badgeBackground)
   }
 
-  static let all = surfaces + chips + badges
+  /// The colors that lists, sheets, and popovers give a word or a symbol.
+  static let hues = [("list", Surface.list), ("detail", Surface.detail)].flatMap { name, surface in
+    [
+      TextPair("green on \(name)", Hue.greenText, on: surface),
+      TextPair("blue on \(name)", Hue.blue, on: surface),
+      TextPair("purple on \(name)", Hue.purple, on: surface),
+    ]
+  }
+
+  static let all = surfaces + chips + hues + badges
 }
 
 @Suite struct TextContrast {
@@ -165,20 +174,10 @@ struct FillCase: Sendable, CustomTestStringConvertible {
     #expect(idealWidth(row) == idealWidth(name.font(TypeScale.body.font)))
   }
 
-  /// A group chat lists its conversations in the same rows, outside an app surface.
-  @Test(arguments: [11, 13, 15] as [CGFloat], [false, true])
-  func aSidebarRowElsewhereKeepsTheListsFont(listSize: CGFloat, selected: Bool) {
-    let name = Text("Rate limits for the public API").fontWeight(.medium)
-    let row = name.sidebarRowChrome(selected: selected).font(.system(size: listSize))
-
-    #expect(idealWidth(row) == idealWidth(name.font(.system(size: listSize))))
-  }
-
-  @Test func onlyAnAppSurfaceUsesTheTypeScale() {
+  @Test func aCaptionDrawsAtTheSecondarySize() {
     let text = Text("Waiting for a review")
 
-    #expect(idealWidth(text.captionFont()) == idealWidth(text.font(.caption)))
-    #expect(idealWidth(text.captionFont().appSurface(Surface.list)) == idealWidth(text.font(TypeScale.secondary.font)))
+    #expect(idealWidth(text.captionFont()) == idealWidth(text.font(TypeScale.secondary.font)))
   }
 }
 
@@ -191,6 +190,7 @@ struct FillCase: Sendable, CustomTestStringConvertible {
     case .goal: 15
     case .summary: 14
     case .body: 13
+    case .heading: 13
     case .secondary: 12
     case .sectionLabel: 11
     }
@@ -202,7 +202,8 @@ struct FillCase: Sendable, CustomTestStringConvertible {
   }
 
   @Test(arguments: [
-    (TypeScale.question, Font.Weight.semibold), (.name, .semibold), (.goal, .medium), (.sectionLabel, .semibold),
+    (TypeScale.question, Font.Weight.semibold), (.name, .semibold), (.goal, .medium), (.heading, .semibold),
+    (.sectionLabel, .semibold),
   ])
   func hasItsWeight(step: TypeScale, weight: Font.Weight) {
     #expect(step.weight == weight)

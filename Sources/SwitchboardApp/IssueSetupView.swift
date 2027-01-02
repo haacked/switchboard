@@ -38,12 +38,12 @@ struct IssueSetupView: View {
       GroupBox("Sources") {
         VStack(alignment: .leading, spacing: 6) {
           if list?.sources.isEmpty ?? true {
-            Text("No sources yet").foregroundStyle(.secondary)
+            Text("No sources yet").secondaryText()
           }
           ForEach(list?.sources ?? [], id: \.key) { source in
             HStack {
               Text(source.name).fontWeight(.medium)
-              Text(filterText(source)).foregroundStyle(.secondary)
+              Text(filterText(source)).secondaryText()
               Spacer()
               Button {
                 sourceError = nil
@@ -56,7 +56,7 @@ struct IssueSetupView: View {
               .accessibilityLabel("Remove \(source.key)")
             }
           }
-          Divider()
+          Divider().surfaceLine()
           HStack {
             TextField("Org or owner/name", text: $name)
             Menu {
@@ -78,12 +78,13 @@ struct IssueSetupView: View {
               .keyboardShortcut(returnOwner == .add ? .defaultAction : nil)
           }
           if let problem = addProblem ?? sourceError {
-            Text(problem).font(.caption).foregroundStyle(.red)
+            Text(problem).failedCaption()
           } else {
             Text(
               "Sources decide which issues are fetched. A repository needs no filter. An org needs a label or a person."
             )
-            .font(.caption).foregroundStyle(.secondary)
+            .secondaryCaption()
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
         .padding(4)
@@ -97,7 +98,8 @@ struct IssueSetupView: View {
           Text(
             "Sorts fetched issues into the Mine and Team views, with backlog issues last. It doesn't change which issues are fetched."
           )
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
+          .fixedSize(horizontal: false, vertical: true)
         }
         .padding(4)
       }
@@ -111,7 +113,7 @@ struct IssueSetupView: View {
       }
       HStack {
         if let saveError {
-          Text(saveError).font(.caption).foregroundStyle(.red)
+          Text(saveError).failedCaption()
         }
         Spacer()
         Button("Save") { save() }

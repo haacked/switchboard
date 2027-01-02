@@ -24,7 +24,7 @@ struct LinkRowView: View {
         LinkApproveButton(title: row.spokenTitle, anchor: "\(anchor)-approve") { model.approveLink(row) }
       }
       Button("Remove") { model.removeLink(row) }
-        .buttonStyle(.link).captionFont()
+        .linkButton().captionFont()
         .help(row.removeHelp)
         .accessibilityLabel("Remove link \(row.spokenTitle)")
         .clickAnchor("\(anchor)-remove")
@@ -41,7 +41,7 @@ struct LinkApproveButton: View {
 
   var body: some View {
     Button("Approve", action: action)
-      .buttonStyle(.link).captionFont()
+      .linkButton().captionFont()
       .help("Let this project's sessions see this link")
       .accessibilityLabel("Approve link \(title)")
       .clickAnchor(anchor)
@@ -67,7 +67,7 @@ struct GroupLinksLink: View {
       ForEach(links.rows) { row in
         LinkRowView(row: row, anchor: "group-link-\(row.owner.id)-\(row.link.id)")
       }
-      if !links.rows.isEmpty { Divider() }
+      if !links.rows.isEmpty { Divider().surfaceLine() }
       GroupLinkForm(group: group.id)
     }
   }

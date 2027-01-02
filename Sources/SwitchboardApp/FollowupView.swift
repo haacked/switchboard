@@ -14,10 +14,10 @@ struct FollowupView: View {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 8) {
-            Text(session.name).font(.title3.bold()).textSelection(.enabled)
+            Text(session.name).font(TypeScale.name.font).textSelection(.enabled)
             StateBadge(state: session.state)
           }
-          InlineText(plain: session.reason).foregroundStyle(.secondary)
+          InlineText(plain: session.reason).secondaryText()
         }
         Spacer()
         StartButton(session: session)
@@ -41,10 +41,10 @@ struct FollowupView: View {
         if let pending = followup.trigger.pending { DetailRow(label: "Trigger", value: pending) }
         if let link = followup.link {
           GridRow {
-            Text("Link").foregroundStyle(.secondary)
+            Text("Link").secondaryText()
             // A follow-up made from a file plan links the file's path.
             if let url = link.hasPrefix("/") ? URL(fileURLWithPath: link) : URL(string: link) {
-              Link(link, destination: url).lineLimit(1)
+              Link(link, destination: url).linkText().lineLimit(1)
             } else {
               Text(link)
             }
@@ -52,18 +52,18 @@ struct FollowupView: View {
         }
         if let parent = session.parent {
           GridRow {
-            Text("Parent").foregroundStyle(.secondary)
+            Text("Parent").secondaryText()
             if let p = model.sessionNames.entry(parent), !p.removed {
-              Button(p.name) { model.selection = parent }.buttonStyle(.link)
+              Button(p.name) { model.selection = parent }.linkButton()
             } else {
-              Text("\(model.sessionNames.name(parent)) (removed)").foregroundStyle(.secondary)
+              Text("\(model.sessionNames.name(parent)) (removed)").secondaryText()
             }
           }
         }
         if let created = session.created { DetailRow(label: "Added", value: ago(created) + " ago") }
       }
-      .font(.callout)
-      Divider()
+      .captionFont()
+      Divider().surfaceLine()
       ScrollView {
         InlineText(plain: followup.prompt)
           .textSelection(.enabled)
@@ -88,7 +88,7 @@ struct DetailRow: View {
 
   var body: some View {
     GridRow {
-      Text(label).foregroundStyle(.secondary)
+      Text(label).secondaryText()
       Text(value).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
     }
   }

@@ -34,7 +34,7 @@ struct MessageField: View {
           .disabled(model.sending.contains(session) || draft.isEmpty)
       }
       if let error = draft.error {
-        InlineText(plain: error).captionFont().foregroundStyle(ProblemTone.failed.text)
+        InlineText(plain: error).failedCaption()
       }
     }
     .overlay {
