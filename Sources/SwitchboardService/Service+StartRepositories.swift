@@ -7,8 +7,12 @@ extension Service {
     SessionHost.repositories(at: folder, in: site.config.repos, home: try site.expand("~"))
   }
 
-  /// What a new session saves for `folder`, an absolute path on the host, or nil when the host's `repos` don't name it.
+  /// What a new session saves for `folder`, or nil when the host's `repos` don't name it. `folder` is as typed: absolute,
+  /// below `~`, or relative to the host's home. Pass the folder that `repos` or the user named and not the one that git
+  /// printed, because git prints a checkout's real path, which `repos` don't name when they name a symlink or a
+  /// subfolder.
   func startRepositories(at folder: String, on site: RemoteSite) throws -> Box<StartRepositories>? {
+    let folder = try site.expand(SessionHost.hostFolder(folder, cwd: try site.userHome()))
     let names = try repositories(at: folder, on: site)
     return names.isEmpty ? nil : Box(StartRepositories(folder: folder, names: names))
   }

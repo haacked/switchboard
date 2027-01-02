@@ -161,6 +161,28 @@ import Testing
     }
   }
 
+  /// The start of an issue, an item, or a report.
+  @Test(.timeLimit(.minutes(2)))
+  func anItemStartThroughASymlinkSavesTheRepositoriesOfTheFolderThatReposName() throws {
+    try withReadyService(host: ["repos": ["o/n": "~/src"]], config: ["sessionNames": ["enabled": false]]) {
+      _, service, facts in
+      try makeListedCheckout("\(facts.home)/data/src")
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(facts.home)/src", withDestinationPath: "\(facts.home)/data/src")
+      var request = NewSession(path: "", branch: "b1", worktree: true, prompt: "hello")
+      var use: SiteKey?
+      defer { service.endSiteUse(use) }
+
+      let id = try onLargeStack {
+        let place = try service.place(&request, on: .host("mini"), of: "o/n", noun: "issue", use: &use)
+        return try service.newItemSession(request, at: place).session.id
+      }
+
+      let saved = service.queue.sync { service.entries[id]?.session.startRepositories?.value }
+      #expect(saved == StartRepositories(folder: "\(facts.home)/src", names: ["o/n"]))
+    }
+  }
+
   @Test(.timeLimit(.minutes(2)), arguments: [nil, "b1"] as [String?])
   func aNewSessionSavesTheRepositoriesOfTheFolderItAskedFor(branch: String?) throws {
     try withReadyService(host: ["repos": ["o/n": "~/src", "o/other": "~/other"]]) { _, service, facts in

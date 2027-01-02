@@ -42,11 +42,8 @@ extension Service {
         return found
       }
       if let host {
-        // git prints the checkout's real path, which `repos` don't name when they name a symlink or a subfolder.
-        let remote = try remoteSite(.host(host))
         let typed = named.flatMap { Self.configuredCheckout($0, in: repos) } ?? spawn.repository
-        let folder = try remote.expand(SessionHost.hostFolder(typed, cwd: try remote.userHome()))
-        startRepositories = try self.startRepositories(at: folder, on: remote)
+        startRepositories = try self.startRepositories(at: typed, on: remoteSite(.host(host)))
       }
     }
 
