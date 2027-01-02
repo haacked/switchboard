@@ -70,6 +70,11 @@ enum PlannedScope {
         "repository", "branch", "prompt", "base", "wait", "parent", "name", "model", "autoMode", "planMode", "host",
       ],
       refs: ["parent"]),
+    // devbox-spawn-on-mac, decision 2: every key but `caller` shows on the card that the ask opens.
+    "local-start-ask": Row(
+      keys: ["repository", "branch", "base", "prompt", "name", "model", "autoMode", "planMode", "caller"],
+      refs: ["caller"]),
+    "local-start-pending": Row(keys: ["card", "caller"], refs: ["caller"]),
   ]
 
   /// Every op of `handle` and `dispatch` that the plan refuses from a host. `accounts` is here although the plan
@@ -147,6 +152,8 @@ enum PlannedScope {
     case "new": ["path": "/srv/new"]
     case "spawn": ["repository": "o/n", "branch": "b1", "prompt": "hello"]
     case "send": ["session": "m1", "text": "hello"]
+    case "local-start-ask": ["repository": "o/n", "branch": "b1", "prompt": "hello"]
+    case "local-start-pending": ["card": 3]
     default: ["session": "m1"]
     }
   }
@@ -332,6 +339,12 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
     ("ls", "session"), ("wait", "on"), ("get", "Session"), ("send", "session "), ("events", "follow"),
     ("link-add", "from"), ("link-add", "insideClaude"), ("link-rm", "group"),
     ("link-rm", "Link"), ("new", "item"), ("resume", "group"), ("resume", "scope"), ("resume", "caller"),
+    ("local-start-ask", "account"), ("local-start-ask", "group"), ("local-start-ask", "issue"),
+    ("local-start-ask", "wait"), ("local-start-ask", "followup"), ("local-start-ask", "after"),
+    ("local-start-ask", "path"), ("local-start-ask", "worktree"), ("local-start-ask", "parent"),
+    ("local-start-ask", "requestId"), ("local-start-ask", "manualMode"), ("local-start-ask", "host"),
+    ("local-start-ask", "session"), ("local-start-ask", "by"), ("local-start-ask", "insideClaude"),
+    ("local-start-pending", "session"), ("local-start-pending", "host"), ("local-start-pending", "from"),
   ])
   func aKeyThatTheOpDoesNotReadIsRefused(op: String, key: String) {
     var args = PlannedScope.baseArgs(op)
@@ -501,6 +514,27 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
   }
 
   // MARK: The host of a new session
+
+  @Test(arguments: ["local-start-ask", "local-start-pending", "new", "spawn"])
+  func anOpAboutAStartIsRefusedFromAPerSessionBox(op: String) {
+    var boxed = session("b1", host: "boxes", name: "b1")
+    boxed.box = Box(BoxRecord(workspace: "devbox-tester-b1"))
+    let args = PlannedScope.baseArgs(op)
+
+    let (refused, why) = refuses("a session on a per-session box can't start sessions") {
+      try HostScope.authorize(
+        Request(op: op, args: .object(args)), site: .box(host: "boxes", session: "b1"), sessions: [boxed])
+    }
+
+    #expect(refused, "\(why)")
+  }
+
+  /// `new` and `spawn` get their `host` here. An ask starts nothing on the host, so it gets none.
+  @Test func anAskForAStartOnTheMacGetsNoHost() throws {
+    let args = PlannedScope.baseArgs("local-start-ask")
+
+    #expect(try authorize("local-start-ask", args).args == .object(args))
+  }
 
   @Test(arguments: ["new", "spawn"], [JSON?.none, .string("mini")])
   func aNewSessionFromTheHostRunsOnTheHost(op: String, host: JSON?) throws {

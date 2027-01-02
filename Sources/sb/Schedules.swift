@@ -106,16 +106,10 @@ func proposalArgs(_ a: Args, _ args: [String: JSON]) -> [String: JSON] {
 /// Waits up to `--timeout` seconds, 60 by default, for the decision on the script proposal whose card is `text`, and
 /// prints it.
 func scriptProposalCommand(_ a: Args, card text: String) {
-  guard let id = Int64(text) else { die("--pending needs the card number that sb schedule printed") }
-  let timeout = a.values["--timeout"].map { Double($0) ?? -1 } ?? 60
-  guard timeout >= 0 else { die("--timeout needs a number of seconds") }
-  let status: ScriptProposalStatus
-  do {
-    status = try client.awaitScriptProposal(id, timeout: timeout)
-  } catch {
-    die("\(error)")
-  }
-  if a.json { return printJSON((try? JSON(encoding: status)) ?? .null) }
+  guard
+    let status = awaitPending(
+      a, card: text, source: "card number that sb schedule", { try client.awaitScriptProposal($0, timeout: $1) })
+  else { return }
   switch status.decision {
   case .pending: print("The script still waits for the user's decision. Nothing runs yet.")
   case .approved: print("The user allowed the script. It is schedule \(status.schedule ?? "?").")
