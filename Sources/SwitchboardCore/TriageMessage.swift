@@ -33,9 +33,8 @@ public struct TriageDetails: Codable, Equatable, Sendable {
     public var url: String
   }
 
-  /// Whether the app opens Details at first. It is true for a group message
-  /// and for a permission prompt whose Summary does not show the whole call,
-  /// so the user never sends or allows text that the Inbox shows in part.
+  /// Whether the summary shows less than what the item sends or allows. It is true for a group message and for a
+  /// permission prompt whose summary does not show the whole call. The app always shows both whole.
   public var openByDefault: Bool
   public var lastReply: String?
   public var toolInput: ToolInput?

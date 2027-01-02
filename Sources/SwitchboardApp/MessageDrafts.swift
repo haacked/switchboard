@@ -7,7 +7,7 @@ struct KeptDraft: Equatable, Identifiable {
   enum Kind: Equatable {
     /// An edited draft reply that no shown item offers for posting.
     case reply
-    /// The Other answer to a decision.
+    /// The typed answer to a decision.
     case answer
     /// A question to the session about a decision.
     case question
@@ -96,7 +96,7 @@ final class MessageDrafts {
   /// draft, with the group's id after it.
   private static let groupKeyPrefix = "group:"
 
-  /// The key of the unsent Other answer to one decision of a session's list. The list's ref is part of the key,
+  /// The key of the unsent typed answer to one decision of a session's list. The list's ref is part of the key,
   /// so a later list's decision with the same number starts empty.
   static func otherAnswerKey(session: String, ref: String, decision: Int) -> String {
     "\(decisionKeyPrefix)\(session)/\(ref)/\(decision)/other"

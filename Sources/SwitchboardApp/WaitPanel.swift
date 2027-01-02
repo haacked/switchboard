@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The overdue waits that raised an Inbox item, between the Summary and the
+/// The overdue waits that raised an Inbox item, between the summary and the
 /// Drafts: what each wait is on, who set it and when, and its target's
 /// current state, with Clear wait, Check now, and Open PR or Open thread.
 struct WaitPanel: View {

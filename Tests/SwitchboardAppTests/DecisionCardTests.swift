@@ -179,7 +179,7 @@ import Testing
   }
 }
 
-/// How the Summary section lays out the item's summary and callouts.
+/// How the card lays out the item's summary and callouts.
 @Suite struct DecisionCardSummaryLayout {
   static let callouts = [Callout(kind: .warning, title: "CI is red", body: "The lint job fails.")]
   static let summary = "Two review items are open.\nThe parser changed."
@@ -193,13 +193,13 @@ import Testing
     DecisionCard.summaryLayout(summary: summary, callouts: callouts, listOpen: listOpen)
   }
 
-  /// The step view moves the callouts into Details, so the Summary keeps only its first line.
-  @Test func anOpenDecisionListShowsTheFirstLine() {
-    #expect(layout(listOpen: true) == .firstLine)
+  /// The callouts go into a group, so the steps stay near the top.
+  @Test func anOpenDecisionListIsCompact() {
+    #expect(layout(listOpen: true) == .compact)
   }
 
-  @Test func anOpenDecisionListShowsTheFirstLineOfAnEmptySummary() {
-    #expect(layout(summary: "", callouts: [], listOpen: true) == .firstLine)
+  @Test func anOpenDecisionListIsCompactWithAnEmptySummary() {
+    #expect(layout(summary: "", callouts: [], listOpen: true) == .compact)
   }
 
   @Test func aSummaryWithCalloutsShowsColumns() {
@@ -219,7 +219,7 @@ import Testing
   }
 }
 
-/// "No summary yet. Details holds the last reply." shows only for a fallback
+/// "No summary yet." shows only for a fallback
 /// with no options and no summary.
 @Suite struct DecisionCardMissingSummary {
   static let yesNo = [
@@ -464,50 +464,29 @@ private let draftPlacements: [DraftPlacement] = [
   }
 }
 
-/// The Inbox hides a held card's call in the Action only when Details holds
-/// that call, so the whole call always shows somewhere.
-@Suite struct DecisionCardHidesTheCallOnlyWhenDetailsHoldIt {
+/// The item's title and call give way only to the card that shows them.
+@Suite struct DecisionCardOwnCard {
+  private func card(kind: Card.Kind = .permission, ref: String = "card:7", session: String = "s1") throws -> Card {
+    let number = try #require(Int64(ref.dropFirst("card:".count)))
+    return Card(
+      decision: Event(id: number, session: session, t: 1, kind: "decision", data: [:]), kind: kind, tool: "Bash",
+      summary: "")
+  }
+
   private let item = TriageItem(
     title: "Approve", kind: .approval, summary: "Claude asks to run `ls`.", source: .card, ref: "card:7",
     details: TriageDetails(toolInput: .init(tool: "Bash", text: "ls")))
 
-  @Test func theItemsOwnCardWithItsCallInDetailsIsCompact() {
-    #expect(DecisionCard.detailsHoldCall(cardSession: "s1", cardRef: "card:7", of: item, session: "s1"))
+  @Test(arguments: [("card:7", "s1", true), ("card:8", "s1", false), ("card:7", "s2", false)])
+  func onlyTheSessionsCardWithTheItemsRefIsItsOwn(_ ref: String, _ session: String, _ own: Bool) throws {
+    let card = try self.card(ref: ref, session: session)
+    #expect(DecisionCard.isOwn(card, of: item, on: needsItem("s1")) == own)
   }
 
-  @Test func anotherCardOfTheSameSessionShowsItsCall() {
-    #expect(!DecisionCard.detailsHoldCall(cardSession: "s1", cardRef: "card:8", of: item, session: "s1"))
-  }
-
-  @Test func anotherSessionsCardWithTheSameRefShowsItsCall() {
-    #expect(!DecisionCard.detailsHoldCall(cardSession: "s2", cardRef: "card:7", of: item, session: "s1"))
-  }
-
-  /// An older sbd wrote no `message`, so the item decodes with empty Details
-  /// whatever the tool. A Write call's Summary names only the file.
-  @Test(arguments: [
-    ("Bash", "Claude asks to run `rm -rf build && make`."),
-    ("Write", "Claude asks to run Write b.swift."),
-  ])
-  func anOlderItemShowsTheCallForAnyTool(_ tool: String, _ summary: String) throws {
-    let old: JSON = [
-      "title": .string("Approve \(tool)"), "kind": "approval", "summary": .string(summary), "options": [],
-      "callouts": [], "source": "card", "ref": "card:7",
-    ]
-    let decoded = try JSONDecoder().decode(TriageItem.self, from: Data(old.text.utf8))
-
-    #expect(decoded.details.toolInput == nil)
-    #expect(!DecisionCard.detailsHoldCall(cardSession: "s1", cardRef: "card:7", of: decoded, session: "s1"))
-  }
-
-  @Test func anItemFromAnOlderSbdHasNoCallInDetailsSoTheCardShowsIt() throws {
-    let old = """
-      {"title": "Approve", "kind": "approval", "summary": "Claude asks to run `ls`.", "options": [],
-       "callouts": [], "source": "card", "ref": "card:7"}
-      """
-    let decoded = try JSONDecoder().decode(TriageItem.self, from: Data(old.utf8))
-
-    #expect(!DecisionCard.detailsHoldCall(cardSession: "s1", cardRef: "card:7", of: decoded, session: "s1"))
+  /// A card that draws nothing would otherwise hide the title, the summary, and the call together.
+  @Test(arguments: [Card.Kind.script, .send, .question])
+  func aCardThatDrawsNothingIsNotTheItemsOwn(_ kind: Card.Kind) throws {
+    #expect(try !DecisionCard.isOwn(card(kind: kind), of: item, on: needsItem("s1")))
   }
 }
 
@@ -530,7 +509,7 @@ private func panelOptions(_ item: TriageItem, listOpen: Bool) -> [Int] {
 
 /// The Evaluate and Address review comments options show only as buttons under the threads of Before you merge. The
 /// Action never draws them, because its buttons send neither the checked nor the shown threads. Every other option stays
-/// in the Action at its own number.
+/// on the card at its own number.
 @Suite struct DecisionCardReviewOptions {
   @Test(arguments: [MergeMethod.merge, .mergeQueue, .trunk, .unknown])
   func theActionLeavesOutBothReviewOptions(_ method: MergeMethod) throws {
@@ -571,7 +550,7 @@ private func panelOptions(_ item: TriageItem, listOpen: Bool) -> [Int] {
     #expect(DecisionCard.actionOptionIndices(item) == [0, 1, 2])
   }
 
-  /// Every thread has a reply, so the rule offers neither option and the Action shows the rest.
+  /// Every thread has a reply, so the rule offers neither option and the card shows the rest.
   @Test func anItemWithoutCoveredThreadsKeepsItsOptions() {
     let pr = reviewedPR(
       details: MergeDetails(

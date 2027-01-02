@@ -21,7 +21,7 @@ private func sessionWait(on id: String, named name: String, note: String? = nil)
     id: "w1", kind: .session, session: Wait.SessionTarget(id: id, name: name), state: .done, note: note, created: 0)
 }
 
-/// The segments that a wait line's `InlineText` draws, as the side panel and the Details Waits section draw them.
+/// The segments that a wait line's `InlineText` draws, as the side panel and the wait panel draw them.
 private func segments(_ wait: Wait, names: SessionNames = names, links: Bool = true) -> [InlineText.Segment] {
   InlineText.segments(wait.lineText(names: names), names: names, repo: nil, links: links).0
 }

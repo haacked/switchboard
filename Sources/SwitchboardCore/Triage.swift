@@ -762,9 +762,9 @@ extension SessionFacts {
 public enum ReplyPresentation: Equatable, Sendable {
   /// The short reply shows as the Summary's text, in place of the model's or the fallback's summary.
   case replacesSummary
-  /// A "Read full reply" button shows the reply in place.
+  /// A "Read the full reply" link opens the reply in the side panel.
   case collapsed
-  /// The Summary shows no reply. Details still does.
+  /// The Summary shows no reply. The side panel can still show it.
   case none
 }
 
@@ -1186,8 +1186,8 @@ public enum Triage {
     !facts.promptOpen && verdict.source == .reply
   }
 
-  /// A reply of at most this many characters, after trimming, shows whole. A Details pane at 1024 pt shows about
-  /// that much without scrolling.
+  /// A reply of at most this many characters, after trimming, shows whole. The Inbox's pane at 1024 pt shows
+  /// about that much without scrolling.
   public static let wholeReplyCharacters = 1_200
   /// A reply of at most this many lines, after trimming, shows whole.
   public static let wholeReplyLines = 20
@@ -1365,7 +1365,7 @@ public enum Triage {
   }
 
   /// The title of a plan's approval, which names the plan's file when the call writes one.
-  static func planTitle(_ card: Card) -> String {
+  public static func planTitle(_ card: Card) -> String {
     title(planFile(card).map { "approve the plan in \($0)" } ?? "approve the plan")
   }
 

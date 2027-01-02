@@ -89,6 +89,13 @@
 # the session. In a window 1024 pt wide, it checks through the app's ShellSelfTest commands that the session view
 # shows the card's command and its Allow button, clicks Allow, and checks through sb that the script is stored and
 # the card is closed.
+# The card check opens two Inbox cards in a window of 1024 by 650 pt. On a card with decisions it checks that the question, the named
+# steps, and the buttons show inside the window at one scroll position that leaves the last option out, that the link
+# opens the reply's part in the side panel and Escape closes it, that a click on a step opens it,
+# that Ask about this opens there, keeps its field through the Escape that closes the reply, and closes on the next one,
+# and that Skip then skips that step's decision. On an approval it checks that the question, the command's box,
+# and Allow show inside the window and that Allow answers the hook. The app's test commands read where a view is and
+# not its text.
 # The loops check opens New Loop… on the Loops view, picks Script in its Runs picker, and checks that the editor shows
 # the command and timeout fields and no account field. It then adds a script loop from the Manager's shell pane, runs
 # it once through sb, clicks the loop's Output… button, and checks that the Output sheet shows the run's log and its
@@ -148,7 +155,7 @@
 # stopped session could move too. It then runs the same item on the Manager conversation's row, checks that the app
 # asks first, presses the confirmation's button, and checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect,
-# boarddrag, wake, links, header, rail, group, scriptcard, loops, stack, you, codex, inboxadvance, items, extensions,
+# boarddrag, wake, links, header, rail, group, scriptcard, card, loops, stack, you, codex, inboxadvance, items, extensions,
 # operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder in /tmp when it exits, whether or not
 # the checks passed. It keeps the app's log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
@@ -163,9 +170,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | rail | group | scriptcard | loops | stack | you | codex | inboxadvance | items | extensions | operatorchat | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | rail | group | scriptcard | card | loops | stack | you | codex | inboxadvance | items | extensions | operatorchat | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, rail, group, scriptcard, loops, stack, you, codex, inboxadvance, items, extensions, operatorchat, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, rail, group, scriptcard, card, loops, stack, you, codex, inboxadvance, items, extensions, operatorchat, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -997,6 +1004,16 @@ check_drops() {
 
 if wants drops; then check_drops; fi
 
+# A hook that sbd holds until its card gets an answer, as claude's PermissionRequest hook does.
+held_hook() { # <session> <tool> <input> <out>
+  jq -nc --arg t "$home/$1.jsonl" --arg tool "$2" --argjson input "$3" \
+    '{hook_event_name: "PermissionRequest", session_id: "stub", transcript_path: $t,
+      permission_mode: "default", tool_name: $tool, tool_input: $input, cwd: "/tmp"}' |
+    SB_SESSION_ID="$1" "$bin_dir/sb" hook >"$4" 2>&1 &
+}
+
+session_has_card() { sb get --json "$1" | jq -e '.cards | length > 0' >/dev/null; }
+
 # Each field logs its text after each key, and sbd or the held hook shows what Claude got.
 check_keys() {
   check=keys
@@ -1017,13 +1034,6 @@ CARD
  {"number": 1, "header": "Name", "question": "What name?", "options": [{"label": "to-do"}, {"label": "note"}]},
  {"number": 2, "header": "Ship", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}
 CARD
-  # A hook that sbd holds until its card gets an answer, as claude's PermissionRequest hook does.
-  held_hook() { # <session> <tool> <input> <out>
-    jq -nc --arg t "$home/$1.jsonl" --arg tool "$2" --argjson input "$3" \
-      '{hook_event_name: "PermissionRequest", session_id: "stub", transcript_path: $t,
-        permission_mode: "default", tool_name: $tool, tool_input: $input, cwd: "/tmp"}' |
-      SB_SESSION_ID="$1" "$bin_dir/sb" hook >"$4" 2>&1 &
-  }
   new_session keys-deny
   deny=$session
   held_hook "$deny" Bash '{"command": "make clean"}' "$shots/deny.out"
@@ -1033,9 +1043,8 @@ CARD
     '{"questions": [{"question": "Which fruit?", "header": "Fruit", "multiSelect": false,
       "options": [{"label": "apple", "description": "red"}, {"label": "pear", "description": "green"}]}]}' \
     "$shots/ask.out"
-  has_card() { sb get --json "$1" | jq -e '.cards | length > 0' >/dev/null; }
-  wait_for 20 has_card "$deny" || fail "the permission hook made no card"
-  wait_for 20 has_card "$ask" || fail "the question hook made no card"
+  wait_for 20 session_has_card "$deny" || fail "the permission hook made no card"
+  wait_for 20 session_has_card "$ask" || fail "the question hook made no card"
   new_session keys-inbox
   inbox=$session
 
@@ -1044,7 +1053,7 @@ CARD
     case $view in
     inbox) target=(SB_INBOX="$inbox") ;;
     reply) target=(SB_INBOX="$reply") field="What else?" ;;
-    decision) target=(SB_INBOX="$decide") field="Type your own answer" ;;
+    decision) target=(SB_INBOX="$decide") field="Type another answer" ;;
     deny) target=(SB_SELECT="$deny") field="Message for Claude (optional)" ;;
     answer) target=(SB_SELECT="$ask") field="Or type an answer" ;;
     prompt) target=(SB_SHEET=new) field=prompt ;;
@@ -1886,6 +1895,104 @@ check_scriptcard() {
 }
 
 if wants scriptcard; then check_scriptcard; fi
+
+check_card() {
+  check=card
+  local shots="$home/shots/card" decide allow result detail
+  mkdir "$shots"
+  echo "Checking the Inbox cards of a decision list and an approval…"
+  new_session card-decide
+  decide=$session
+  # The stand-in runs no hooks, so the check posts the hook that ends a turn. Its text is the session's last reply.
+  sb get "$decide" --json |
+    jq -c '{hook_event_name: "Stop", session_id: .claudeSessionId, cwd: .cwd, last_assistant_message: "The reply names the coupon table."}' |
+    SB_SESSION_ID="$decide" "$bin_dir/sb" hook >"$shots/stop.out" 2>&1 ||
+    fail "sbd refused the Stop hook: $(cat "$shots/stop.out")"
+  # Five options with a long detail make the first decision taller than the pane, so its body scrolls.
+  detail=$(printf 'It keeps the name that the other lists use, and every view that shows it reads the same. %.0s' 1 2 3)
+  jq -n --arg detail "$detail" '{title: "Two decisions", summary: "It needs two decisions.", decisions: [
+      {number: 1, header: "Name", question: "What name?",
+        options: [["to-do", "note", "task", "item", "entry"][] | {label: ., detail: $detail}]},
+      {number: 2, header: "Ship", question: "Ship it?", options: [{label: "Yes"}, {label: "No"}]}]}' |
+    SB_SESSION_ID="$decide" sb summary set >/dev/null || fail "sb summary set refused the decisions"
+  new_session card-allow
+  allow=$session
+  held_hook "$allow" Bash '{"command": "make clean", "description": "Remove the build output"}' "$shots/allow.out"
+  wait_for 20 session_has_card "$allow" || fail "the permission hook made no card"
+
+  shows() { [ "$(app where)" = "inbox(Optional(\"$1\"))" ]; }
+  # `anchors-shown` doesn't scroll, so the names that it puts in are in the window at one scroll position.
+  card_shows() { # <anchor…>
+    local name
+    result=$(app anchors-shown card-)
+    for name in "$@"; do [[ ",$result," == *",$name:in,"* ]] || return 1; done
+  }
+  panel_is() { [ "$(app side-panel)" = "$1" ]; }
+  # Only a panel that has a reply draws the reply's part.
+  reply_drawn() { result=$(app anchors-shown session-reply-); [[ ",$result," == *",session-reply-text:in,"* ]]; }
+  # The recorded answers as [[number, skipped], …]. A failed read prints an empty string, which is no expected value.
+  recorded() { sb decide --json "$decide" | jq -c '[.answers[]? | [.number, .skip == true]]'; }
+  recorded_is() { [ "$(recorded)" = "$1" ]; }
+
+  SB_INBOX="$decide" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "$decide" || fail "the app did not show the Inbox item of $decide: $(app where)"
+  # The typed answer is out of view only in a window this low, and CI's display has room for it.
+  pinned 1024 650
+  # A view over the card doesn't put an anchor out, so the reply must be closed for the read.
+  panel_is closed || fail "the reply is open before a click on its link: $(app side-panel)"
+  wait_for 20 card_shows card-question card-step-1 card-step-2 card-step-review card-skip card-ask card-back card-next card-read-reply ||
+    fail "the decision card does not show its question, steps, and buttons inside the window: $result"
+  # The last option is under the pane's edge. A read that scrolls to each anchor would put it in.
+  [[ ",$result," == *",card-typed-answer:out,"* ]] ||
+    fail "the read of the decision card did not leave the typed answer out, so it scrolled or the card fits the pane: $result"
+  app snapshot "$shots/decisions.png" >/dev/null
+  wait_for 10 pressed card-read-reply || fail "the app could not click the link to the reply: $result"
+  wait_for 10 panel_is reply || fail "the link did not open the reply in the side panel: $(app side-panel)"
+  wait_for 10 reply_drawn || fail "the side panel does not show the reply's part inside the window: $result"
+  app snapshot "$shots/reply.png" >/dev/null
+  app escape >/dev/null
+  wait_for 10 panel_is closed || fail "Escape did not close the reply: $(app side-panel)"
+  wait_for 10 pressed card-step-2 || fail "the app could not click the second step: $result"
+  wait_for 10 pressed card-ask || fail "the app could not click Ask about this: $result"
+  wait_for 10 card_shows card-ask-close || fail "Ask about this did not open its field: $result"
+  # With the reply open, the first Escape closes only the reply, and the next one reaches the question field.
+  # The link can lose a click that arrives while the field takes the focus. Another click is safe, because the link only
+  # opens the reply.
+  reply_opens() { panel_is reply || { pressed card-read-reply && panel_is reply; }; }
+  wait_for 10 reply_opens || fail "the link did not open the reply beside the question field: $result, $(app side-panel)"
+  app escape >/dev/null
+  wait_for 10 panel_is closed || fail "Escape did not close the reply beside the question field: $(app side-panel)"
+  card_shows card-ask-close || fail "the Escape that closed the reply closed the question field too: $result"
+  app escape >/dev/null
+  ask_closed() { card_shows card-question card-skip card-ask && [[ $result != *card-ask-close* ]]; }
+  wait_for 10 ask_closed ||
+    fail "Escape did not close the question field and leave the decision in view: $result, focus on $(app focus)"
+  # Both decisions draw the same controls. Skip answers the one that shows, so the recorded number tells that the
+  # click opened the second step and that the Escapes left it open.
+  recorded_is '[]' || fail "an answer was recorded before the click on Skip: $(recorded)"
+  wait_for 10 pressed card-skip || fail "the app could not click Skip: $result"
+  wait_for 10 recorded_is '[[2,true]]' || fail "Skip after the Escapes did not skip only decision 2: $(recorded)"
+  app width restore >/dev/null
+  end_app
+
+  SB_INBOX="$allow" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "$allow" || fail "the app did not show the Inbox item of $allow: $(app where)"
+  pinned 1024 650
+  wait_for 20 card_shows card-question card-command card-allow ||
+    fail "the approval does not show its question, its command's box, and Allow inside the window: $result"
+  app snapshot "$shots/approval.png" >/dev/null
+  wait_for 10 pressed card-allow || fail "the app could not click Allow: $result"
+  allowed() { jq -e '[.. | .behavior? // empty] == ["allow"]' "$shots/allow.out" >/dev/null 2>&1; }
+  wait_for 20 allowed || fail "Allow did not answer the hook: $(cat "$shots/allow.out")"
+  app width restore >/dev/null
+  end_app
+  save_shots
+  echo "ok: card (the question, steps, and buttons show at one scroll position at 1024 by 650 pt, the reply's part opens and closes, Skip and Allow reach sbd, the approval shows its command's box)"
+}
+
+if wants card; then check_card; fi
 
 check_loops() {
   check=loops

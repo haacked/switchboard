@@ -7,9 +7,13 @@ enum DecisionStep: Hashable {
   case review
 }
 
+/// What the Inbox keeps about the open list with `ref`.
 struct DecisionStepEntry: Equatable {
   var ref: String
-  var step: DecisionStep
+  var step: DecisionStep?
+  /// Whether the ask field is open, by decision number. A decision without a value has an open field while its
+  /// question has unsent text.
+  var asking: [Int: Bool] = [:]
 }
 
 /// What the user answers a decision with. `options` holds 1-based option numbers.
@@ -109,7 +113,7 @@ struct DecisionSteps {
   static func keyAction(
     _ key: KeyEquivalent, modifiers: EventModifiers, onReview: Bool, options: Int, focus: DecisionFocus? = nil
   ) -> DecisionKeyAction? {
-    guard focus != .other, focus != .ask else { return nil }
+    guard focus?.isTextField != true else { return nil }
     let modifiers = modifiers.intersection([.shift, .command, .option, .control])
     if key == .return { return modifiers == [.command, .shift] ? (onReview ? .submit : .next) : nil }
     guard modifiers.isDisjoint(with: [.command, .option, .control]) else { return nil }
@@ -121,8 +125,9 @@ struct DecisionSteps {
     case "s": return onReview ? nil : .skip
     case "a", "/": return onReview ? nil : .focusAsk
     default:
-      guard !onReview, let n = Int(String(key.character)), n >= 1, n <= options else { return nil }
-      return .pick(n)
+      guard !onReview, let n = Int(String(key.character)), n >= 1, n <= options + 1 else { return nil }
+      // The typed answer is the last option.
+      return n > options ? .focusOther : .pick(n)
     }
   }
 }

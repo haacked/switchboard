@@ -373,7 +373,7 @@ struct DraftCaption: View {
 
 /// A draft's Markdown beside a quote bar, on a rounded background, with a copy button.
 struct DraftQuote: View {
-  /// A taller draft scrolls inside the quote, so the Action stays near the Summary.
+  /// A taller draft scrolls inside the quote, so the options stay near the summary.
   static let maxHeight: CGFloat = 240
 
   let text: String

@@ -188,7 +188,11 @@ import SwitchboardCore
         return responder is TerminalView ? "terminal" : "\(type(of: responder))"
       case "side-panel":
         guard let id = model.selection ?? model.currentInboxItem else { return "no session" }
-        if rest == "open" { model.openSidePanel = id }
+        if rest == "open" {
+          model.replyPanel = nil
+          model.openSidePanel = id
+        }
+        if model.replyPanel == id { return "reply" }
         return model.openSidePanel == id ? "open" : "closed"
       case "overlay":
         guard let request = model.shortcutsOverlay else { return "hidden" }
@@ -273,10 +277,10 @@ import SwitchboardCore
         return "\(DragWatch.sessions)"
       case "width":
         return setWidth(rest)
-      case "anchors":
+      case "anchors", "anchors-shown":
         let args = rest.split(separator: " ").map(String.init)
         guard let prefix = args.first else { return "no prefix" }
-        return anchors(prefix: prefix, container: args.count > 1 ? args[1] : nil)
+        return anchors(prefix: prefix, container: args.count > 1 ? args[1] : nil, scrolls: words[0] == "anchors")
       case "click-anchor":
         return click(anchor: rest, throughWindow: false)
       case "press-anchor":
@@ -714,8 +718,10 @@ import SwitchboardCore
     }
 
     /// The anchors whose names start with `prefix`, each with whether it lies inside the window and `container`. They
-    /// go by name, or with `drawnOrder` from the top of the window down.
-    static func anchors(prefix: String, container: String?, drawnOrder: Bool = false) -> String {
+    /// go by name, or with `drawnOrder` from the top of the window down. Each anchor scrolls into view before it is
+    /// read. Without `scrolls`, nothing scrolls, and an anchor that a scroll view cuts is out, so the answer is one
+    /// scroll position's. An anchor under another view, such as the side panel over the content, still counts as in.
+    static func anchors(prefix: String, container: String?, drawnOrder: Bool = false, scrolls: Bool = true) -> String {
       var found: [(text: String, anchor: ClickAnchorView)] = []
       for root in roots {
         // The frame view is the window's whole area. A content view can be larger than it, and a click outside it
@@ -724,12 +730,15 @@ import SwitchboardCore
         let bounds = root.convert(root.bounds, to: nil).intersection(frameView.convert(frameView.bounds, to: nil))
         let box = container.flatMap { ClickAnchorView.find($0, in: root) }
         for anchor in ClickAnchorView.all(prefix: prefix, in: root) {
-          anchor.scrollToVisible(anchor.bounds)
-          root.layoutSubtreeIfNeeded()
+          if scrolls {
+            anchor.scrollToVisible(anchor.bounds)
+            root.layoutSubtreeIfNeeded()
+          }
           let frame = anchor.convert(anchor.bounds, to: nil)
           // A container that the window doesn't hold puts every anchor out.
           let inside =
             (container == nil || box != nil)
+            && (scrolls || anchor.visibleRect.insetBy(dx: -1, dy: -1).contains(anchor.bounds))
             && anchorIsInside(frame, window: bounds, container: box.map { $0.convert($0.bounds, to: nil) })
           found.append(("\(anchor.name):\(inside ? "in" : "out")", anchor))
         }

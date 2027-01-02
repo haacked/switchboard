@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The facts and the problems of a session that its header shows, and the PR that a card's Details shows.
+/// The facts and the problems of a session that its header shows, and the PR that the reply's panel names.
 struct SessionInfo {
   let session: SessionSummary
 

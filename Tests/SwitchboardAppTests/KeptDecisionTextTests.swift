@@ -348,13 +348,19 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(hosted.staticTexts(text).count == 1)
   }
 
-  /// The step view, and not a test, tells the draft which decision it is about.
+  /// The step view and its bar, and not a test, tell the drafts which decision they are about.
   @Test func theStepViewNamesTheDecisionOfItsFields() {
     let s = listed("a")
     let model = appliedModel([s])
     _ = HostedView(
-      DecisionStepView(session: s, list: s.shownDecisions!, step: .constant(.decision(2)))
-        .environmentObject(model).frame(width: 700))
+      VStack {
+        DecisionStepView(
+          session: s, list: s.shownDecisions!, step: .constant(.decision(2)),
+          focus: FocusState<DecisionFocus?>().projectedValue, openAsk: {})
+        DecisionStepBar(
+          session: s, list: s.shownDecisions!, step: .constant(.decision(2)), openAsk: {})
+      }
+      .environmentObject(model).frame(width: 700))
     model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "Call it task"
     model.askDraft(session: "a", ref: "summary:1", decision: 2).text = "why not B?"
 

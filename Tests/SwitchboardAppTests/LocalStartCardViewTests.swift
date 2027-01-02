@@ -38,8 +38,8 @@ private func card(
 
 /// The places where the app shows the card.
 private enum Place: String, CaseIterable, CustomTestStringConvertible, Sendable {
-  case whole, compact, sessionList, inbox
-  /// The Inbox passes `compact` for an item whose Details hold the card's call.
+  case whole, besideTheItemsCard, sessionList, inbox
+  /// An item whose Details hold the card's call.
   case inboxWithDetails
 
   var testDescription: String { rawValue }
@@ -47,14 +47,13 @@ private enum Place: String, CaseIterable, CustomTestStringConvertible, Sendable 
   /// The view in its place. The session and its item repeat no field of the card.
   @MainActor func view(_ card: Card, _ model: BoardModel) throws -> HostedView {
     switch self {
-    case .whole, .compact:
-      return hosted(CardView(card: card, draft: model.draft(for: card), compact: self == .compact), model)
+    case .whole, .besideTheItemsCard:
+      let placement: CardPlacement = self == .whole ? .terminals : .inboxOther
+      return hosted(CardView(card: card, draft: model.draft(for: card), placement: placement), model)
     case .sessionList:
       return hosted(CardList(cards: [card]), model)
     case .inbox, .inboxWithDetails:
-      let session = Self.session(card, details: self == .inboxWithDetails)
-      let item = try #require(session.triage)
-      return hosted(DecisionCard(session: session, item: item, step: .constant(nil)), model)
+      return InboxCard(model, id: card.session).hosted
     }
   }
 
@@ -171,7 +170,9 @@ private func show(_ card: Card, in place: Place) throws -> HostedView {
     let shown = hosted.elements.text
     #expect(shown.contains(prompt), "\(shown)")
     #expect(shown.contains(name), "\(shown)")
-    #expect(hosted.elements.filter { $0.role == "AXLink" }.map(\.label).isEmpty)
+    // The Inbox's card has one link of its own.
+    let links = hosted.elements.filter { $0.role == "AXLink" }.map(\.label)
+    #expect(links.filter { $0 != "See Claude's latest steps" } == [], "\(links)")
   }
 
   /// A second line in the name could read as another row of the card.

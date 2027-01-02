@@ -247,6 +247,8 @@ final class BoardModel: ObservableObject {
   @Published var terminalFocus: String?
   /// The session whose side panel is open over its content. A panel beside the content has a stored setting instead.
   @Published var openSidePanel: String?
+  /// The Inbox session whose reply shows in the side panel, beside the content or over it.
+  @Published var replyPanel: String?
   /// The view in the open panel that returns the keyboard focus when the panel closes.
   weak var sidePanelKeys: SidePanelKeys?
   /// The Board's open cards as it last drew them. BoardView keeps it current. The Go menu's ⌘T state and
@@ -2084,9 +2086,26 @@ final class BoardModel: ObservableObject {
   /// Sets the step for the list with `ref`. A write for a list that the session no longer shows is dropped, because
   /// `DecisionStepView` sets the step after sbd accepts an answer, and the list can change in the meantime.
   func setDecisionStep(_ step: DecisionStep?, session: String, ref: String) {
+    updateDecisionEntry(session: session, ref: ref) { $0.step = step }
+  }
+
+  /// Whether the field that asks the session about the decision is open.
+  func asksDecision(session: String, ref: String, decision: Int) -> Bool {
+    if let entry = decisionSteps[session], entry.ref == ref, let asking = entry.asking[decision] { return asking }
+    return !askDraft(session: session, ref: ref, decision: decision).text.isBlank
+  }
+
+  func setAsksDecision(_ asking: Bool, session: String, ref: String, decision: Int) {
+    updateDecisionEntry(session: session, ref: ref) { $0.asking[decision] = asking }
+  }
+
+  /// Changes the entry of the list with `ref`. An entry of another list is dropped.
+  private func updateDecisionEntry(session: String, ref: String, _ change: (inout DecisionStepEntry) -> Void) {
     guard allSessions.first(where: { $0.id == session })?.stepList?.ref == ref else { return }
-    let entry = step.map { DecisionStepEntry(ref: ref, step: $0) }
-    if decisionSteps[session] != entry { decisionSteps[session] = entry }
+    var entry = decisionSteps[session].flatMap { $0.ref == ref ? $0 : nil } ?? DecisionStepEntry(ref: ref)
+    change(&entry)
+    let kept = entry == DecisionStepEntry(ref: ref) ? nil : entry
+    if decisionSteps[session] != kept { decisionSteps[session] = kept }
   }
 
   /// Answers one decision of the list whose ref the user saw. `answered`
@@ -2449,7 +2468,7 @@ final class BoardModel: ObservableObject {
     messageDrafts.optionDraft(session: session, item: item, index: index)
   }
 
-  /// What the user typed as the Other answer to one decision and has not sent. `about` names the decision once its
+  /// What the user typed as an answer to one decision and has not sent. `about` names the decision once its
   /// item is gone.
   func otherAnswerDraft(session: String, ref: String, decision: Int, about: PendingDecision? = nil)
     -> MessageField.Draft

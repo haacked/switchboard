@@ -603,7 +603,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
   /// When sbd last read the PR from GitHub, set only when that read is older than three poll intervals.
   public var lateRead: Int64?
 
-  /// "read 12m ago" when the PR has a late read, as Details shows it beside the PR's line.
+  /// "read 12m ago" when the PR has a late read, as the reply's side panel shows it beside the PR's line.
   public func lateReadText(now: Int64 = nowMs()) -> String? { lateRead.map { "read \(ago($0, now: now)) ago" } }
 
   public init(_ pr: PullRequest) {
