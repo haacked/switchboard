@@ -461,9 +461,9 @@ public final class Service {
   var startsRunning: [StartKey: DispatchGroup] = [:]
   /// The hosts whose `local-start-ask` runs git now. Only the state queue reads and writes it.
   var localStartAsks: Set<SiteKey> = []
-  /// The decision of each `localStart` card, by the card's id, whose `local_start_decided` event the store refused.
-  /// Only the state queue reads and writes it.
-  var unstoredLocalStartDecisions: [Int64: LocalStartDecision] = [:]
+  /// The `local_start_decided` data of a claimed `localStart` card that the store refused, by the card's id, with the
+  /// session that asked. The card stays open until the store takes it. Only the state queue reads and writes it.
+  var unstoredLocalStartDecisions: [Int64: (session: String, data: JSON)] = [:]
   /// The `localStart` cards whose expiry the store refused at least once. Only the state queue reads and writes it.
   var unstoredExpiries: Set<Int64> = []
   /// The sessions whose PR `merge` or a merge action is merging.
@@ -4885,6 +4885,7 @@ public final class Service {
       deferDueQuestions(now: now)
       expireGroupMessages(now: now)
       expireScriptProposals(now: now)
+      storeLocalStartDecisions()
       expireLocalStarts(now: now)
       readyDueFollowups(now: now)
       pollDocketsIfDue(now: now)

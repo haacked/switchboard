@@ -704,9 +704,28 @@ extension LocalStartBench {
     var decision: String { self == .failed ? "failed" : "approved" }
   }
 
-  /// The card closed in memory, so the host must read the decision from there until sbd starts again.
+  /// The ids of the cards whose decision waits for the store.
+  private func waiting(_ b: LocalStartBench) -> [Int] {
+    b.service.queue.sync { b.service.unstoredLocalStartDecisions.keys.map { Int($0) }.sorted() }
+  }
+
+  private func storeDecisions(_ b: LocalStartBench) {
+    b.service.queue.sync { b.service.storeLocalStartDecisions() }
+  }
+
+  private func expectClaimed(
+    _ card: Int, _ b: LocalStartBench, sourceLocation: SourceLocation = #_sourceLocation
+  ) throws {
+    #expect(try b.cards().map { $0["starting"] } == [true], sourceLocation: sourceLocation)
+    #expect(try b.decisions(card).isEmpty, sourceLocation: sourceLocation)
+    #expect(waiting(b) == [card], sourceLocation: sourceLocation)
+    try b.expectStatus(card, "pending", sourceLocation: sourceLocation)
+  }
+
+  /// A host that read a decision from memory could read another one after a restart. So the card stays open, and no
+  /// answer and no expiry decides it a second time.
   @Test(.timeLimit(.minutes(1)), arguments: Unstored.allCases)
-  private func aDecisionThatTheStoreRefusedIsWhatTheHostReads(_ end: Unstored) throws {
+  private func aDecisionThatTheStoreRefusesWaitsForTheStore(_ end: Unstored) throws {
     try withAnswerBench { b in
       let card = try b.opened()
       try refuseEvents("local_start_decided", b.home)
@@ -716,10 +735,87 @@ extension LocalStartBench {
       let answer = try b.answer(card)
 
       #expect(answer.ok == (end == .approved), "\(answer)")
-      #expect(try b.decisions(card).isEmpty)
-      #expect(try b.cards().isEmpty)
-      try b.expectStatus(card, end.decision)
+      try expectClaimed(card, b)
       #expect(try b.status(.number(Double(card)), from: "m2").error == "no request \(card) of yours")
+      storeDecisions(b)
+      b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
+      for behavior in ["allow", "deny"] {
+        #expect(try b.answer(card, behavior).error?.contains("you already allowed card \(card)") == true)
+      }
+      try expectClaimed(card, b)
+      #expect(try b.ask("robin/second").error?.contains("still waits for the user") == true)
+      let made = try b.made().first?.id
+
+      try allowEvents(b.home)
+      b.service.tick()
+
+      #expect(try b.cards().isEmpty)
+      #expect(waiting(b).isEmpty)
+      let decided = try b.decisions(card)
+      #expect(decided.map { $0.data["decision"] } == [.string(end.decision)])
+      #expect(decided.first?.data["session"]?.string == made)
+      if end != .approved { b.expectError(decided.first) }
+      try b.expectStatus(card, end.decision)
+    }
+  }
+
+  /// The host never read `approved`, and the user removed the session since. sbd still stores what the start did.
+  @Test(.timeLimit(.minutes(1)))
+  func aSessionRemovedWhileItsDecisionWaitsIsStillApproved() throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+      #expect(try b.answer(card).ok)
+      let made = try #require(try b.made().first).id
+      try b.service.queue.sync { try b.service.forgetSession(made, resolving: []) }
+      try allowEvents(b.home)
+
+      storeDecisions(b)
+
+      let decided = try b.decisions(card)
+      #expect(decided.map { $0.data["decision"] } == ["approved"])
+      #expect(decided.first?.data["session"]?.string == made)
+      let b = try b.relaunched()
+      #expect(try b.decisions(card).count == 1)
+      #expect(try b.cards().isEmpty)
+      try b.expectStatus(card, "approved")
+    }
+  }
+
+  /// The store holds the claim only, so the recovery decides the card, and its decision waits in turn.
+  @Test(.timeLimit(.minutes(1)))
+  func aRestartWhileADecisionWaitsDecidesTheCardOnce() throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+      #expect(try b.answer(card).ok)
+
+      let b = try b.relaunched()
+
+      #expect(waitUntil(seconds: 10) { waiting(b) == [card] })
+      try expectClaimed(card, b)
+      try allowEvents(b.home)
+      storeDecisions(b)
+      storeDecisions(b)
+      #expect(try b.decisions(card).map { $0.data["decision"] } == ["approved"])
+      try b.expectStatus(card, "approved")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aDecisionOfARemovedSessionStopsWaiting() throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+      #expect(try b.answer(card).ok)
+      try b.service.queue.sync { try b.service.forgetSession("m1", resolving: []) }
+      try allowEvents(b.home)
+
+      storeDecisions(b)
+
+      #expect(waiting(b).isEmpty)
+      #expect(try b.decisions(card).isEmpty)
+      #expect(try b.made().count == 1)
     }
   }
 
@@ -737,11 +833,34 @@ extension LocalStartBench {
       try b.expectOpen(card)
       try b.expectStatus(card, "pending")
       #expect(b.service.queue.sync { b.service.unstoredExpiries } == [Int64(card)])
+      #expect(waiting(b).isEmpty)
       try allowEvents(b.home)
       b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
       #expect(try b.cards().isEmpty)
+      #expect(try b.decisions(card).map { $0.data["decision"] } == ["expired"])
       try b.expectStatus(card, "expired")
       #expect(try b.ask("robin/m2", from: "m2").error?.contains("10 minutes") == true)
+    }
+  }
+
+  /// A refused expiry waits in no list. A later tick would otherwise store it for a card that the user answered, or
+  /// that is no longer due after the clock went back.
+  @Test(.timeLimit(.minutes(1)), arguments: ["allow", "deny"])
+  func anAnswerToACardWhoseExpiryWasRefusedIsItsOneDecision(_ behavior: String) throws {
+    try withAnswerBench { b in
+      let card = try b.opened()
+      try refuseEvents("local_start_decided", b.home)
+      b.service.queue.sync { b.service.expireLocalStarts(now: .max) }
+      try allowEvents(b.home)
+      b.service.tick()
+      try b.expectOpen(card)
+
+      #expect(try b.answer(card, behavior).ok)
+      b.service.tick()
+
+      let decision = behavior == "allow" ? "approved" : "denied"
+      #expect(try b.decisions(card).map { $0.data["decision"] } == [.string(decision)])
+      try b.expectStatus(card, decision)
     }
   }
 

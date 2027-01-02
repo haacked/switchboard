@@ -237,7 +237,10 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     "`login screen.webp`",
     "\u{201C}login screen.png\u{201D}", "\"Fix the logo in assets/logo.png\"",
     "\"assets/Phil's screen.png\"", "'assets/Phil\u{2019}s login screen.png'",
-    "\u{2018}Phil\u{2019}s screen.png\u{2019}",
+    "\u{2018}Phil\u{2019}s screen.png\u{2019}", "\"assets/team \\\"A\\\" photo.png\"", "'a \"b\" c.png'",
+    "\"assets/a b.png", "\"a b\".png", "\"Fix\" the \"logo.png\"", "`Fix this, see logo.png'",
+    "\u{2018}Fix\u{2019} the \u{2018}logo.png\u{2019}", "\"assets/a b.png\"\u{A0}", "assets/logo.png\u{3000}",
+    "\"\u{301}assets/a b.png\"",
   ])
   func aPromptThatAPasteTurnsIntoSomethingElseIsRefused(_ prompt: String) throws {
     let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
@@ -245,12 +248,11 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     #expect(error.map { "\($0)" }?.contains("may not end with a backslash or be the path of an image") == true)
   }
 
-  /// A blank that no backslash escapes, outside one pair of quotes, makes the text more than a path.
+  /// A blank that no backslash escapes makes the text more than a path, unless the text starts with a quote or a `/`.
   @Test(arguments: [
     "Fix the logo in assets/logo.png", "/go fix logo.png.", "Use C:\\x here", "/x.png is wrong",
-    "assets/login screen.png", "Fix assets/login\\ screen.png", "a\\\\ b.png", "\"Fix\" the \"logo.png\"",
-    "Say \"logo.png\"", "`Fix this, see logo.png'", "\u{2018}Fix\u{2019} the \u{2018}logo.png\u{2019}",
-    "assets/login\\ screen.txt",
+    "assets/login screen.png", "Fix assets/login\\ screen.png", "a\\\\ b.png", "Say \"logo.png\"",
+    "assets/team \"A\" photo.png", "Fix Phil's logo.png", "\"Fix\" the \"logo.png\".", "assets/login\\ screen.txt",
   ])
   func aPromptThatOnlyNamesAnImageIsTaken(_ prompt: String) throws {
     #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)

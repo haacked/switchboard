@@ -114,23 +114,17 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
   }
 
   /// Whether Claude Code could attach the image that the prompt names, in place of the text. It does so for a paste that
-  /// is only a path. A path can hold blanks, so a prompt that starts as an absolute path and ends as an image counts.
-  /// So does one whose every blank follows a backslash, and one inside a single pair of quotes.
+  /// is only a path, which can hold blanks, quotes, and backslashes. So this parses no quoting. A prompt that ends as
+  /// an image counts unless it starts as a sentence: with no quote, with no `/`, and with a blank that no backslash
+  /// precedes.
   private static func looksLikeImagePath(_ prompt: String) -> Bool {
-    let pairs: [Character: Character] = [
-      "\"": "\"", "'": "'", "`": "`", "\u{201C}": "\u{201D}", "\u{2018}": "\u{2019}",
-    ]
-    let quotes = String(pairs.keys) + String(pairs.values)
-    let blanks = CharacterSet(charactersIn: " \t\n")
+    let quotes = "\"'`\u{201C}\u{201D}\u{2018}\u{2019}"
+    let blanks = CharacterSet.whitespacesAndNewlines
     let whole = prompt.lowercased().trimmingCharacters(in: blanks)
     let text = whole.trimmingCharacters(in: CharacterSet(charactersIn: quotes).union(blanks))
     guard [".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: text.hasSuffix) else { return false }
-    // A closing quote inside the pair can be an apostrophe, and an opening one starts other quoted text.
-    let quoted =
-      whole.first.map { open in
-        whole.count > 1 && whole.last == pairs[open] && !whole.dropFirst().dropLast().contains(open)
-      } ?? false
-    return text.hasPrefix("/") || quoted || !hasUnescapedBlank(text)
+    return text.hasPrefix("/") || whole.unicodeScalars.first.map(quotes.unicodeScalars.contains) == true
+      || !hasUnescapedBlank(text)
   }
 
   /// Whether the text holds a blank that no backslash precedes. A terminal writes a path with a backslash before each.

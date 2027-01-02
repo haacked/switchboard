@@ -70,7 +70,7 @@ extension Service {
         guard let opened = try store.event(id: id), opened.session == caller, opened.kind == "local_start_proposed"
         else { return nil }
         return try store.decision(card: id, session: caller, kind: "local_start_decided")?
-          .data["decision"]?.string.flatMap(LocalStartDecision.init(rawValue:)) ?? unstoredLocalStartDecisions[id]
+          .data["decision"]?.string.flatMap(LocalStartDecision.init(rawValue:))
       }
       guard let decision else { throw APIError("no request \(id) of yours") }
       return LocalStartStatus(pending: id, decision: decision)
@@ -92,6 +92,33 @@ extension Service {
       } catch {
         // The log has the card's first failure, and this runs each second.
       }
+    }
+  }
+
+  /// Stores the decision of a claimed card, which closes the card. A card whose decision the store refuses stays open,
+  /// and `storeLocalStartDecisions` tries again. A host so reads no decision that a restart could change. It runs on
+  /// the state queue.
+  private func storeDecision(of card: Card, _ data: JSON) {
+    do {
+      try recordStored(card.session, "local_start_decided", data)
+      unstoredLocalStartDecisions[card.id] = nil
+    } catch {
+      // The tick tries again each second, so the log has the card's first failure only.
+      if unstoredLocalStartDecisions.updateValue((card.session, data), forKey: card.id) == nil {
+        logLine("can't store the decision of card \(card.id) of \(card.session): \(error)")
+      }
+    }
+  }
+
+  /// Stores each decision of a claimed card that the store refused before. It drops the decision of a card that closed
+  /// since, which the removal of its session does. It runs on the state queue.
+  func storeLocalStartDecisions() {
+    for (id, waiting) in unstoredLocalStartDecisions.sorted(by: { $0.key < $1.key }) {
+      guard let card = entries[waiting.session]?.facts.cards.first(where: { $0.id == id }) else {
+        unstoredLocalStartDecisions[id] = nil
+        continue
+      }
+      storeDecision(of: card, waiting.data)
     }
   }
 
@@ -117,8 +144,8 @@ extension Service {
 
   /// Answers a `localStart` card, which only the app may do. A deny closes the card. An allow starts exactly what the
   /// card showed and returns once the start ended. A refusal before the claim leaves the card open, except that an allow
-  /// past the expiry closes it as expired. After the claim, the card closes as approved or failed. It runs off the state
-  /// queue, which the start takes itself.
+  /// past the expiry closes it as expired. After the claim, the card closes as approved or failed, once the store takes
+  /// that decision. It runs off the state queue, which the start takes itself.
   func answerLocalStart(_ args: JSON, caller: Caller) throws -> LocalStartStatus {
     guard let id = args["card"]?.int.map(Int64.init) else { throw APIError("name the card by its number") }
     guard let claimed = try queue.sync(execute: { try claimLocalStart(args, caller: caller) }) else {
@@ -212,9 +239,7 @@ extension Service {
     return .approved
   }
 
-  /// Records what became of a claimed card. The start can't be undone, so the card closes in memory also when the store
-  /// refuses the event, and the stored claim lets the next start of sbd record it. Until then, `localStartStatus`
-  /// answers from `unstoredLocalStartDecisions`. It runs on the state queue.
+  /// Records what became of a claimed card. It runs on the state queue.
   private func closeLocalStart(
     _ card: Card, _ decision: LocalStartDecision, session: String? = nil, error: String? = nil
   ) {
@@ -223,9 +248,7 @@ extension Service {
         "card \(card.id) ended as \(decision.rawValue), and sbd removed \(card.session), which asked for it. Session: \(session ?? "none"). Error: \(error ?? "none")"
           .printable)
     }
-    let event = record(card.session, "local_start_decided", decided(card, decision, session: session, error: error))
-    // The store gives each event that it keeps an id above 0.
-    if event.id <= 0 { unstoredLocalStartDecisions[card.id] = decision }
+    storeDecision(of: card, decided(card, decision, session: session, error: error))
   }
 
   /// The data of a `local_start_decided` event. A host reads only `card` and `decision`.
