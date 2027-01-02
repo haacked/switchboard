@@ -61,16 +61,28 @@ import Testing
   }
 }
 
+@Suite struct SentNothingTests {
+  @Test func onlyAnErrorOfWorkThatNoHostRanSaysThatNothingWasSent() {
+    #expect(HostCommandNotSent(description: "closed").sentNothingToHost)
+    #expect(HostCommandInvalid(description: "a NUL").sentNothingToHost)
+    #expect(HostUnread(hostName: "mini", why: "closed", unsent: true).sentNothingToHost)
+
+    #expect(!HostUnread(hostName: "mini", why: "no answer").sentNothingToHost)
+    #expect(!TerminalHost.NoAnswer(description: "no answer").sentNothingToHost)
+    #expect(!APIError("no answer").sentNothingToHost)
+  }
+}
+
 @Suite struct RequestReadLimitTests {
   private func expectTimeout(_ op: String, of service: Service) {
-    let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "role": "assistant"]))
+    let response = requestTranscript(op, service)
 
     #expect(!response.ok)
     #expect(response.error?.contains("did not finish within") == true, "\(response.error ?? "")")
   }
 
   /// The session has no reply from a Stop hook, so `reply` has nothing to fall back on.
-  @Test(arguments: ["reply", "item-context", "chat-log"])
+  @Test(arguments: transcriptOps)
   func aTranscriptReadThatOutlastsTheLimitFails(_ op: String) throws {
     try withHostService(config: ["hostReadSeconds": 0]) { service, _ in
       try service.addLive("s1", name: "s1")
@@ -212,7 +224,18 @@ private struct UnansweredMachine: InertMachine {
 
 /// The answer of `reply` for each end of its transcript read and each Stop hook before and during the read.
 @Suite struct ReplyFallbackTests {
-  enum Read: Sendable { case findsAReply, findsNone, cutOff }
+  enum Read: Sendable {
+    case findsAReply, findsNone, cutOff, unanswered
+
+    /// A part of the error when the hook said nothing either.
+    var error: String {
+      switch self {
+      case .findsAReply, .findsNone: "has no reply yet"
+      case .cutOff: "did not finish within 2 s"
+      case .unanswered: "mini is not connected"
+      }
+    }
+  }
 
   struct Case: Sendable {
     var read: Read
@@ -232,7 +255,11 @@ private struct UnansweredMachine: InertMachine {
 
   static let cases: [Named<Case>] = {
     var cases: [Named<Case>] = []
-    for (read, readName) in [(Read.findsAReply, "finds a reply"), (.findsNone, "finds none"), (.cutOff, "is cut off")] {
+    let reads = [
+      (Read.findsAReply, "finds a reply"), (.findsNone, "finds none"), (.cutOff, "is cut off"),
+      (.unanswered, "gets no answer"),
+    ]
+    for (read, readName) in reads {
       for before in [nil, "Old"] {
         for during in [nil, "New"] {
           var c = Case(read: read, before: before, during: during)
@@ -241,19 +268,21 @@ private struct UnansweredMachine: InertMachine {
           } else if let hooked = during ?? before {
             (c.reply, c.source) = (hooked, "hook")
           } else {
-            c.error = read == .cutOff ? "did not finish within 2 s" : "has no reply yet"
+            c.error = read.error
           }
           cases.append(
             Named(
               "the read \(readName), the hook said \(before ?? "nothing") before and \(during ?? "nothing") during", c))
         }
+        // `cutOff` covers a busy queue after a read that throws.
+        if read == .unanswered { continue }
         var c = Case(read: read, before: before, busy: true)
         if read == .findsAReply {
           (c.reply, c.source) = (fromTranscript, "transcript")
         } else if let before {
           (c.reply, c.source) = (before, "hook")
         } else {
-          c.error = read == .cutOff ? "did not finish within 2 s" : "has no reply yet"
+          c.error = read.error
         }
         cases.append(
           Named("the read \(readName), the hook said \(before ?? "nothing") before, and the state queue is busy", c))
@@ -272,7 +301,7 @@ private struct UnansweredMachine: InertMachine {
         service.entries["s1"]!.facts.turnRunning = true
       }
       let path = home.path + "/u-s1.jsonl"
-      try writeReply(to: path)
+      try writeReply(Self.fromTranscript, to: path)
       let release = DispatchSemaphore(value: 0)
       let queueRelease = DispatchSemaphore(value: 0)
       defer {
@@ -280,7 +309,7 @@ private struct UnansweredMachine: InertMachine {
         queueRelease.signal()
       }
       let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
-      let find: () -> (any Conversation)? = {
+      nonisolated(unsafe) let find: () throws -> (any Conversation)? = {
         if let during = c.during {
           service.queue.sync {
             service.entries["s1"]!.facts.lastReply = during
@@ -300,16 +329,18 @@ private struct UnansweredMachine: InertMachine {
         case .cutOff:
           release.wait()
           return nil
+        case .unanswered: throw HostUnread(hostName: "mini", why: "no answer")
         }
       }
 
       let answer = Result {
-        try service.reply(
-          of: "s1", held: held, within: HostReadLimit(seconds: c.read == .cutOff ? 2 : 60), findTranscript: find)
+        try service.reply(of: "s1", held: held) {
+          try HostReadLimit(seconds: c.read == .cutOff ? 2 : 60).run("the read") { try find()?.tail().lastReply }
+        }
       }
 
       if let expected = c.error {
-        let error = #expect(throws: APIError.self) { try answer.get() }
+        let error = #expect(throws: (any Error).self) { try answer.get() }
         #expect(error.map { "\($0)".contains(expected) } == true, "\(String(describing: error))")
       } else {
         let json = try answer.get()
@@ -323,13 +354,13 @@ private struct UnansweredMachine: InertMachine {
     try withService { service, home in
       try service.addLive("s1", name: "s1")
       let path = home.path + "/u-s1.jsonl"
-      try writeReply(to: path)
+      try writeReply(Self.fromTranscript, to: path)
 
       let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
 
-      let answer = try service.reply(of: "s1", held: held, within: HostReadLimit(seconds: 60)) {
+      let answer = try service.reply(of: "s1", held: held) {
         service.queue.sync { service.entries["s1"] = nil }
-        return ClaudeTranscript(path: path, machine: LocalMachine())
+        return ClaudeTranscript(path: path, machine: LocalMachine()).tail().lastReply
       }
 
       #expect(answer["reply"]?.string == Self.fromTranscript)
@@ -343,7 +374,7 @@ private struct UnansweredMachine: InertMachine {
       let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
 
       let error = #expect(throws: APIError.self) {
-        try service.reply(of: "s1", held: held, within: HostReadLimit(seconds: 60)) {
+        try service.reply(of: "s1", held: held) {
           service.queue.sync { service.entries["s1"] = nil }
           return nil
         }
@@ -351,13 +382,5 @@ private struct UnansweredMachine: InertMachine {
 
       #expect(error.map { "\($0)" } == "no session s1")
     }
-  }
-
-  private func writeReply(to path: String) throws {
-    let line: JSON = [
-      "type": "assistant", "isSidechain": false,
-      "message": ["role": "assistant", "content": [["type": "text", "text": .string(Self.fromTranscript)]]],
-    ]
-    try (line.text + "\n").write(toFile: path, atomically: true, encoding: .utf8)
   }
 }

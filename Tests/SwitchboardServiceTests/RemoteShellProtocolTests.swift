@@ -298,18 +298,18 @@ private func requestText(
     ["/bin/echo", "a\0b"], ["/bin/ec\0ho"], ["/bin/echo", "ok", "\0"], ["\0"], ["/bin/echo", "\0\u{301}"],
   ])
   func refusesANulInAnyWord(argv: [String]) {
-    #expect(throws: (any Error).self) { try requestText(argv: argv) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(argv: argv) }
   }
 
   @Test func refusesANulInAnEnvironmentValue() {
-    #expect(throws: (any Error).self) { try requestText(env: ["K": "a\0b"]) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(env: ["K": "a\0b"]) }
   }
 
   @Test(arguments: [
     "", "1A", "A-B", "A B", "A=B", "A.B", "é", "A\nB", "A;id", "$A", "A'", "-i", "A\0", "A\n", "A\u{301}",
   ])
   func refusesAnEnvironmentNameThatIsNotAnIdentifier(name: String) {
-    #expect(throws: (any Error).self) { try requestText(env: [name: "v"]) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(env: [name: "v"]) }
   }
 
   @Test(arguments: ["A", "_", "_a1", "PATH", "a_B_9"])
@@ -318,15 +318,15 @@ private func requestText(
   }
 
   @Test func refusesAnEmptyExecutable() {
-    #expect(throws: (any Error).self) { try requestText(argv: [""]) }
-    #expect(throws: (any Error).self) { try requestText(argv: ["", "arg"]) }
-    #expect(throws: (any Error).self) { try requestText(argv: []) }
-    #expect(throws: (any Error).self) { try requestText(argv: [""], env: ["K": "v"]) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(argv: [""]) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(argv: ["", "arg"]) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(argv: []) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(argv: [""], env: ["K": "v"]) }
   }
 
   @Test(arguments: [0, -1, -0.5, Double.nan, Double.infinity, -Double.infinity])
   func refusesATimeoutThatIsNotFiniteAndAboveZero(timeout: Double) {
-    #expect(throws: (any Error).self) { try requestText(timeout: timeout) }
+    #expect(throws: HostCommandInvalid.self) { try requestText(timeout: timeout) }
   }
 }
 

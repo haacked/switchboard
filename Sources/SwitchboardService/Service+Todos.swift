@@ -154,6 +154,7 @@ extension Service {
     forgetBox(session)
     forgetChild(id)
     slashListings[id] = nil
+    slashProgress[id] = nil
     hostEvents[id] = nil
     spooledCards = spooledCards.filter { $0.key.session != id }
     pruneDeclinedSuggestions()

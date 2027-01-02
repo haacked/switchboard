@@ -37,7 +37,7 @@ public protocol Conversation: Sendable {
   static func entries(_ line: Data) -> [TranscriptText.Entry]
   /// Folds the conversation's skill listings into `state`, as `SkillListing.read` does. It returns false when a read
   /// of the machine failed.
-  func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool
+  func skillListing(from offset: UInt64?, into state: inout SkillListing.State, saved: SkillListing.SavedWalk?) -> Bool
 }
 
 extension Conversation {

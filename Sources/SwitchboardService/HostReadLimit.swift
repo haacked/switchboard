@@ -6,6 +6,18 @@ struct HostCommandNotSent: Error, CustomStringConvertible {
   let description: String
 }
 
+/// A command that can't be written for a host's shell, so sbd did not send it. A retry fails the same way.
+struct HostCommandInvalid: Error, CustomStringConvertible {
+  let description: String
+}
+
+extension Error {
+  /// Whether the host never got the command that failed with this error. False means that the command may have run.
+  var sentNothingToHost: Bool {
+    self is HostCommandNotSent || self is HostCommandInvalid || (self as? HostUnread)?.unsent == true
+  }
+}
+
 /// The time that one request gives its reads of a host or of a session's files while its client waits. A remote host
 /// runs one command at a time, and each command has a deadline of its own, so a read of several commands can outlast
 /// the client. The request stops waiting for a read at `deadline`. As `request`, the limit also covers every command
@@ -16,6 +28,8 @@ struct HostReadLimit: Sendable {
   @TaskLocal static var request: HostReadLimit?
 
   let seconds: Double
+  /// Whether a poller of sbd made the request, and not a client.
+  var isOwn = false
   /// The caller's wait and the gate both read the uptime clock, so a change of the wall clock moves neither.
   let deadline: DispatchTime
   private let work: any WorkScheduler
@@ -54,6 +68,16 @@ struct HostReadLimit: Sendable {
   }
 
   var hasPassed: Bool { work.uptime() > deadline }
+
+  /// Runs `body`, which answers a poller's request, with the request's limit marked `isOwn`.
+  static func asOwn<T>(_ body: () throws -> T) rethrows -> T {
+    var limit = request
+    limit?.isOwn = true
+    return try $request.withValue(limit, operation: body)
+  }
+
+  /// Whether the limit of the request on this thread passed, so sbd refused its commands and the host may be free.
+  static var requestPassed: Bool { request?.hasPassed == true }
 
   /// The seconds until the deadline, which are negative once it passed.
   var remaining: Double {

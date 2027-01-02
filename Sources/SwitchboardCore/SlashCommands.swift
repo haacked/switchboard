@@ -63,7 +63,50 @@ public enum SkillListing {
     public init() {}
   }
 
+  /// How much of one transcript a read got before it ended, so that a later read goes on from there.
+  /// A read that goes on after its request failed can save here while the next request reads.
+  public final class SavedWalk: @unchecked Sendable {
+    private let lock = NSLock()
+    private var walk: Walk?
+
+    public init() {}
+
+    fileprivate var value: Walk? {
+      get { lock.withLock { walk } }
+      set { lock.withLock { walk = newValue } }
+    }
+  }
+
+  fileprivate struct Walk {
+    var path: String
+    /// Its offset is the byte just past the last whole line that the walk covers. It holds no listing while the walk
+    /// still needs earlier lines.
+    var state: State
+    /// Where the earliest line that the walk read starts. It is 0 when the walk needs no earlier line.
+    var before: UInt64
+    /// The listings that the walk found while it still needs earlier lines, last one first.
+    var found: [JSON] = []
+    /// The size of the file when a read last went on with the walk. It can be past `state.offset`, because the file
+    /// can end in a line that has no new line yet.
+    var size: UInt64
+
+    init(path: String, commands: [SlashCommand]? = nil, end: UInt64, before: UInt64, size: UInt64) {
+      self.path = path
+      state = State()
+      state.commands = commands
+      state.offset = end
+      self.before = before
+      self.size = size
+    }
+  }
+
+  private enum ForwardRead {
+    case done, failed, shorter
+  }
+
   private static let marker = Data(#""skill_listing""#.utf8)
+  /// The most bytes that a read of new lines asks a machine for at once.
+  private static let maxForwardRead: UInt64 = 1 << 20
   private static let newline = UInt8(ascii: "\n")
 
   /// The listing's items, one per entry of `names`, in that order. A name's
@@ -106,60 +149,116 @@ public enum SkillListing {
   /// failed read with `offset` that changes `state` found the file shorter
   /// than `offset`. The caller must not keep the state of a failed read for
   /// a later read from its offset.
+  ///
+  /// A read goes on from the walk in `saved` when that walk read `path` and the file is as long as that walk last
+  /// found it, or longer. It removes any other walk from `saved`. With a usable `offset`, it goes on from the walk
+  /// only when the walk needs no earlier line and ends at `offset` or later. It saves its own walk in `saved`, also
+  /// when a read failed.
   public static func read(
-    _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine
+    _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine,
+    saved: SavedWalk? = nil
   ) -> Bool {
     guard let size = machine.size(path) else {
       if offset == nil { state = State() }
       return false
     }
-    if let offset, offset <= size {
-      return readForward(path, from: offset, to: size, into: &state, on: machine)
+    let known = offset.flatMap {
+      $0 <= size ? Walk(path: path, commands: state.commands, end: $0, before: 0, size: size) : nil
     }
-    guard let read = readFromEnd(path, size: size, on: machine) else {
-      state = State()
+    guard let read = resume(path, size: size, known: known, on: machine, saved: saved) else {
+      if known == nil { state = State() }
       return false
     }
     state = read
     return true
   }
 
-  /// Nil when a read of the machine failed.
-  private static func readFromEnd(_ path: String, size: UInt64, on machine: any Machine) -> State? {
-    var state = State()
-    guard size > 0 else { return state }
-    guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
-    var partial = last.first != newline
-    var end = size
-    var found: [JSON] = []
-    let complete = Transcript.eachLineFromEnd(path, before: size, on: machine) { line, _ in
+  /// Goes on from `known`, which stands for the caller's state, or from the walk in `saved`. It begins a new walk when
+  /// neither can be used, and when the file became shorter while it read the new lines, because the lines that it
+  /// folded can be gone. It returns nil when a read of the machine failed.
+  private static func resume(
+    _ path: String, size: UInt64, known: Walk?, on machine: any Machine, saved: SavedWalk?
+  ) -> State? {
+    if let walk = saved?.value, walk.path != path || size < walk.size { saved?.value = nil }
+    guard size > 0 else { return State() }
+    let earlier = saved?.value.flatMap { walk -> Walk? in
+      guard let known else { return walk }
+      return walk.before == 0 && walk.state.offset >= known.state.offset ? walk : nil
+    }
+    var walk: Walk
+    if let start = earlier ?? known {
+      walk = start
+      walk.size = size
+      guard readBack(&walk, partial: false, on: machine, saved: saved) else { return nil }
+      switch readForward(&walk, to: size, on: machine, saved: saved) {
+      case .done: break
+      case .failed: return nil
+      case .shorter:
+        guard let now = machine.size(path), now < size else { return nil }
+        return resume(path, size: now, known: nil, on: machine, saved: saved)
+      }
+    } else {
+      guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
+      walk = Walk(path: path, end: size, before: size, size: size)
+      guard readBack(&walk, partial: last.first != newline, on: machine, saved: saved) else { return nil }
+    }
+    return walk.state
+  }
+
+  /// Reads back from `walk.before` to the last initial listing. With `partial`, the last line has no new line yet, so
+  /// the walk ends where that line starts. It returns false when a read of the machine failed.
+  private static func readBack(
+    _ walk: inout Walk, partial: Bool, on machine: any Machine, saved: SavedWalk?
+  ) -> Bool {
+    var partial = partial
+    let complete = Transcript.eachLineFromEnd(walk.path, before: walk.before, on: machine) { line, start in
+      walk.before = start
       if partial {
         partial = false
-        end = size - UInt64(line.count)
+        walk.state.offset = start
         return false
       }
       guard let attachment = listing(line) else { return false }
-      found.append(attachment)
+      walk.found.append(attachment)
       return isInitial(attachment)
     }
-    guard complete else { return nil }
-    for attachment in found.reversed() { apply(attachment, to: &state.commands) }
-    state.offset = end
-    return state
+    if complete {
+      walk.before = 0
+      for attachment in walk.found.reversed() { apply(attachment, to: &walk.state.commands) }
+      walk.found = []
+    }
+    // Until the walk has passed a half-written last line, its offset is not the end of a whole line.
+    if !partial { saved?.value = walk }
+    return complete
   }
 
-  /// False when the read of the machine failed.
+  /// Folds the whole lines from the walk's offset to `size` into its state. Each read is twice the size of the one
+  /// before, up to `maxForwardRead`, and the walk is saved after each one, so a slow host gets further on each attempt.
+  /// A read that got no bytes found the file shorter than `size`.
   private static func readForward(
-    _ path: String, from offset: UInt64, to size: UInt64, into state: inout State, on machine: any Machine
-  ) -> Bool {
-    guard size > offset else { return true }
-    guard let data = machine.read(path, from: offset, count: Int(size - offset)) else { return false }
-    guard let last = data.lastIndex(of: newline) else { return true }
-    for line in data[..<last].split(separator: newline) {
-      if let attachment = listing(Data(line)) { apply(attachment, to: &state.commands) }
+    _ walk: inout Walk, to size: UInt64, on machine: any Machine, saved: SavedWalk?
+  ) -> ForwardRead {
+    var count: UInt64 = 1 << 16
+    // The bytes after the walk's offset that the reads got and did not fold yet.
+    var rest = Data()
+    while walk.state.offset + UInt64(rest.count) < size {
+      let position = walk.state.offset + UInt64(rest.count)
+      guard let chunk = machine.read(walk.path, from: position, count: Int(min(count, size - position))) else {
+        return .failed
+      }
+      guard !chunk.isEmpty else { return .shorter }
+      count = min(count * 2, maxForwardRead)
+      rest += chunk
+      guard let last = rest.lastIndex(of: newline) else { continue }
+      for line in rest[..<last].split(separator: newline) {
+        if let attachment = listing(Data(line)) { apply(attachment, to: &walk.state.commands) }
+      }
+      let next = rest.index(after: last)
+      walk.state.offset += UInt64(rest.distance(from: rest.startIndex, to: next))
+      rest = Data(rest[next...])
+      saved?.value = walk
     }
-    state.offset = offset + UInt64(data.distance(from: data.startIndex, to: last) + 1)
-    return true
+    return .done
   }
 
   /// The attachment of a listing line of the main conversation. Subagents
@@ -214,11 +313,11 @@ public enum SkillFolders {
   /// The skills in `<folder>/skills/*/SKILL.md` and the commands in
   /// `<folder>/commands/*.md` of the account and of `<cwd>/.claude`, in the
   /// order in which Claude Code picks among entries of one name: a skill
-  /// before a command, and the account's before the cwd's. A nil account
-  /// scans only the cwd.
-  public static func scan(account: String?, cwd: String, on machine: any Machine) -> [ScannedSkill] {
-    let folders: [(folder: String, skill: ScannedSkill.Origin, command: ScannedSkill.Origin)] =
-      (account.map { [($0, .accountSkill, .accountCommand)] } ?? []) + [("\(cwd)/.claude", .cwdSkill, .cwdCommand)]
+  /// before a command, and the account's before the cwd's.
+  public static func scan(account: String, cwd: String, on machine: any Machine) -> [ScannedSkill] {
+    let folders: [(folder: String, skill: ScannedSkill.Origin, command: ScannedSkill.Origin)] = [
+      (account, .accountSkill, .accountCommand), ("\(cwd)/.claude", .cwdSkill, .cwdCommand),
+    ]
     let skills = folders.flatMap { folder, origin, _ in self.skills(in: folder, origin: origin, on: machine) }
     let commands = folders.flatMap { folder, _, origin in self.commands(in: folder, origin: origin, on: machine) }
     return skills + commands
@@ -255,9 +354,9 @@ public enum SkillFolders {
   }
 
   /// The `skillOverrides` of the account's settings.json, from skill name to
-  /// a state such as "off". A nil account has none.
-  public static func overrides(account: String?, on machine: any Machine) -> [String: String] {
-    guard let account, let text = machine.text("\(account)/settings.json"),
+  /// a state such as "off".
+  public static func overrides(account: String, on machine: any Machine) -> [String: String] {
+    guard let text = machine.text("\(account)/settings.json"),
       let overrides = JSON.parse(text)?["skillOverrides"]?.object
     else { return [:] }
     return overrides.compactMapValues(\.string)

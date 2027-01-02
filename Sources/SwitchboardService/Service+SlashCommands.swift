@@ -7,44 +7,71 @@ extension Service {
   /// state queue. A repeat request on the same transcript reads only the
   /// lines added since the last one. For a Manager conversation or the
   /// operator, each row carries the label of the hook's decision, and the
-  /// rows include the plugin skills that only the user can call. It fails
-  /// when the reads take longer than `slashReadSeconds`.
+  /// rows include the plugin skills that only the user can call.
+  ///
+  /// It fails when the reads take longer than `slashReadSeconds`, and when a host left one of them without an answer,
+  /// because the list could then lack commands. A failed read of a host leaves what it got in `slashProgress` for the
+  /// next request. A request that starts while another one has that progress reads everything from the host and
+  /// saves nothing. After its reads, the request does not wait for the state queue.
   func slashCommands(_ args: JSON) throws -> JSON {
+    let limit = HostReadLimit(seconds: slashReadSeconds, work: work)
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }
-    let limit = HostReadLimit(seconds: slashReadSeconds)
-    let (id, findTranscript, account, cwd, machine, cached, decide) = try queue.sync {
+    let (id, findTranscript, findAccount, cwd, site, cached, decide, progress) = try queue.sync {
       () -> (
-        String, () -> (any Conversation)?, String?, String, any Machine, (path: String, state: SkillListing.State)?,
-        SkillDecider?
+        String, ((any Machine, String?) -> (any Conversation)?)?, (any SessionSite) throws -> String, String,
+        any SessionSite, (path: String, state: SkillListing.State)?, SkillDecider?, SlashReadProgress?
       ) in
       let id = try lookup(args)
       let session = entries[id]!.session
-      // Until a host answers, its folder is unknown. The scan then reads only the cwd.
-      let account = try? conversationAccount(of: session)
+      let site = try self.site(of: id)
       return (
-        id, transcriptFinder(id, within: limit), account, session.cwd, limit.gate(try site(of: id).machine),
-        slashListings[id], managerSkillDecider(id)
+        id, transcriptLookup(id), accountLookup(of: session), session.cwd, site, slashListings[id],
+        managerSkillDecider(id), site.siteKey.flatMap { slashProgress(of: id, on: $0) }
       )
     }
-    let read = try limit.run("the read of \(id)'s commands") { [self] () -> (commands: [SlashCommand], listed: Bool) in
-      let listing = skillListing(id, findTranscript: findTranscript, cached: cached, within: limit)
-      // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
-      // scan.
-      var scanned = SkillFolders.scan(account: account, cwd: cwd, on: machine)
-      if decide != nil, let account {
-        scanned += SkillCatalog.pluginSkills(account: account, cwd: cwd, listing: listing, machine: machine)
+    let what = "the read of \(id)'s commands"
+    var answered = false
+    defer { if !answered { progress?.giveBack() } }
+    let read = try limit.run(what) { [self] () -> (commands: [SlashCommand], listed: Bool) in
+      try site.scoped(what) { scope in
+        let machine = limit.gate(scope.site.machine)
+        let account = try findAccount(scope.site)
+        let listing = skillListing(
+          id, findTranscript: { findTranscript?(machine, account) }, cached: cached, within: limit,
+          saved: progress?.walk)
+        let files = progress.map { limit.gate($0.savingHeads(in: scope)) } ?? machine
+        // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
+        // scan.
+        var scanned = SkillFolders.scan(account: account, cwd: cwd, on: files)
+        if decide != nil {
+          scanned += SkillCatalog.pluginSkills(account: account, cwd: cwd, listing: listing, machine: machine)
+        }
+        var commands = SlashCommands.merge(
+          listing: listing, scanned: scanned,
+          overrides: SkillFolders.overrides(account: account, on: machine))
+        if let decide {
+          for i in commands.indices { commands[i].label = decide(commands[i].name).label }
+        }
+        return (commands, listing != nil)
       }
-      var commands = SlashCommands.merge(
-        listing: listing, scanned: scanned,
-        overrides: SkillFolders.overrides(account: account, on: machine))
-      if let decide {
-        for i in commands.indices { commands[i].label = decide(commands[i].name).label }
-      }
-      return (commands, listing != nil)
     }
+    answered = true
+    // An answer removes what the session's earlier reads saved, also when another request has it. A wait for the
+    // state queue here would keep the answer past the limit.
+    if site.siteKey != nil { queue.async { [self] in slashProgress[id] = nil } }
     return ["commands": try JSON(encoding: read.commands), "listing": .bool(read.listed)]
+  }
+
+  /// The progress of the session's reads on the site `key`, taken for the calling request. It is new when the session
+  /// has none there, and nil while another request has it. It runs on the state queue.
+  private func slashProgress(of id: String, on key: SiteKey) -> SlashReadProgress? {
+    if let progress = slashProgress[id], progress.site == key { return progress.take() ? progress : nil }
+    let progress = SlashReadProgress(site: key)
+    _ = progress.take()
+    slashProgress[id] = progress
+    return progress
   }
 
   /// The session's latest transcript skill listing, or nil when the
@@ -58,23 +85,20 @@ extension Service {
   /// read that found the file shorter than `cached`'s offset removes that entry unless it saves its own state,
   /// because a later read from that offset would skip the new file's first listing. Any other failed read keeps
   /// the entry.
+  ///
+  /// A read can go on from the walk in `saved`, as `SkillListing.read` says.
   func skillListing(
     _ id: String, findTranscript: () -> (any Conversation)?, cached: (path: String, state: SkillListing.State)?,
-    within limit: HostReadLimit? = nil
+    within limit: HostReadLimit? = nil, saved walk: SkillListing.SavedWalk? = nil
   ) -> [SlashCommand]? {
     dispatchPrecondition(condition: .notOnQueue(queue))
     guard let transcript = findTranscript() else { return nil }
     let path = transcript.path
-    var state = SkillListing.State()
-    let read: Bool
-    if let cached, cached.path == path {
-      state = cached.state
-      read = transcript.skillListing(from: state.offset, into: &state)
-    } else {
-      read = transcript.skillListing(from: nil, into: &state)
-    }
+    let usable = cached.flatMap { $0.path == path ? $0.state : nil }
+    var state = usable ?? SkillListing.State()
+    let read = transcript.skillListing(from: usable?.offset, into: &state, saved: walk)
     // Only a read that started over leaves an offset below the one it started from.
-    let outgrown = cached.map { $0.path == path && state.offset < $0.state.offset } ?? false
+    let outgrown = usable.map { state.offset < $0.offset } ?? false
     queue.sync {
       guard entries[id] != nil else { return }
       if read, limit?.hasPassed != true {

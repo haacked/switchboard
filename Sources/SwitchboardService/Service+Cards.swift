@@ -301,7 +301,7 @@ extension Service {
       let (pane, _) = try shownDialog(card)
       let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
       // sbd did not send the key, so the dialog still shows.
-      if case .failure(let unsent as HostCommandNotSent) = press { throw unsent }
+      if case .failure(let error) = press, error.sentNothingToHost { throw error }
       // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
       // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
       if case .dialog(let dialog) = screenAfterEscape(card), ClaudeScreen.mayShow(card, dialog) {

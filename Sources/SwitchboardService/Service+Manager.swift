@@ -454,6 +454,8 @@ extension Service {
         entries[id]?.mcpRelaunch = .stopping
         try? stop(id, reason: "its MCP servers changed")
       case (.stopped, .stopping):
+        // The phase stays, so a later tick starts claude after the hold.
+        if holdsOwnStart(id, trigger: .mcp, now: now) { continue }
         entries[id]?.mcpRelaunch = nil
         logFailure("can't relaunch \(id) for its MCP servers") { try launch(id, prompt: nil, trigger: .mcp) }
       case (.stopped, .pending):

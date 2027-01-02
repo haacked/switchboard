@@ -718,7 +718,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     try bench.waitFor(.connected)
     let second = try bench.link.machine.run("/bin/echo", ["second"])
 
-    #expect(throws: (any Error).self) { try outcome.get() }
+    #expect { try outcome.get() } throws: { !$0.sentNothingToHost }
     #expect(down.failures == 1)
     #expect(down.error?.isEmpty == false)
     #expect(second.status == 0)
@@ -773,9 +773,9 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let machine = bench.link.machine
     let start = Date()
 
-    #expect(throws: (any Error).self) { try machine.run("/bin/echo", ["x"]) }
-    #expect(throws: (any Error).self) { try machine.createFolder("\(bench.home.path)/made") }
-    #expect(throws: (any Error).self) { try bench.link.shell() }
+    #expect(throws: HostCommandNotSent.self) { try machine.run("/bin/echo", ["x"]) }
+    #expect(throws: HostCommandNotSent.self) { try machine.createFolder("\(bench.home.path)/made") }
+    #expect(throws: HostCommandNotSent.self) { try bench.link.shell() }
 
     #expect(Date().timeIntervalSince(start) < 2)
     #expect(bench.link.status.state == .disconnected)
@@ -807,8 +807,8 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let failed = try bench.fail(attempts: 3)
     let start = Date()
 
-    #expect(throws: (any Error).self) { try bench.link.machine.run("/bin/echo", ["x"]) }
-    #expect(throws: (any Error).self) { try bench.link.shell() }
+    #expect(throws: HostCommandNotSent.self) { try bench.link.machine.run("/bin/echo", ["x"]) }
+    #expect(throws: HostCommandNotSent.self) { try bench.link.shell() }
     Thread.sleep(forTimeInterval: 0.3)
 
     #expect(Date().timeIntervalSince(start) < 2)
@@ -826,7 +826,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     try bench.waitForMasters(1)
     let start = Date()
 
-    #expect(throws: (any Error).self) { try bench.link.machine.run("/bin/echo", ["x"]) }
+    #expect(throws: HostCommandNotSent.self) { try bench.link.machine.run("/bin/echo", ["x"]) }
 
     #expect(Date().timeIntervalSince(start) < 2)
     #expect(bench.link.status.state == .connecting)
@@ -866,7 +866,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     bench.link.disconnect()
     let outcome = try flight.wait()
 
-    #expect(throws: (any Error).self) { try outcome.get() }
+    #expect { try outcome.get() } throws: { !$0.sentNothingToHost }
     #expect(bench.link.status.state == .disconnected)
     try bench.waitForExit(master.pid)
   }

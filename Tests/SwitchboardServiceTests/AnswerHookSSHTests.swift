@@ -76,4 +76,16 @@ private final class FixedShell: HostShell, @unchecked Sendable {
 
     #expect(runs == 1)
   }
+
+  @Test func aRefusalBeforeTheSendFailsOnlyTheNextCommandThatMatches() throws {
+    let ssh = AnswerHookSSH()
+    ssh.beforeSend(where: { $0 == Self.armed }) { try Unsent.shellBusy.refuse(on: $0) }
+
+    try send(RemoteShellProtocol.exists("/other"), status: 0, through: ssh)
+    #expect(!ssh.ran)
+    #expect(throws: HostCommandNotSent.self) { try send(Self.armed, status: 0, through: ssh) }
+
+    #expect(ssh.ran)
+    try send(Self.armed, status: 0, through: ssh)
+  }
 }

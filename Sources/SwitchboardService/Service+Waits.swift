@@ -283,7 +283,9 @@ extension Service {
     let request = Request(op: "resolve-wait", args: .object(args))
     let result = try prepared(request, origin: .mac) {
       let id = try lookup(request.args)
-      try resolve(id, waitId: wait, outcome: outcome, changedAt: changedAt, met: met)
+      try HostReadLimit.asOwn {
+        try resolve(id, waitId: wait, outcome: outcome, changedAt: changedAt, met: met)
+      }
       return try JSON(encoding: summary(id))
     }
     return try JSONCoding.convert(result, to: SessionSummary.self)
@@ -321,6 +323,8 @@ extension Service {
         let settlement = wait.settlement(now: now, stateOf: lastState)
           ?? wait.settlement(thread: { slackThreads[$0] })
       else { continue }
+      // `unpause` refuses a held start. A later tick tries again, without a line in the log for each tick.
+      if pauseCondition(session.id, wait.id) != nil, holdsResume(session.id, trigger: .wait) { continue }
       logFailure("can't resolve wait \(wait.id) of \(session.id)") {
         try resolve(
           session.id, wait, outcome: settlement.outcome, changedAt: settlement.changedAt, met: settlement.met)
@@ -330,7 +334,8 @@ extension Service {
 
   /// Sends the message of a `resume` wait, then removes the wait. A failed
   /// send leaves the wait open, so the next tick or the poller tries again.
-  /// A send that fails because the session's folder is gone still removes the wait. The message then waits in the
+  /// A send that fails because the session's folder is gone, or because its start can't be sent to the host at all,
+  /// still removes the wait. The message then waits in the
   /// session's queue for the next start, and the `wait-resolved` event records the failure in `error`.
   /// A met action wait starts its action and stays, unless its action waits for an answer, a retry, or a run.
   ///
@@ -360,11 +365,11 @@ extension Service {
       let sentData = handedFromData(id, wait)
       do {
         _ = try deliver(id, text, by: .sbd, trigger: .wait, extra: sentData)
-      } catch let gone as FolderGone {
-        // A message that the store refuses must not keep the wait open, because the folder can stay gone.
-        try? keepMessage(id, text, trigger: .wait, extra: sentData, after: gone)
-        extra["error"] = .string(gone.description)
-        logLine("closed wait \(wait.id) of \(id) without resuming it: \(gone)")
+      } catch  where error is FolderGone || error is HostCommandInvalid {
+        // A message that the store refuses must not keep the wait open, because the next try can fail the same way.
+        try? keepMessage(id, text, trigger: .wait, extra: sentData, after: error)
+        extra["error"] = .string("\(error)")
+        logLine("closed wait \(wait.id) of \(id) without resuming it: \(error)")
       }
     }
     if let changedAt { extra["changedAt"] = .number(Double(changedAt)) }

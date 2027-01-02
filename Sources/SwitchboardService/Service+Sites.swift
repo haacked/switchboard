@@ -20,6 +20,9 @@ struct SiteState {
   /// When sbd last started or killed a pane at the site, or got no answer to a queued start there. An older snapshot
   /// can't replace the site's.
   var paneChangedAt: Int64?
+  /// The last start of claude that sbd could not send, because another command held the host's shell or the link
+  /// dropped.
+  var unsentStart: Service.StartRetry?
   /// The site's reconcile or snapshot read runs off the state queue.
   var reading = false
   /// The connection on which a reconcile finished. A session at the site reads `.unknown` on any other connection.
@@ -135,10 +138,6 @@ extension Service {
   private func claudeProgram(onHost host: String) -> String {
     (claudeCommand(onHost: host) as NSString).lastPathComponent
   }
-
-  /// `~/.claude` on the session's host, with `~` resolved there. It throws `HostUnread` while the host's site is
-  /// not ready.
-  func hostClaudeFolder(_ session: Session) throws -> String { "\(try site(for: session).userHome())/.claude" }
 
   /// The snapshot of the session's site. It is nil for a session on a host unless the host answered a read on
   /// the link's current connection and the reconcile finished on that connection.
@@ -346,7 +345,8 @@ extension Service {
     for id in sessionsShownRunning(s, onSite: key) {
       entries[id]?.seenRunning = s.taken
       // The answer to the start and claude's SessionStart can both be lost.
-      noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
+      let lost = entries[id]?.unansweredStart.flatMap { $0.unsent ? nil : $0.at }
+      noteStarted(id, at: lost ?? s.taken)
       noteSeenAfterUnreadSend(id, readAt: s.taken)
     }
   }

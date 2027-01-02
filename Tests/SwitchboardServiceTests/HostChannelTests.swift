@@ -391,7 +391,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       #expect {
         try outcome.get()
-      } throws: { "\($0)".contains("link dropped before the command was sent") }
+      } throws: { $0 is HostCommandNotSent && "\($0)".contains("link dropped before the command was sent") }
       #expect(stateAtOutcome == .unreachable)
       #expect(next == "next\n")
       #expect(pids(in: ran).isEmpty)
@@ -420,7 +420,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     try Data().write(to: URL(fileURLWithPath: open))
     let outcome = try long.wait()
 
-    #expect(throws: (any Error).self) { try outcome.get() }
+    #expect(throws: HostCommandNotSent.self) { try outcome.get() }
     #expect(pids(in: ran).isEmpty)
   }
 
@@ -440,7 +440,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       #expect {
         try outcome.get()
-      } throws: { "\($0)".contains("opened no second session") }
+      } throws: { $0 is HostCommandNotSent && "\($0)".contains("opened no second session") }
       #expect(next == "next\n")
       #expect(pids(in: ran).isEmpty)
       #expect(bench.link.status.state == .connected)
@@ -465,7 +465,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       let outcome = try long.wait()
       let next = try bench.echo("next")
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect { try outcome.get() } throws: { !$0.sentNothingToHost }
       #expect(next == "next\n")
       #expect(held.shells.count == 1)
       #expect(bench.link.status.state == .connected)
@@ -493,7 +493,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       #expect {
         try result.get()
-      } throws: { isUnread($0) }
+      } throws: { isUnread($0) && !$0.sentNothingToHost }
       #expect(b.link.status.state == .connected)
       #expect(b.link.status.connection == connection)
     }
@@ -525,7 +525,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       #expect {
         try outcome.get()
-      } throws: { "\($0)".contains("the host did not answer command") }
+      } throws: { !$0.sentNothingToHost && "\($0)".contains("the host did not answer command") }
       #expect(FileManager.default.fileExists(atPath: asked), "the channel's host never got the command")
       #expect(next == "next\n")
       #expect(bench.intercepted.count == 1)
@@ -827,7 +827,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       for (_, flight) in held { #expect(try flight.wait().get().status == 0) }
       for _ in 0..<kind.limit { try next.run(kind.subcommand) }
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect(throws: HostCommandNotSent.self) { try outcome.get() }
       #expect(heldStillRan)
       #expect(next.shells.count == kind.limit)
       #expect(queued.shells.isEmpty)
@@ -883,12 +883,12 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       case .aSlowHandshake:
         #expect {
           try outcome.get()
-        } throws: { "\($0)".contains("opened no second session") }
+        } throws: { $0 is HostCommandNotSent && "\($0)".contains("opened no second session") }
         #expect(queued.shells.isEmpty)
       case .theBusySharedShell:
         #expect {
           try outcome.get()
-        } throws: { "\($0)".contains("ran another command until the deadline") }
+        } throws: { $0 is HostCommandNotSent && "\($0)".contains("ran another command until the deadline") }
         #expect(queued.shells.isEmpty)
       }
     }
@@ -904,7 +904,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       let opened = waitUntil(seconds: 1) { !bench.channels.isEmpty }
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect(throws: HostCommandNotSent.self) { try outcome.get() }
       #expect(git.shells.isEmpty)
       #expect(!opened)
     }
@@ -957,7 +957,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       let ranLate = waitUntil(seconds: 0.5) { !queued.shells.isEmpty }
 
       #expect(waited)
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect(throws: HostCommandNotSent.self) { try outcome.get() }
       #expect(stateAtOutcome == (ending == .drop ? .unreachable : .disconnected))
       #expect(next.shells.count == kind.limit + 1)
       #expect(!ranLate)
@@ -998,7 +998,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       try bench.end(ending)
       let outcome = try flight.wait()
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect(throws: HostCommandNotSent.self) { try outcome.get() }
       #expect(git.shells.isEmpty)
       try bench.waitForExit(try #require(bench.intercepted.first))
     }
@@ -1049,7 +1049,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       let outcome = try status.wait()
       try next.run("status")
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect { try outcome.get() } throws: { !$0.sentNothingToHost }
       #expect(slow.shells.count == 1)
       #expect(next.shells.count == 1)
       #expect(!next.shells.contains(shell))
@@ -1129,7 +1129,7 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       #expect {
         try result.get()
-      } throws: { isUnread($0) }
+      } throws: { isUnread($0) && $0.sentNothingToHost }
       #expect(heldStillRan)
       #expect(queued.shells.isEmpty)
       #expect(b.link.status.state == .connected)
