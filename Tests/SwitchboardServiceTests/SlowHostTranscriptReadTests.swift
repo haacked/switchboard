@@ -101,15 +101,26 @@ private func expectUnread(
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aReadAfterItsLimitAsksTheHostNothing() throws {
+  func aReadThatPassesItsLimitSendsNoFurtherCommand() throws {
     try withSlowHost { host in
-      let read = host.service.queue.sync {
-        host.service.transcriptRead(of: "s1", within: HostReadLimit(seconds: -1))
+      try writeReply(text, to: host.transcript)
+      let limit = HostReadLimit(seconds: 5)
+      let read = host.service.queue.sync { host.service.transcriptRead(of: "s1", within: limit) }
+      let ended = DispatchSemaphore(value: 0)
+      nonisolated(unsafe) let slowHost = host
+      nonisolated(unsafe) var exists: Bool?
+
+      #expect(throws: APIError.self) {
+        try read.run { transcript in
+          defer { ended.signal() }
+          while !limit.hasPassed { Thread.sleep(forTimeInterval: 0.05) }
+          try slowHost.clearLog()
+          exists = transcript?.exists
+        }
       }
-      try host.clearLog()
 
-      #expect(throws: APIError.self) { try read.run { $0?.path } }
-
+      try #require(ended.wait(timeout: .now() + 20) == .success)
+      #expect(exists == false, "the read found the transcript, and the late check got no answer")
       #expect(host.commands.isEmpty)
     }
   }
@@ -126,8 +137,12 @@ private func expectUnread(
 
   @Test(arguments: transcriptOps)
   func aMissingTranscriptOnThisMacGivesAnEmptyAnswer(op: String) throws {
-    try withService { service, _ in
+    try withService { service, home in
       try service.addLive("s1", name: "s1")
+      service.queue.sync {
+        service.entries["s1"]!.session.started = true
+        service.entries["s1"]!.facts.transcriptPath = "\(home.path)/missing.jsonl"
+      }
 
       expectEmpty(op, requestTranscript(op, service))
     }

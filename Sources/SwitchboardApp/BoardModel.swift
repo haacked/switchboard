@@ -2390,8 +2390,8 @@ final class BoardModel: ObservableObject {
   }
 
   /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
-  /// A failed read gives nil. So does an answer without messages, because sbd also gives that for a host that is not
-  /// connected.
+  /// A failed read gives nil. So does an answer without messages, because sbd also gives that when it finds no
+  /// transcript or can't read a file on this Mac.
   func loadBlockSources(
     _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources?) -> Void
   ) {
