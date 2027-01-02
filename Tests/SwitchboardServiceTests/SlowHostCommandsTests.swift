@@ -646,7 +646,8 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     try withSlowHost { host in
       try host.makeProjects((1...20).map { "p\($0)" })
       // The shell's pattern gives `p9` last.
-      try write(listing(["listed": "from the last folder"], initial: true), to: "\(host.projects)/p9/u-s1.jsonl")
+      let last = "\(host.projects)/p9/u-s1.jsonl"
+      try write(listing(["listed": "from the last folder"], initial: true), to: last)
       var checkedFirst: Set = [host.cwdTranscript]
       if hasRecordedPath {
         let recorded = "\(host.home)/recorded/u-s1.jsonl"
@@ -657,10 +658,10 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
 
       #expect(try rows(host.request())["listed"] == "from the last folder")
 
-      let lookups = host.transcriptLookups.filter { !$0.hasPrefix("\(host.projects)/p9/") }
-      #expect(lookups.last == host.projects)
-      #expect(Set(lookups.dropLast()) == checkedFirst)
-      #expect(lookups.count == checkedFirst.count + 1, "\(lookups)")
+      // The request asks for the size of the transcript once the search has found it.
+      let lookups = host.transcriptLookups
+      #expect(Set(lookups.prefix(checkedFirst.count)) == checkedFirst)
+      #expect(lookups.dropFirst(checkedFirst.count) == [host.projects, last], "\(lookups)")
     }
   }
 

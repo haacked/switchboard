@@ -218,8 +218,9 @@ private func withBothMachines(
       try write("x", to: "\(pattern)/.in/the file")
       try write("x", to: "\(folder.root)/ga a \\n/in/the file")
       cases.append((pattern, "\(pattern)/.in/the file"))
-      // Each holds the file at a path that the search returns when the folder can be read.
-      for (parent, locked) in [("locked-parent", "locked-parent"), ("locked-child", "locked-child/child")] {
+      // Each holds the file at a path that the search returns when the folder can be read. Root can read both.
+      for (parent, locked) in [("locked-parent", "locked-parent"), ("locked-child", "locked-child/child")]
+      where getuid() != 0 {
         try write("x", to: "\(folder.root)/\(parent)/child/the file")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: "\(folder.root)/\(locked)")
         cases.append(("\(folder.root)/\(parent)", nil))
