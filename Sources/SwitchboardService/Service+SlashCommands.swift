@@ -14,7 +14,7 @@ extension Service {
   /// next request. A request that starts while another one has that progress reads everything from the host and
   /// saves nothing. After its reads, the request does not wait for the state queue.
   func slashCommands(_ args: JSON) throws -> JSON {
-    let limit = HostReadLimit(seconds: slashReadSeconds)
+    let limit = HostReadLimit(seconds: slashReadSeconds, work: work)
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }

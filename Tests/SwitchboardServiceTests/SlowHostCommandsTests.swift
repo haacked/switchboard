@@ -186,8 +186,43 @@ private func requestCommands(_ service: Service) -> Response {
   service.handleOnLargeStack(Request(op: "slash-commands", args: ["session": "s1"]))
 }
 
-func withSlowHost(_ body: (SlowHost) throws -> Void) throws {
-  try withReadyService { b, service, facts in
+/// Runs a step once, after a request's work on the state queue and before its read of the host.
+private final class InterruptedScheduler: WorkScheduler, @unchecked Sendable {
+  private let base = DispatchScheduler()
+  private let lock = NSLock()
+  private var step: (@Sendable () throws -> Void)?
+  private var result: Result<Void, any Error>?
+
+  /// How the step ended, or nil when it has not run.
+  var interruption: Result<Void, any Error>? { lock.withLock { result } }
+
+  func beforeNextRead(_ step: @escaping @Sendable () throws -> Void) { lock.withLock { self.step = step } }
+
+  func run<T: Sendable>(until deadline: DispatchTime, _ body: @escaping @Sendable () -> T) -> T? {
+    let next = lock.withLock {
+      defer { step = nil }
+      return step
+    }
+    if let next {
+      let ended = Result { try next() }
+      lock.withLock { result = ended }
+    }
+    return base.run(until: deadline, body)
+  }
+
+  func async(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Void) { base.async(on: queue, work) }
+  func async(on queue: DispatchQueue, after seconds: Double, _ work: @escaping @Sendable () -> Void) {
+    base.async(on: queue, after: seconds, work)
+  }
+  func sleep(microseconds: UInt32) { base.sleep(microseconds: microseconds) }
+  func now() -> Date { base.now() }
+  func uptimeMs() -> Int64 { base.uptimeMs() }
+  func uptime() -> DispatchTime { base.uptime() }
+  func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { base.mapAtOnce(items, transform) }
+}
+
+func withSlowHost(runtime: ServiceRuntime = ServiceRuntime(), _ body: (SlowHost) throws -> Void) throws {
+  try withReadyService(runtime: runtime) { b, service, facts in
     let host = try SlowHost(b, service, facts)
     defer { host.answerAgain() }
     try body(host)
@@ -286,21 +321,24 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
-  /// A request can look the account up before the host connects again, and use it afterwards.
   @Test(.timeLimit(.minutes(1)))
-  func aHostWhoseHomeMovesGivesTheCommandsOfItsNewHome() throws {
-    try withSlowHost { host in
+  func aHomeFolderThatMovesBeforeTheReadGivesTheCommandsOfTheNewOne() throws {
+    let work = InterruptedScheduler()
+    var runtime = ServiceRuntime()
+    runtime.work = work
+    try withSlowHost(runtime: runtime) { host in
       try host.writeCommands()
       let moved = try host.moveHome()
       try write("moved skill", to: "\(moved)/.claude/skills/moved-skill/SKILL.md")
-      let account = host.service.queue.sync { host.service.accountLookup(of: host.service.entries["s1"]!.session) }
-      let site = try #require(host.service.sites.site(.host("mini")))
-      #expect(try account(site) == host.account)
-      try host.reconnect()
-      try host.setUp()
+      nonisolated(unsafe) let movedHost = host
+      work.beforeNextRead {
+        try movedHost.reconnect()
+        try movedHost.setUp()
+      }
 
-      #expect(try account(site) == "\(moved)/.claude")
       let found = try rows(host.request())
+
+      try #require(work.interruption).get()
       #expect(found["moved-skill"] == "moved skill")
       #expect(found["account-skill"] == nil)
     }
