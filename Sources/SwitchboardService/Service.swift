@@ -1871,7 +1871,7 @@ public final class Service {
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
       // The log now lacks an event that the facts hold, so its replay can't show that a removed card is still open.
-      spooledCards = spooledCards.filter { $0.key.session != id || !$0.value.removedByRestart }
+      spooledCards = spooledCards.filter { $0.key.session != id || $0.value.state != .removedByRestart }
       var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
       // The facts tell two rejected replies apart by their ids. The store gives no negative id.
       if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }

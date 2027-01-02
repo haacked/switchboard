@@ -73,7 +73,8 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// to the session as a message.
   public var deferred: Bool
   /// The card's held request ended with no answer, while its dialog may still show. Claude Code's timeout, a restart
-  /// of sbd, and a dropped link to the session's host end it. sbd answers a `findable` card by typing into the terminal.
+  /// of sbd, and a dropped link to the session's host end it. It is also true while sbd holds no request for a card that
+  /// opened from a host's spool, until the hook arrives. sbd answers a `findable` card by typing into the terminal.
   public var hookClosed: Bool
   /// The message of a `send` card. Other kinds have none.
   public var send: GroupMessage?

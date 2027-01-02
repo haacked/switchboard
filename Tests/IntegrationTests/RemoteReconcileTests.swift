@@ -1000,6 +1000,8 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(card.session == s.id)
     #expect(card.kind == .permission)
     #expect(card.input == ["command": "touch x"])
+    #expect(card.hookClosed)
+    #expect(card.offeredExtras.isEmpty)
     #expect(answer?["delivery"]?.string == "terminal")
     #expect(try sbd.events(s.id).contains { $0.kind == "answered" && $0.data["behavior"] == "allow" })
     #expect(try sbd.events(s.id, kind: "PermissionRequest").count == 1)

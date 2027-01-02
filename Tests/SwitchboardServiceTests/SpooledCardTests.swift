@@ -180,6 +180,82 @@ private struct LiveHook {
     }
   }
 
+  /// The calls of a command, a question, and a tool whose dialog sbd can't find on the screen.
+  @Test(.timeLimit(.minutes(1)), arguments: [touch, ask(id: nil), fetch])
+  func aCardWhoseHookHasNotArrivedOffersNoExtra(_ call: [String: JSON]) throws {
+    try withSpool(Hook(call: call)) { service, recordSpool in
+      try recordSpool()
+
+      let card = try #require(cards(service).first)
+      #expect(card.hookClosed)
+      #expect(card.offeredExtras.isEmpty)
+      #expect(!isHeld(service, card))
+      #expect(try service.queue.sync { try service.store.events(session: "s1", kinds: ["card_closed"]) }.isEmpty)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aLateHookTakesItsCardAfterScreensWithoutADialogAndCanApplyAutoMode() throws {
+    let hook = Hook()
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      let opened = try #require(cards(service).first)
+      readBlankScreens(service, 3)
+      #expect(cards(service).map(\.id) == [opened.id])
+
+      try expectTheHookAppliesAutoMode(service, hook)
+    }
+  }
+
+  /// After a restart, sbd can't tell whether the hook of a card arrived before it.
+  @Test(.timeLimit(.minutes(1)))
+  func aCardFromBeforeARestartClosesAfterTwoScreensWithoutADialog() throws {
+    try withSpool(Hook()) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      readBlankScreens(service, 1)
+      #expect(cards(service).count == 1)
+      readBlankScreens(service, 1)
+      #expect(cards(service).isEmpty)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aCardWhoseLateHookLostItsLinkClosesAfterTwoScreensWithoutADialog() throws {
+    let hook = Hook()
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      readBlankScreens(service, 3)
+      let connection = try #require(service.sites.link(mini)?.status.connection)
+      // A hook of another connection never counts as closed by Claude Code.
+      _ = try LiveHook(service, hook, on: connection - 1, gone: true).response()
+      #expect(cards(service).map(\.hookClosed) == [true])
+
+      readBlankScreens(service, 1)
+      #expect(cards(service).count == 1)
+      readBlankScreens(service, 1)
+      #expect(cards(service).isEmpty)
+    }
+  }
+
+  /// Expects the hook to take its card and the card's allow to switch the session to auto mode.
+  private func expectTheHookAppliesAutoMode(_ service: Service, _ hook: Hook) throws {
+    let request = LiveHook(service, hook)
+    let card = try heldCard(service)
+    #expect(!card.hookClosed)
+    #expect(card.offers(.autoMode))
+    #expect(try allow(service, card, autoMode: true) == "hook")
+    let decision = try request.response().result?["hookSpecificOutput"]?["decision"]
+    #expect(decision?["updatedPermissions"]?.array?.isEmpty == false, "\(String(describing: decision))")
+  }
+
+  /// Checks the cards of `s1` against screens that show no dialog.
+  private func readBlankScreens(_ service: Service, _ count: Int) {
+    service.queue.sync {
+      for _ in 0..<count { service.closeGoneDialogs(of: "s1", screen: "") }
+    }
+  }
+
   /// A restart marks the card's hook closed, which refuses auto mode. The hook that takes the card is open.
   @Test(.timeLimit(.minutes(1)))
   func aHookThatTakesItsCardAfterARestartCanApplyAutoMode() throws {
@@ -189,12 +265,7 @@ private struct LiveHook {
       try restart(service)
       #expect(cards(service).map(\.hookClosed) == [true])
 
-      let request = LiveHook(service, hook)
-      let card = try heldCard(service)
-      #expect(!card.hookClosed)
-      #expect(try allow(service, card, autoMode: true) == "hook")
-      let decision = try request.response().result?["hookSpecificOutput"]?["decision"]
-      #expect(decision?["updatedPermissions"]?.array?.isEmpty == false, "\(String(describing: decision))")
+      try expectTheHookAppliesAutoMode(service, hook)
     }
   }
 
