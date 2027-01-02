@@ -9,10 +9,6 @@ extension Transcript {
     find(sessionId, account: account, cwd: cwd, on: LocalMachine())
   }
 
-  public static func find(_ sessionId: String, account: String, cwd: String, folders: (String) -> [String]) -> String? {
-    find(sessionId, account: account, cwd: cwd, on: LocalMachine(), folders: folders)
-  }
-
   public static func tail(_ path: String) -> TranscriptTail { tail(path, on: LocalMachine()) }
 
   public static func messages(_ path: String, limit: Int) -> [ChatMessage] {

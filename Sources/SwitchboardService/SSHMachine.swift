@@ -208,6 +208,16 @@ struct SSHMachine: Machine {
       .split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
   }
 
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    guard let path = output("find", RemoteShellProtocol.find(name, inFoldersOf: parent)) else { return nil }
+    guard !path.isEmpty else {
+      unanswered("find printed no path")
+      return nil
+    }
+    // No string names a path whose bytes are not UTF-8.
+    return String(bytes: path, encoding: .utf8)
+  }
+
   func createFolder(_ path: String) throws {
     let r = try fileCommand(RemoteShellProtocol.createFolder(path))
     guard r.status == 0 else {

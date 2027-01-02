@@ -332,8 +332,9 @@ private func miniHost(_ extra: [String: JSON] = [:]) throws -> HostConfig {
 /// with the status in the home's `script-status` file, or runs until a signal ends it while the home's
 /// `script-hangs` file exists, and runs `/bin/sh` otherwise. The host's shell also finds `box-bin/sleep`, which
 /// ends after 0.2 s while the home's `short-timeouts` file exists, so a command's timeout ends it then. The
-/// script that lists a folder prints the home's `box-list` file when that exists. The host's shell is then two
-/// processes, and killing the master does not close the connection, so a test that drops it leaves `scripts` off.
+/// scripts that look in a folder answer that it is missing while the home's `no-folders` file exists. The host's
+/// shell is then two processes, and killing the master does not close the connection, so a test that drops it
+/// leaves `scripts` off.
 final class SiteBench {
   let bench: LinkBench
   let host: HostConfig
@@ -361,7 +362,7 @@ final class SiteBench {
         if [ -f "$d/script-status" ]; then exit "$(cat "$d/script-status")"; fi
         if [ -f "$d/script-hangs" ]; then exec /bin/sleep 300; fi
         case $2 in
-        'cd -- "$1"'*) if [ -f "$d/box-list" ]; then cat "$d/box-list"; exit 0; fi ;;
+        *'for f in '*) if [ -f "$d/no-folders" ]; then exit \(RemoteShellProtocol.noStatus); fi ;;
         esac
         exec /bin/sh "$@"
 
@@ -1432,6 +1433,8 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       #expect(try b.site.confirmed("size") { $0.size(missing) } == nil)
       #expect(try b.site.confirmed("modified") { $0.modified(missing) } == nil)
       #expect(try b.site.confirmed("list") { $0.list(missing) } == [])
+      #expect(try b.site.confirmed("find") { $0.find("note", inFoldersOf: missing) } == nil)
+      #expect(try b.site.confirmed("find") { $0.find("missing", inFoldersOf: b.home) } == nil)
       #expect(try b.site.confirmed("status") { try $0.run("/usr/bin/false", []).status } == 1)
       #expect(try b.site.confirmed("nothing") { _ in 7 } == 7)
     }
@@ -1500,7 +1503,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 
   @Test(
     .timeLimit(.minutes(1)),
-    arguments: ["exists", "isFolder", "text", "size", "modified", "list", "run", "createFolder"])
+    arguments: ["exists", "isFolder", "text", "size", "modified", "list", "find", "run", "createFolder"])
   func aBodyThrowsWhenAMemberOfAnyKindGotNoAnswer(member: String) throws {
     try withSite { b in
       try b.ready()
@@ -1517,6 +1520,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
         case "size": return machine.size("\(b.home)/note").map(String.init) ?? "nil"
         case "modified": return machine.modified("\(b.home)/note").map { "\($0)" } ?? "nil"
         case "list": return machine.list(b.home).joined()
+        case "find": return machine.find("sh", inFoldersOf: b.home) ?? "nil"
         case "run": return (try? machine.run("/usr/bin/true", []).status).map(String.init) ?? "threw"
         default: return (try? machine.createFolder("\(b.home)/new")) == nil ? "threw" : "made"
         }
@@ -1684,7 +1688,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 
   @Test(
     .timeLimit(.minutes(1)),
-    arguments: ["exists", "isFolder", "text", "size", "modified", "list", "run", "createFolder"])
+    arguments: ["exists", "isFolder", "text", "size", "modified", "list", "find", "run", "createFolder"])
   func aPathWithANulIsInvalidThroughEveryMember(member: String) throws {
     try withSite { b in
       try b.ready()
@@ -1698,6 +1702,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
         case "size": _ = machine.size(path)
         case "modified": _ = machine.modified(path)
         case "list": _ = machine.list(path)
+        case "find": _ = machine.find("note", inFoldersOf: path)
         case "run": _ = try machine.run("/bin/ls", [path])
         default: try machine.createFolder(path)
         }
@@ -1739,7 +1744,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 /// Inside `confirmed`, a file member returns nil, false, or nothing only when the host's script answered that.
 /// A script that its timeout ended, or that the host could not run, is not an answer.
 @Suite struct RemoteSiteFileAnswerTests {
-  static let members = ["exists", "isFolder", "text", "size", "modified", "list"]
+  static let members = ["exists", "isFolder", "text", "size", "modified", "list", "find"]
 
   /// What the member returns for a file or folder that exists, as text. "no" is what an unanswered call returns.
   private func ask(_ member: String, _ machine: any Machine, _ b: SiteBench) -> String {
@@ -1750,6 +1755,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
     case "text": return machine.text(note) == nil ? "no" : "yes"
     case "size": return machine.size(note) == nil ? "no" : "yes"
     case "modified": return machine.modified(note) == nil ? "no" : "yes"
+    case "find": return machine.find("sh", inFoldersOf: b.home) == nil ? "no" : "yes"
     default: return machine.list(b.home).isEmpty ? "no" : "yes"
     }
   }
@@ -1815,18 +1821,20 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       #expect(try b.site.confirmed("size") { $0.size(missing) } == nil)
       #expect(try b.site.confirmed("modified") { $0.modified(missing) } == nil)
       #expect(try b.site.confirmed("list") { $0.list(missing) } == [])
+      #expect(try b.site.confirmed("find") { $0.find("note", inFoldersOf: missing) } == nil)
+      #expect(try b.site.confirmed("find") { $0.find("missing", inFoldersOf: b.home) } == nil)
     }
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aStatThatPrintsNoSizeIsNotAnAnswer() throws {
+  func aScriptThatPrintsNoneOfItsOutputIsNotAnAnswer() throws {
     try withSite(scripts: true) { b in
       try b.ready()
       try b.set("note", "hello")
       try b.set("script-status", "0")
 
-      for member in ["size", "modified"] {
-        expectUnread(member, b, "the script exited 0 and printed nothing that names a size or a time")
+      for member in ["size", "modified", "find"] {
+        expectUnread(member, b, "the script exited 0 and printed nothing that names a size, a time, or a folder")
       }
     }
   }

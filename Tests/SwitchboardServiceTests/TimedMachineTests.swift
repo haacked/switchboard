@@ -77,6 +77,11 @@ final class CallRecorder: Machine, @unchecked Sendable {
     return next?.list(folder) ?? ["a", "b"]
   }
 
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    note("find \(name) \(parent)")
+    return next.map { $0.find(name, inFoldersOf: parent) } ?? "\(parent)/a/\(name)"
+  }
+
   func createFolder(_ path: String) throws {
     note("createFolder \(path)")
     try next?.createFolder(path)
@@ -265,13 +270,14 @@ struct GitRow: Sendable, CustomTestStringConvertible {
     let isFolder = machine.isFolder("/d")
     let modified = machine.modified("/f")
     let list = machine.list("/d")
+    let found = machine.find("n", inFoldersOf: "/d")
     try machine.createFolder("/d/new")
     machine.signal(4242, SIGTERM)
 
     #expect(
       base.calls == [
-        "read /f 3 4", "size /f", "exists /f", "isFolder /d", "modified /f", "list /d", "createFolder /d/new",
-        "signal 4242 \(SIGTERM)",
+        "read /f 3 4", "size /f", "exists /f", "isFolder /d", "modified /f", "list /d", "find n /d",
+        "createFolder /d/new", "signal 4242 \(SIGTERM)",
       ])
     #expect(read == Data("read /f".utf8))
     #expect(size == 42)
@@ -279,6 +285,7 @@ struct GitRow: Sendable, CustomTestStringConvertible {
     #expect(isFolder)
     #expect(modified == Date(timeIntervalSince1970: 1_794_377_400))
     #expect(list == ["a", "b"])
+    #expect(found == "/d/a/n")
     #expect(base.runs.isEmpty)
   }
 
@@ -291,6 +298,7 @@ struct GitRow: Sendable, CustomTestStringConvertible {
     #expect(!machine.isFolder("/f"))
     #expect(machine.modified("/f") == nil)
     #expect(machine.list("/f").isEmpty)
+    #expect(machine.find("n", inFoldersOf: "/f") == nil)
   }
 
   @Test func aRealCommandRunsThroughTheMachineAndEndsAtItsOwnTimeout() throws {

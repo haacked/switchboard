@@ -55,6 +55,7 @@ import Testing
     let gated = HostReadLimit(seconds: -1).gate(base)
 
     #expect(!gated.exists("/a"))
+    #expect(gated.find("a", inFoldersOf: "/") == nil)
     #expect(throws: APIError.self) { try gated.run("/bin/true", [], env: nil, input: nil, timeout: nil) }
     #expect(base.calls == ["exists /a"])
     #expect(base.runs.isEmpty)

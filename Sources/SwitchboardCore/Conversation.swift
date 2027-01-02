@@ -9,11 +9,8 @@ public protocol Conversation: Sendable {
   init(path: String, machine: any Machine)
 
   /// The file of the conversation `id` in the account folder `account` on `machine`. `cwd` is the folder that the
-  /// conversation started in. `folders` gets a folder of the account and returns the names of the folders in it
-  /// that the search may look in.
-  static func find(
-    _ id: String, account: String, cwd: String, on machine: any Machine, folders: (String) -> [String]
-  ) -> Self?
+  /// conversation started in.
+  static func find(_ id: String, account: String, cwd: String, on machine: any Machine) -> Self?
   /// Whether the file at `path` is the file of the conversation `id`.
   static func isFile(_ path: String, of id: String) -> Bool
   /// Whether the agent can resume the conversation `id` from a file that `find` skips because the readers can't
@@ -41,10 +38,6 @@ public protocol Conversation: Sendable {
 }
 
 extension Conversation {
-  public static func find(_ id: String, account: String, cwd: String, on machine: any Machine) -> Self? {
-    find(id, account: account, cwd: cwd, on: machine, folders: machine.list)
-  }
-
   public func isFile(of id: String) -> Bool { Self.isFile(path, of: id) }
 
   public var exists: Bool { machine.exists(path) }

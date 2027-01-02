@@ -588,11 +588,9 @@ final class GitHubPoller {
 
   // MARK: Local facts
 
-  /// What one poll reads once for every session: each config dir's project
-  /// folders, and each repo's git config. A host can hold the paths that this Mac
+  /// What one poll reads once for every session: each repo's git config. A host can hold the paths that this Mac
   /// holds, so each read belongs to the path and its site.
   struct Shared {
-    var projects: [SitePath: [String]] = [:]
     var configs: [SitePath: [String: String]] = [:]
   }
 
@@ -645,7 +643,7 @@ final class GitHubPoller {
     }
     // A Codex rollout holds no pr-link lines, so only the branch lookup finds a Codex session's PR.
     if s.agent == .claude {
-      readTranscript(&t.transcript, configDir: s.configDir, cwd: s.cwd, at: site, projects: &shared.projects)
+      readTranscript(&t.transcript, configDir: s.configDir, cwd: s.cwd, at: site)
     }
     tracked[s.id] = t
   }
@@ -930,19 +928,12 @@ final class GitHubPoller {
   /// the session's project folder, it searches every project folder. Then it
   /// looks only in the cwd's folder and that one.
   private func readTranscript(
-    _ t: inout Transcript, configDir: String?, cwd: String, at site: any SessionSite,
-    projects: inout [SitePath: [String]]
+    _ t: inout Transcript, configDir: String?, cwd: String, at site: any SessionSite
   ) {
     let machine = site.machine
     if t.path == nil, let configDir {
-      let known = t.folder
-      t.path =
-        ClaudeTranscript.find(t.claudeSessionId, account: configDir, cwd: cwd, on: machine) { root in
-          if let known { return [known] }
-          let folder = SitePath(root, at: site)
-          if projects[folder] == nil { projects[folder] = machine.list(root) }
-          return projects[folder]!
-        }?.path
+      t.path = SwitchboardCore.Transcript.find(
+        t.claudeSessionId, account: configDir, cwd: cwd, knownFolder: t.folder, on: machine)
       if let path = t.path { t.folder = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent }
     }
     guard let path = t.path else { return }

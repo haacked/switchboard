@@ -265,6 +265,19 @@ enum RemoteShellProtocol {
       [folder])
   }
 
+  /// Prints the path of `name` in the first folder of `parent` that holds it. It starts no program for a folder, so
+  /// many folders cost little more than one.
+  ///
+  /// The script prints the path that it tested. It does not `cd` to the parent, because the shell resolves `..` after
+  /// a link by the text of the path, and a `cd` to a relative path can print the folder when the host sets CDPATH.
+  static func find(_ name: String, inFoldersOf parent: String) -> [String] {
+    script(
+      #"[ -d "$1" ] || exit \#(noStatus); "#
+        + #"for f in "$1"/* "$1"/.*; do case $f in */.|*/..) continue;; esac; "#
+        + #"[ -e "$f/$2" ] || continue; printf '%s' "$f/$2"; exit; done; exit \#(noStatus)"#,
+      [parent, name])
+  }
+
   static func createFolder(_ path: String) -> [String] { script(#"exec mkdir -p -- "$1""#, [path]) }
 
   static func signal(name: String, pid: Int) -> [String] { script(#"kill -s "$1" "$2""#, [name, String(pid)]) }

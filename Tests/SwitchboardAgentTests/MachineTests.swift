@@ -278,6 +278,10 @@ private struct MemoryMachine: InertMachine {
           $0.dropFirst(folder.count + 1).split(separator: "/").first.map(String.init)
         }))
   }
+
+  func find(_ name: String, inFoldersOf parent: String) -> String? {
+    list(parent).map { "\(parent)/\($0)/\(name)" }.first(where: exists)
+  }
 }
 
 @Suite struct MachineReadTests {

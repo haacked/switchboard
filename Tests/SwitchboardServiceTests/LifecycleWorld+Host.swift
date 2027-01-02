@@ -368,6 +368,8 @@ extension LifecycleWorld {
     case text(RemoteShellProtocol.isFolder("")): return files.isFolder(args[0]) ? answer() : no
     case text(RemoteShellProtocol.list("")):
       return files.isFolder(args[0]) ? answer(files.list(args[0]).sorted().map { "\($0)\0" }.joined()) : no
+    case text(RemoteShellProtocol.find("", inFoldersOf: "")):
+      return files.find(args[1], inFoldersOf: args[0]).map(answer) ?? no
     default: return nil
     }
   }

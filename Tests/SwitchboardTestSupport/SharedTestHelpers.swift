@@ -31,6 +31,7 @@ extension InertMachine {
   public func isFolder(_ path: String) -> Bool { false }
   public func modified(_ path: String) -> Date? { nil }
   public func list(_ folder: String) -> [String] { [] }
+  public func find(_ name: String, inFoldersOf parent: String) -> String? { nil }
   public func createFolder(_ path: String) throws {}
   public func signal(_ pid: Int, _ signal: Int32) {}
 }
@@ -54,6 +55,9 @@ extension ForwardingMachine {
   public func isFolder(_ path: String) -> Bool { LocalMachine().isFolder(path) }
   public func modified(_ path: String) -> Date? { LocalMachine().modified(path) }
   public func list(_ folder: String) -> [String] { LocalMachine().list(folder) }
+  public func find(_ name: String, inFoldersOf parent: String) -> String? {
+    LocalMachine().find(name, inFoldersOf: parent)
+  }
   public func createFolder(_ path: String) throws { try LocalMachine().createFolder(path) }
   public func signal(_ pid: Int, _ signal: Int32) { LocalMachine().signal(pid, signal) }
 }

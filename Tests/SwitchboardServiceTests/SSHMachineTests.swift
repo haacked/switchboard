@@ -421,11 +421,48 @@ final class ScriptShell: HostShell {
       }
       #expect(machine.isFolder("-folder"))
       #expect(machine.list("-folder") == ["-child"])
+      #expect(machine.find("-child", inFoldersOf: ".") == "./-folder/-child")
+      #expect(machine.find("sh", inFoldersOf: "") == nil, "an empty path is not the root folder")
       try machine.createFolder("-p")
       try machine.createFolder("-new/-sub")
       #expect(isDirectory(folder + "/-p"))
       #expect(isDirectory(folder + "/-new/-sub"))
       #expect(FileManager.default.fileExists(atPath: folder + "/-rf"), "no name ran as an option")
+    }
+  }
+
+  /// With CDPATH, `cd` to a relative path prints the folder that it chose.
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
+  func aSearchBelowARelativePathPrintsOnlyThePathWhenTheHostSetsCDPATH(program: String) throws {
+    try withRemoteShellTempFolder { folder in
+      try FileManager.default.createDirectory(atPath: folder + "/parent/child", withIntermediateDirectories: true)
+      try write("x", to: folder + "/parent/child/x")
+      let t = try TestShell.start(
+        "/bin/sh", ["-c", "cd \"$1\" && exec \"$0\"", program, folder],
+        environment: ["PATH": "/usr/bin:/bin", "CDPATH": "."])
+      defer { t.shell.close() }
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: program) })
+
+      #expect(machine.find("x", inFoldersOf: "parent") == "parent/child/x")
+    }
+  }
+
+  /// A Linux host can hold a folder whose name is not UTF-8. The host's `/bin/sh` prints `printed` for each script.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (#"/p/a\377/n"#, nil), (#"/p/b/n"#, "/p/b/n"), (#"/p/b\303\251/n"#, "/p/bé/n"),
+    ] as [(String, String?)])
+  func aSearchReturnsNoPathThatIsNotUTF8(printed: String, found: String?) throws {
+    try withRemoteShellTempFolder { folder in
+      try SiteBench.write("#!/bin/sh\nprintf '\(printed)'\n", to: folder + "/sh")
+      let t = try TestShell.start("/bin/sh")
+      defer { t.shell.close() }
+      let check = AnswerCheck()
+      let machine = SSHMachine(shell: { ScriptShell(t.shell, program: folder + "/sh") }, check: check)
+
+      #expect(machine.find("n", inFoldersOf: "/p") == found)
+      #expect(check.failure == nil, "the host answered")
     }
   }
 
@@ -438,6 +475,8 @@ final class ScriptShell: HostShell {
         "a\ntouch \(marker)\n", "; touch \(marker)", "| touch \(marker)", "$HOME",
         "'\u{301}; touch \(marker); '\u{301}",
       ]
+      try FileManager.default.createDirectory(atPath: folder + "/child", withIntermediateDirectories: false)
+      try write("x", to: folder + "/child/x")
       let t = try TestShell.start(program)
       defer { t.shell.close() }
       let machine = SSHMachine(shell: { t.shell })
@@ -450,6 +489,8 @@ final class ScriptShell: HostShell {
         _ = machine.isFolder(path)
         _ = machine.modified(path)
         _ = machine.list(path)
+        _ = machine.find("x", inFoldersOf: path)
+        _ = machine.find(name, inFoldersOf: folder)
       }
 
       #expect(!FileManager.default.fileExists(atPath: marker))
@@ -489,6 +530,7 @@ final class ScriptShell: HostShell {
     #expect(!machine.isFolder("/etc"))
     #expect(machine.modified("/etc/hosts") == nil)
     #expect(machine.list("/etc") == [])
+    #expect(machine.find("hosts", inFoldersOf: "/") == nil)
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
@@ -507,6 +549,7 @@ final class ScriptShell: HostShell {
     #expect(!machine.isFolder("/etc"))
     #expect(machine.modified("/etc/hosts") == nil)
     #expect(machine.list("/etc") == [])
+    #expect(machine.find("hosts", inFoldersOf: "/") == nil)
   }
 
   @Test(.timeLimit(.minutes(1))) func aSignalToAHostThatIsNotConnectedSendsNothing() throws {
