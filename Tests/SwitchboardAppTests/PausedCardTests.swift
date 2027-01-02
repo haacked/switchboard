@@ -6,8 +6,8 @@ import Testing
 
 /// A paused session's Board card draws in gray: gray text, and a gray fill and edge.
 @Suite struct PausedCardTests {
-  static func card(paused: Bool) -> SessionSummary {
-    var s = needsItem("s1", state: .waiting)
+  static func card(paused: Bool, state: AttentionState = .waiting) -> SessionSummary {
+    var s = needsItem("s1", state: state)
     if paused { s.pause = Pause(by: .you, since: 0) }
     return s
   }
@@ -21,11 +21,9 @@ import Testing
     #expect(Self.card(paused: false).boardCardInk == Ink.primary)
   }
 
-  @Test func aPausedCardIsTintedGray() {
-    #expect(Self.card(paused: true).boardCardTint == Hue.gray)
-  }
-
-  @Test func anUnpausedCardKeepsItsStateColor() {
-    #expect(Self.card(paused: false).boardCardTint == AttentionState.waiting.color)
+  /// A paused session whose reminder is due is in Needs you, so the state can be any.
+  @Test(arguments: AttentionState.allCases, [true, false])
+  func onlyAPausedCardIsTintedGrayInPlaceOfItsStateColor(state: AttentionState, paused: Bool) {
+    #expect(Self.card(paused: paused, state: state).boardCardTint == (paused ? Hue.gray : state.color))
   }
 }

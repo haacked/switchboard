@@ -195,6 +195,19 @@ private enum Floating: String, CaseIterable, CustomTestStringConvertible {
   }
 }
 
+/// A point of Settings ▸ Extensions, which lays out its list 20 pt from the pane's edges and 190 pt wide.
+private enum ExtensionPanePoint: String, CaseIterable, CustomTestStringConvertible {
+  case margin, selectedRow, belowTheRows
+
+  var point: CGPoint {
+    switch self {
+    case .margin: CGPoint(x: 8, y: 200)
+    case .selectedRow: CGPoint(x: 204, y: 34)
+    case .belowTheRows: CGPoint(x: 115, y: 300)
+    }
+  }
+}
+
 @MainActor
 @Suite struct DrawnSurfaces {
   @Test(arguments: Floating.allCases, Mode.allCases)
@@ -274,6 +287,19 @@ private enum Floating: String, CaseIterable, CustomTestStringConvertible {
 
     #expect(ink.isDrawn(from: Ink.secondary, in: mode), "\(ink)")
     #expect(background.isDrawn(from: Surface.detail, in: mode), "\(background)")
+  }
+
+  @Test(arguments: ExtensionPanePoint.allCases, Mode.allCases)
+  private func theExtensionsPaneDrawsTheListsSurfaceAroundItsSelectedRow(_ place: ExtensionPanePoint, mode: Mode)
+    throws
+  {
+    let model = offlineModel()
+    model.extensions.listed = [SampleExtension.info()]
+    model.extensionInSettings = SampleExtension.id
+    let pane = ExtensionSettingsView().environmentObject(model).appSurface(Surface.list)
+    let color = try Drawing(pane, in: mode).color(x: place.point.x, y: place.point.y)
+
+    #expect(color.isDrawn(from: place == .selectedRow ? Surface.selection : Surface.list, in: mode), "\(color)")
   }
 
   @Test(arguments: Mode.allCases)

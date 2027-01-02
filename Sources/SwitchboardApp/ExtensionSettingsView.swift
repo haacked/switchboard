@@ -70,6 +70,8 @@ private struct ExtensionList: View {
         }
       }
       .listStyle(.bordered)
+      // The system's background would cover the surface.
+      .scrollContentBackground(.hidden)
       HStack(spacing: Spacing.small) {
         moveButton("Move Up", -1).clickAnchor("ext-pane-up")
         moveButton("Move Down", 1).clickAnchor("ext-pane-down")
