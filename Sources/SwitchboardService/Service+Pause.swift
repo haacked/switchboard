@@ -517,7 +517,8 @@ extension Service {
   /// each pause's own. A session that isn't paused launches with the message as its prompt, or queues the message
   /// behind the messages that already wait. A session that asked for a pause or a removal at the end of its turn, or
   /// whose own removal the job hasn't started, keeps working instead, and gets the message only when the request has
-  /// one. A group skips a session that neither is paused nor asked for a pause. `gone` says why `recreateWorktree`
+  /// one. A group skips a session that neither is paused nor asked for a pause. Its sessions share one host limit, and the
+  /// row of a session that stays paused because its host wasn't read says so. `gone` says why `recreateWorktree`
   /// couldn't put the named session's folder back.
   func resumeRequest(_ args: JSON, origin: RequestOrigin, gone: FolderGone?) throws -> JSON {
     let (target, text, by, from) = try resumeArguments(args)
@@ -576,7 +577,15 @@ extension Service {
       }
       return try JSON(encoding: summary(id, for: origin))
     case .group(let group):
-      return try JSON(encoding: groupReport(group, skip: \.groupResumeSkip, resumeOne))
+      let resumeMember = { (id: String) throws -> PauseRow.Result in
+        do {
+          return try resumeOne(id)
+        } catch let error as HostUnread where self.entries[id]?.session.pause != nil {
+          throw APIError("\(error). It stays paused, so resume it again with: sb resume \(id)")
+        }
+      }
+      return try JSON(
+        encoding: withSharedHostLimit { groupReport(group, skip: \.groupResumeSkip, resumeMember) })
     }
   }
 
