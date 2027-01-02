@@ -260,6 +260,48 @@ private final class LastByteMachine: ForwardingMachine, @unchecked Sendable {
   }
 }
 
+/// When the file has its last byte again, after the read of that byte got none.
+private enum LastByteBack: String, CaseIterable, Sendable {
+  case never, afterTheLastByteRead, beforeTheChunk
+}
+
+/// Forwards to this Mac, but writes `cut` to the file before the first read of one byte, so that read gets no byte.
+/// It writes `whole` as `back` says.
+private final class LostByteMachine: ForwardingMachine, @unchecked Sendable {
+  private let path: String
+  private let whole: String
+  private let cut: String
+  private let back: LastByteBack
+  private let lock = NSLock()
+  private var isLost = false
+  private var isBack = false
+
+  init(_ path: String, whole: String, cut: String, back: LastByteBack) {
+    (self.path, self.whole, self.cut, self.back) = (path, whole, cut, back)
+  }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let isFirst = lock.withLock {
+      guard count == 1, !isLost else { return false }
+      isLost = true
+      return true
+    }
+    if isFirst {
+      try? write(cut, to: self.path)
+      let data = LocalMachine().read(path, from: offset, count: count)
+      if back == .afterTheLastByteRead { try? write(whole, to: self.path) }
+      return data
+    }
+    let isDue = lock.withLock {
+      guard back == .beforeTheChunk, count != 1, !isBack else { return false }
+      isBack = true
+      return true
+    }
+    if isDue { try? write(whole, to: self.path) }
+    return LocalMachine().read(path, from: offset, count: count)
+  }
+}
+
 @Suite struct SkillListingItemTests {
   @Test func projectListingKeepsTheOrderOfTheNamesArray() throws {
     let items = try fixtureItems("project-listing.jsonl")
@@ -1009,6 +1051,70 @@ private final class LastByteMachine: ForwardingMachine, @unchecked Sendable {
     #expect(succeeded)
     #expect(state == freshRead(path))
     #expect(names(state.commands) == ["listed"])
+  }
+
+  /// The file ends in a new line and loses it before the read of the last byte. A file that ends in a line without a
+  /// new line gives no listing yet.
+  @Test(arguments: LastByteBack.allCases)
+  fileprivate func aLastByteReadThatGetsNoByteFindsTheFileShorter(back: LastByteBack) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    let cut = listingLine(attachment(["listed"], "- listed: Listed"))
+    try write(cut + "\n", to: path)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+
+    let succeeded = SkillListing.read(
+      path, into: &state, on: LostByteMachine(path, whole: cut + "\n", cut: cut, back: back), saved: saved)
+
+    // The file has its old size again at the next size read, so the read can't tell what it holds.
+    #expect(succeeded == (back != .afterTheLastByteRead))
+    #expect(state == SkillListing.State())
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
+    #expect(names(state.commands) == (back == .never ? [] : ["listed"]))
+  }
+
+  /// The file is longer again when its size is read after the short chunk, and a listing crosses its earlier end.
+  @Test func aWalkWhoseChunkCameShortIsNotUsedAgain() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    try write(joined([Self.filler]), to: path)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(
+      !SkillListing.read(path, into: &state, on: ShortChunkMachine(end: try fileSize(path)), saved: saved))
+    let long = String(repeating: "x", count: 2000)
+    try write(joined([#"{"type":"user"}"#, listingLine(attachment(["later"], "- later: \(long)"))]), to: path)
+
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+
+    #expect(names(state.commands) == ["later"])
+  }
+
+  /// How far the first attempt got on the first path.
+  enum EarlierWalk: String, CaseIterable, Sendable {
+    case lastByteOnly, finished
+  }
+
+  /// Swift compares the first two paths as equal, and a Linux host holds them as two files.
+  @Test(
+    arguments: EarlierWalk.allCases, [["/p\u{E9}/t.jsonl", "/pe\u{301}/t.jsonl"], ["/p1/t.jsonl", "/p2/t.jsonl"]])
+  func aSavedWalkIsNotUsedForAPathWithOtherBytes(earlier: EarlierWalk, paths: [String]) {
+    let files = zip(paths, ["listed", "second"]).map {
+      (path: $0, text: joined([listingLine(attachment([$1], "- \($1): Listed"))]))
+    }
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    let first = SkillListing.read(
+      paths[0], into: &state, on: BytePathMachine(files, answersChunks: earlier == .finished), saved: saved)
+    #expect(first == (earlier == .finished))
+
+    #expect(SkillListing.read(paths[1], into: &state, on: BytePathMachine(files), saved: saved))
+
+    #expect(names(state.commands) == ["second"])
   }
 
   @Test func freshReadWhoseLastByteFailsReportsTheFailure() throws {

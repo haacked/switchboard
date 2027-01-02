@@ -9,10 +9,11 @@ extension Service {
   /// operator, each row carries the label of the hook's decision, and the
   /// rows include the plugin skills that only the user can call.
   ///
-  /// It fails when the reads take longer than `slashReadSeconds`, and when a host left one of them without an answer,
-  /// because the list could then lack commands. A failed read of a host leaves what it got in `slashProgress` for the
-  /// next request. A request that starts while another one has that progress reads everything from the host and
-  /// saves nothing. After its reads, the request does not wait for the state queue.
+  /// It fails when the reads take longer than `slashReadSeconds`, when a host left one of them without an answer,
+  /// and when a read of the transcript that it found on a host failed, because the list could then lack commands. A
+  /// transcript on this Mac that can't be read fails no request. A failed read of a host leaves what it got in
+  /// `slashProgress` for the next request. A request that starts while another one has that progress reads
+  /// everything from the host and saves nothing. After its reads, the request does not wait for the state queue.
   func slashCommands(_ args: JSON) throws -> JSON {
     let limit = HostReadLimit(seconds: slashReadSeconds, work: work)
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
@@ -34,12 +35,12 @@ extension Service {
     let what = "the read of \(id)'s commands"
     var answered = false
     defer { if !answered { progress?.giveBack() } }
-    let read = try limit.run(what) { [self] () -> (commands: [SlashCommand], listed: Bool) in
+    let read = try limit.run(what) { [self] () -> (commands: [SlashCommand], listed: Bool, readTranscript: Bool) in
       try site.scoped(what) { scope in
         let machine = limit.gate(scope.site.machine)
         let account = try findAccount(scope.site)
         let search = progress.map { limit.gate($0.savingSearch(in: scope)) } ?? machine
-        let listing = skillListing(
+        let (listing, readTranscript) = skillListing(
           id, findTranscript: { findTranscript?(search, account) }, cached: cached, within: limit,
           saved: progress?.walk)
         let files = progress.map { limit.gate($0.savingHeads(in: scope)) } ?? machine
@@ -55,9 +56,10 @@ extension Service {
         if let decide {
           for i in commands.indices { commands[i].label = decide(commands[i].name).label }
         }
-        return (commands, listing != nil)
+        return (commands, listing != nil, readTranscript)
       }
     }
+    if site.siteKey != nil, !read.readTranscript { throw APIError("\(what) could not read the session's transcript") }
     answered = true
     // An answer removes what the session's earlier reads saved, also when another request has it. A wait for the
     // state queue here would keep the answer past the limit.
@@ -88,14 +90,18 @@ extension Service {
   /// the entry.
   ///
   /// A read can go on from the walk in `saved`, as `SkillListing.read` says.
+  ///
+  /// `read` is false when the transcript was found and a read of it failed. The commands can then lack a listing
+  /// that the transcript holds.
   func skillListing(
     _ id: String, findTranscript: () -> (any Conversation)?, cached: (path: String, state: SkillListing.State)?,
     within limit: HostReadLimit? = nil, saved walk: SkillListing.SavedWalk? = nil
-  ) -> [SlashCommand]? {
+  ) -> (commands: [SlashCommand]?, read: Bool) {
     dispatchPrecondition(condition: .notOnQueue(queue))
-    guard let transcript = findTranscript() else { return nil }
+    guard let transcript = findTranscript() else { return (nil, true) }
     let path = transcript.path
-    let usable = cached.flatMap { $0.path == path ? $0.state : nil }
+    // A Linux host can hold two paths that Swift compares as equal strings.
+    let usable = cached.flatMap { $0.path.utf8.elementsEqual(path.utf8) ? $0.state : nil }
     var state = usable ?? SkillListing.State()
     let read = transcript.skillListing(from: usable?.offset, into: &state, saved: walk)
     // Only a read that started over leaves an offset below the one it started from.
@@ -108,6 +114,6 @@ extension Service {
         slashListings[id] = nil
       }
     }
-    return state.commands
+    return (state.commands, read)
   }
 }

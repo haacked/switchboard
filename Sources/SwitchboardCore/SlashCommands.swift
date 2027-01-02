@@ -196,11 +196,18 @@ public enum SkillListing {
   private static func resume(
     _ path: String, size: UInt64, known: Walk?, on machine: any Machine, saved: SavedWalk?
   ) -> State? {
-    if let walk = saved?.value, walk.path != path || size < walk.size { saved?.value = nil }
+    // A Linux host can hold two paths that Swift compares as equal strings.
+    if let walk = saved?.value, !walk.path.utf8.elementsEqual(path.utf8) || size < walk.size { saved?.value = nil }
     guard size > 0 else { return State() }
     let earlier = saved?.value.flatMap { walk -> Walk? in
       guard let known else { return walk }
       return walk.back.offset == 0 && walk.state.offset >= known.state.offset ? walk : nil
+    }
+    func startOverWhenShorter() -> State? {
+      // The file can have grown again since the short read, so its size does not show that the walk's lines are gone.
+      saved?.value = nil
+      guard let now = machine.size(path), now < size else { return nil }
+      return resume(path, size: now, known: nil, on: machine, saved: saved)
     }
     var walk: Walk
     var read: WalkRead
@@ -213,7 +220,9 @@ public enum SkillListing {
       if read == .done { read = readForward(&walk, to: size, on: machine, saved: saved) }
     } else {
       guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
-      walk = Walk(path: path, size: size, endsInPartialLine: last.first != newline)
+      // A read that got no byte found the file shorter than `size`, and does not show how the file ends.
+      guard let byte = last.first else { return startOverWhenShorter() }
+      walk = Walk(path: path, size: size, endsInPartialLine: byte != newline)
       // A later read then does not ask for the last byte again when this one gets no chunk.
       saved?.value = walk
       read = readBack(&walk, on: machine, saved: saved)
@@ -221,9 +230,7 @@ public enum SkillListing {
     switch read {
     case .done: return walk.state
     case .failed: return nil
-    case .shorter:
-      guard let now = machine.size(path), now < size else { return nil }
-      return resume(path, size: now, known: nil, on: machine, saved: saved)
+    case .shorter: return startOverWhenShorter()
     }
   }
 

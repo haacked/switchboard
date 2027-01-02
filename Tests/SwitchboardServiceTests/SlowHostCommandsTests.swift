@@ -321,6 +321,39 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
+  /// The host answers each command, but a chunk of the transcript comes one byte short of a file that has its size
+  /// still, or the host can't read the transcript.
+  @Test(.timeLimit(.minutes(1)), arguments: ["a short chunk", "an unreadable file"])
+  func aTranscriptReadThatFailsFailsTheRequest(failure: String) throws {
+    try withSlowHost { host in
+      try write(listing(["listed": "from the transcript"], initial: true), to: host.transcript)
+      if failure == "a short chunk" {
+        try host.fault(
+          """
+          case $4 in *.jsonl)
+            if [ "$kind" = read ] && [ "$6" != 1 ]; then
+              \(shellQuote("\(host.b.home)/box-bin/sh-site")) "$@" | head -c "$(($6 - 1))"
+              exit 0
+            fi ;;
+          esac
+
+          """)
+      } else {
+        chmod(host.transcript, 0)
+      }
+
+      let failed = host.request()
+
+      #expect(!failed.ok)
+      #expect(failed.error?.contains("transcript") == true, "\(failed.error ?? "")")
+      host.answerAgain()
+      chmod(host.transcript, 0o644)
+      let answer = host.request()
+      #expect(try rows(answer) == ["listed": "from the transcript"])
+      #expect(answer.result?["listing"]?.bool == true)
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aHomeFolderThatMovesBeforeTheReadGivesTheCommandsOfTheNewOne() throws {
     let work = InterruptedScheduler()
@@ -811,6 +844,39 @@ private final class ProjectsMachine: ForwardingMachine, @unchecked Sendable {
 
     #expect(found.map { Array($0.utf8) } == Array(holder.utf8))
     #expect(!machine.wasAsked(path(names[0])))
+  }
+}
+
+/// What a read saved for one path, and a second path with other bytes.
+@Suite struct SavedPathBytesTests {
+  private func initial(_ name: String) -> String { listing([name: "x"], initial: true) }
+
+  @Test(arguments: SavedSearchTests.names)
+  func theListingOfAnEarlierRequestIsUsedOnlyForItsOwnPath(names: [String]) throws {
+    try withService { service, _ in
+      let paths = names.map { "/account/projects/\($0)/u-s1.jsonl" }
+      let machine = BytePathMachine([(paths[0], initial("first")), (paths[1], initial("second"))])
+      var earlier = SkillListing.State()
+      try #require(SkillListing.read(paths[0], into: &earlier, on: machine))
+
+      let found = service.skillListing(
+        "s1", findTranscript: { ClaudeTranscript(path: paths[1], machine: machine) }, cached: (paths[0], earlier))
+
+      #expect(found.commands?.map(\.name) == ["second"])
+    }
+  }
+
+  /// The host answers the first file's head, or that it can't read the file.
+  @Test(arguments: SavedSearchTests.names, [true, false])
+  func aSavedHeadAnswersOnlyForItsOwnPath(names: [String], firstIsReadable: Bool) {
+    let paths = names.map { "/account/skills/\($0)/SKILL.md" }
+    let machine = BytePathMachine((firstIsReadable ? [(paths[0], "first")] : []) + [(paths[1], "second")])
+    let site = CheckedSite(ServiceSitesTests.HostSite(folder: ""), machine: machine)
+    let heads = SlashReadProgress(site: .host("mini")).savingHeads(in: SiteScope(site: site, require: {}))
+
+    #expect(heads.read(paths[0], from: 0, count: 64) == (firstIsReadable ? Data("first".utf8) : nil))
+
+    #expect(heads.read(paths[1], from: 0, count: 64) == Data("second".utf8))
   }
 }
 

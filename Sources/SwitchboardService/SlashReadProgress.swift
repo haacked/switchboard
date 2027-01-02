@@ -8,7 +8,8 @@ import SwitchboardCore
 /// One request at a time has it. A request that answered keeps it, so no second answer holds what it saved.
 final class SlashReadProgress: @unchecked Sendable {
   private struct Head: Hashable {
-    var path: String
+    /// The bytes of the file's path, because a Linux host can hold two paths that Swift compares as equal strings.
+    var path: Data
     var count: Int
   }
 
@@ -18,7 +19,7 @@ final class SlashReadProgress: @unchecked Sendable {
   /// The first bytes of each file, or nil for a file that the host answered it can't read.
   private var heads: [Head: Data?] = [:]
   /// The transcripts that the host answered are missing from a folder that the search looked in. Each one is the
-  /// bytes of its path, because a Linux host can hold two paths that Swift compares as equal strings.
+  /// bytes of its path, as in `Head`.
   private var missing: Set<Data> = []
   private var taken = false
 
@@ -99,7 +100,7 @@ final class SlashReadProgress: @unchecked Sendable {
 
     func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
       guard offset == 0, let count else { return base.read(path, from: offset, count: count) }
-      let head = Head(path: path, count: count)
+      let head = Head(path: Data(path.utf8), count: count)
       if let saved = progress.lock.withLock({ progress.heads[head] }) { return saved }
       let data = base.read(path, from: offset, count: count)
       // A read that got no answer also returns nil. Saved, it would leave the file out of the next read's list.
