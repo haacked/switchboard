@@ -17,6 +17,8 @@ final class SlashReadProgress: @unchecked Sendable {
   private let lock = NSLock()
   /// The first bytes of each file, or nil for a file that the host answered it can't read.
   private var heads: [Head: Data?] = [:]
+  /// The transcripts that the host answered are missing from a folder that the search looked in.
+  private var missing: Set<String> = []
   private var taken = false
 
   init(site: SiteKey) { self.site = site }
@@ -37,6 +39,49 @@ final class SlashReadProgress: @unchecked Sendable {
   /// other call goes to the host.
   func savingHeads(in scope: SiteScope) -> any Machine {
     HeadSavingMachine(base: scope.site.machine, progress: self, requireAnswered: scope.require)
+  }
+
+  /// `scope`'s machine for the search of the session's transcript. It answers from here for a file that an earlier
+  /// search asked for and that the host answered is missing.
+  ///
+  /// `Transcript.find` asks for the paths that the transcript is most likely to get, and only then lists the other
+  /// folders and looks in each. The machine answers from here only after that list, so each search asks the host for
+  /// the likely paths.
+  func savingSearch(in scope: SiteScope) -> any Machine {
+    SearchSavingMachine(base: scope.site.machine, progress: self, requireAnswered: scope.require)
+  }
+
+  private final class SearchSavingMachine: WrappingMachine, @unchecked Sendable {
+    let base: any Machine
+    private let progress: SlashReadProgress
+    private let requireAnswered: @Sendable () throws -> Void
+    private let lock = NSLock()
+    private var hasListed = false
+
+    init(base: any Machine, progress: SlashReadProgress, requireAnswered: @escaping @Sendable () throws -> Void) {
+      self.base = base
+      self.progress = progress
+      self.requireAnswered = requireAnswered
+    }
+
+    func run(
+      _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+    ) throws -> CommandResult {
+      try base.run(executable, args, env: env, input: input, timeout: timeout)
+    }
+
+    func list(_ folder: String) -> [String] {
+      lock.withLock { hasListed = true }
+      return base.list(folder)
+    }
+
+    func exists(_ path: String) -> Bool {
+      if lock.withLock({ hasListed }), progress.lock.withLock({ progress.missing.contains(path) }) { return false }
+      if base.exists(path) { return true }
+      // A command that got no answer also returns false.
+      if (try? requireAnswered()) != nil { _ = progress.lock.withLock { progress.missing.insert(path) } }
+      return false
+    }
   }
 
   private struct HeadSavingMachine: WrappingMachine {

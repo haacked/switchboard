@@ -179,6 +179,50 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
   func size(_ path: String) -> UInt64? { lock.withLock { sizeRule } ? nil : local.size(path) }
 }
 
+/// Forwards to this Mac, but refuses each read after the first `chunks` of an attempt, and each read of a byte that an
+/// earlier read got. It always answers a read of one byte, because a walk asks for the last byte before its first
+/// chunk.
+private final class OnceMachine: ForwardingMachine, @unchecked Sendable {
+  private let chunks: Int
+  private let lock = NSLock()
+  private var left: Int
+  private var got: [Range<UInt64>] = []
+  private var repeated = false
+
+  init(chunks: Int) { (self.chunks, left) = (chunks, chunks) }
+
+  /// Whether a read asked for a byte that an earlier read got.
+  var askedAgain: Bool { lock.withLock { repeated } }
+
+  func startAttempt() { lock.withLock { left = chunks } }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let data = LocalMachine().read(path, from: offset, count: count)
+    guard count != 1, let data else { return data }
+    return lock.withLock {
+      let range = offset..<(offset + UInt64(data.count))
+      if got.contains(where: { $0.overlaps(range) }) {
+        repeated = true
+        return nil
+      }
+      guard left > 0 else { return nil }
+      left -= 1
+      got.append(range)
+      return data
+    }
+  }
+}
+
+/// Forwards to this Mac, but leaves out the last byte of each chunk that starts before `end`.
+private struct ShortChunkMachine: ForwardingMachine {
+  let end: UInt64
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    let data = LocalMachine().read(path, from: offset, count: count)
+    return count != 1 && offset < end ? data?.dropLast() : data
+  }
+}
+
 /// Forwards to this Mac, and runs `change` once, after its first read.
 private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
   private let lock = NSLock()
@@ -795,8 +839,8 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(names(state.commands).isSuperset(of: ["commit", "early", "late"]))
   }
 
-  /// The walk of the first attempt ends inside the half-written line, so the second attempt must not go on from it.
-  @Test func aWalkThatEndsInsideAHalfWrittenListingIsNotSaved() throws {
+  /// The first attempt gets only the file's last byte, and the line is whole when the second attempt starts.
+  @Test func aHalfWrittenListingIsReadWholeAfterAFailedFirstChunk() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let line = delta("late")
@@ -815,6 +859,64 @@ private final class ChangingMachine: ForwardingMachine, @unchecked Sendable {
 
     #expect(state == freshRead(path))
     #expect(names(state.commands).contains("late"))
+  }
+
+  enum LongLine: String, CaseIterable, Sendable {
+    case whole, unfinished, finishedAfterTheFirstAttempt
+  }
+
+  /// The line is a listing that needs several attempts. Its words differ, so pieces in a wrong order change its
+  /// description.
+  @Test(arguments: [true, false], LongLine.allCases)
+  func noAttemptReadsTheBytesOfAVeryLongLineAgain(fromTheOffset: Bool, line: LongLine) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    try write(joined(try fixtureLines("probe-listing.jsonl")), to: path)
+    var state = fromTheOffset ? freshRead(path) : SkillListing.State()
+    let before = state
+    let description = (0..<90_000).map { "w\($0)" }.joined(separator: " ")
+    let long = joined([listingLine(attachment(["long"], "- long: \(description)", initial: false))])
+    let end = String(long.suffix(1000))
+    try append(line == .whole ? long : String(long.dropLast(1000)), to: path)
+    let machine = OnceMachine(chunks: 2)
+    let saved = SkillListing.SavedWalk()
+    var failures = 0
+
+    while !SkillListing.read(
+      path, from: fromTheOffset ? state.offset : nil, into: &state, on: machine, saved: saved)
+    {
+      #expect(state == before)
+      failures += 1
+      try #require(failures < 20, "no attempt succeeded, and a read asked for bytes again: \(machine.askedAgain)")
+      if line == .finishedAfterTheFirstAttempt, failures == 1 { try append(end, to: path) }
+      machine.startAttempt()
+    }
+
+    #expect(failures > 1)
+    #expect(!machine.askedAgain)
+    // A direct comparison would print the long description when it fails.
+    let isFresh = state == freshRead(path)
+    #expect(isFresh)
+    let isListed = row("long", in: state.commands)?.description == description
+    #expect(isListed == (line != .unfinished))
+    #expect(names(state.commands).isSuperset(of: ["commit", "probe-default"]))
+  }
+
+  /// The first chunk of the walk is short, or the second one.
+  @Test(arguments: [0, 70_000] as [UInt64])
+  func aChunkShorterThanAskedForFailsTheWalk(fromEnd: UInt64) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+
+    #expect(!SkillListing.read(path, into: &state, on: ShortChunkMachine(end: size - fromEnd), saved: saved))
+
+    #expect(state == SkillListing.State())
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    #expect(state == freshRead(path))
   }
 
   @Test func freshReadWhoseLastByteFailsReportsTheFailure() throws {

@@ -362,23 +362,26 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     case noAnswer, outOfTime, droppedLink
   }
 
-  /// Sends a request that fails at `lastFile`, then lets the host answer again. It returns the skill and command files
-  /// that the host answered.
-  private func failOnce(_ failure: Failure, _ host: SlowHost) throws -> Set<String> {
+  /// Sends a request that fails at the path, which is `lastFile` without one, then lets the host answer again. It
+  /// returns the other paths that the host was asked for, out of those that `asked` takes from its log.
+  private func failOnce(
+    _ failure: Failure, _ host: SlowHost, at path: String? = nil, asked: (SlowHost) -> [String] = { $0.skillReads }
+  ) throws -> Set<String> {
+    let path = path ?? host.lastFile
     try host.clearLog()
     let usual = host.service.slashReadSeconds
     let dropped = DispatchSemaphore(value: 0)
     switch failure {
     case .noAnswer:
-      try host.leaveUnanswered(host.lastFile)
+      try host.leaveUnanswered(path)
     case .outOfTime:
-      try host.hold(host.lastFile)
+      try host.hold(path)
       host.service.slashReadSeconds = 3
     case .droppedLink:
-      try host.hold(host.lastFile)
+      try host.hold(path)
       nonisolated(unsafe) let host = host
       DispatchQueue.global().async {
-        _ = waitUntil(seconds: 15) { host.skillReads.contains(host.lastFile) }
+        _ = waitUntil(seconds: 15) { host.commands.contains { $0.path == path } }
         host.link?.disconnect()
         dropped.signal()
       }
@@ -390,14 +393,14 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     host.answerAgain()
     host.service.slashReadSeconds = usual
     #expect(!answer.ok)
-    let read = Set(host.skillReads)
-    try #require(read.contains(host.lastFile), "the request never reached the last file")
+    let read = Set(asked(host))
+    try #require(read.contains(path), "the request never reached \(path)")
     if failure == .droppedLink {
       try host.reconnect()
       try host.setUp()
     }
     try host.clearLog()
-    return read.subtracting([host.lastFile])
+    return read.subtracting([path])
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases)
@@ -539,6 +542,92 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       try host.clearLog()
       #expect(try rows(host.request())["account-skill"] == "edited")
       #expect(answered.isSubset(of: host.skillReads), "\(host.skillReads)")
+    }
+  }
+
+  private static let found = listing(["listed": "from the transcript"], initial: true)
+
+  /// The transcripts that the host was asked about since `clearLog`.
+  private func lookups(_ host: SlowHost) -> [String] {
+    host.commands.filter { !$0.isRead && $0.path.hasSuffix(".jsonl") }.map(\.path)
+  }
+
+  private func transcriptInCwdFolder(_ host: SlowHost) -> String {
+    "\(host.account)/projects/\(ClaudeFolder.name("\(host.home)/work"))/u-s1.jsonl"
+  }
+
+  /// Makes eight project folders without a transcript. Returns the path that the transcript would have in each, in the
+  /// order that a search asks for them.
+  private func makeProjects(_ host: SlowHost) throws -> [String] {
+    for i in 1...8 {
+      try FileManager.default.createDirectory(
+        atPath: "\(host.account)/projects/p\(i)", withIntermediateDirectories: true)
+    }
+    #expect(host.request().ok)
+    let search = lookups(host).filter { $0 != transcriptInCwdFolder(host) }
+    try #require(Set(search).count == 8 && search.count == 8, "\(search)")
+    try host.clearLog()
+    return search
+  }
+
+  /// The transcript is in the folder whose check fails, or in a later one.
+  @Test(.timeLimit(.minutes(1)), arguments: Failure.allCases, [3, 5])
+  func theNextRequestSearchesOnlyTheFoldersThatTheHostDidNotAnswer(failure: Failure, holder: Int) throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      try write(Self.found, to: search[holder])
+      let answered = try failOnce(failure, host, at: search[3], asked: lookups).intersection(search)
+      try #require(!answered.isEmpty)
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+
+      let asked = lookups(host)
+      #expect(answered.isDisjoint(with: asked), "\(asked)")
+      // The held check can still get its answer after its request ran out of time.
+      if failure != .outOfTime { #expect(asked.contains(search[3])) }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aTranscriptThatAppearsWhereClaudeWritesItIsFound(atTheRecordedPath: Bool) throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      let path = atTheRecordedPath ? "\(host.home)/recorded/u-s1.jsonl" : transcriptInCwdFolder(host)
+      if atTheRecordedPath {
+        host.service.queue.sync { host.service.entries["s1"]!.facts.transcriptPath = path }
+      }
+      try #require(try failOnce(.noAnswer, host, at: search[3], asked: lookups).contains(path))
+      try write(Self.found, to: path)
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theRequestAfterASuccessSearchesEveryFolderAgain() throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      try write(Self.found, to: search[7])
+      _ = try failOnce(.noAnswer, host, at: search[3], asked: lookups)
+      #expect(host.request().ok)
+      try host.clearLog()
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
+
+      #expect(Set(search).isSubset(of: lookups(host)), "\(lookups(host))")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aNewConversationIsFoundInAFolderThatLackedTheOldOne() throws {
+    try withSlowHost { host in
+      let search = try makeProjects(host)
+      let answered = try failOnce(.noAnswer, host, at: search[3], asked: lookups).intersection(search)
+      let folder = (try #require(answered.first) as NSString).deletingLastPathComponent
+      try write(Self.found, to: "\(folder)/u-s2.jsonl")
+      host.service.queue.sync { host.service.entries["s1"]!.session.claudeSessionId = "u-s2" }
+
+      #expect(try rows(host.request())["listed"] == "from the transcript")
     }
   }
 }

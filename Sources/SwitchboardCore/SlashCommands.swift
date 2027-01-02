@@ -80,22 +80,35 @@ public enum SkillListing {
   fileprivate struct Walk {
     var path: String
     /// Its offset is the byte just past the last whole line that the walk covers. It holds no listing while the walk
-    /// still needs earlier lines.
+    /// still needs earlier lines, and its offset means nothing while `endsInPartialLine` is true.
     var state: State
-    /// Where the earliest line that the walk read starts. It is 0 when the walk needs no earlier line.
-    var before: UInt64
+    /// How far back the walk read. Its offset is 0 when the walk needs no earlier line.
+    var back: Transcript.BackwardPosition
+    /// Whether the walk began at a last line that had no new line yet, and has not reached that line's start.
+    var endsInPartialLine: Bool
     /// The listings that the walk found while it still needs earlier lines, last one first.
     var found: [JSON] = []
-    /// The size of the file when a read last went on with the walk. It can be past `state.offset`, because the file
-    /// can end in a line that has no new line yet.
+    /// The bytes after the state's offset that the walk read and that no new line ends yet.
+    var unfinished = Data()
+    /// The size of the file when a read last went on with the walk. It can be past the bytes that the walk read.
     var size: UInt64
 
-    init(path: String, commands: [SlashCommand]? = nil, end: UInt64, before: UInt64, size: UInt64) {
+    /// A walk that needs no earlier line than those that `state` covers.
+    init(path: String, covering state: State, size: UInt64) {
+      self.path = path
+      self.state = state
+      back = Transcript.BackwardPosition(offset: 0)
+      endsInPartialLine = false
+      self.size = size
+    }
+
+    /// A walk that starts at the end of the file.
+    init(path: String, size: UInt64, endsInPartialLine: Bool) {
       self.path = path
       state = State()
-      state.commands = commands
-      state.offset = end
-      self.before = before
+      state.offset = size
+      back = Transcript.BackwardPosition(offset: size)
+      self.endsInPartialLine = endsInPartialLine
       self.size = size
     }
   }
@@ -162,8 +175,11 @@ public enum SkillListing {
       if offset == nil { state = State() }
       return false
     }
-    let known = offset.flatMap {
-      $0 <= size ? Walk(path: path, commands: state.commands, end: $0, before: 0, size: size) : nil
+    let known = offset.flatMap { offset -> Walk? in
+      guard offset <= size else { return nil }
+      var covered = state
+      covered.offset = offset
+      return Walk(path: path, covering: covered, size: size)
     }
     guard let read = resume(path, size: size, known: known, on: machine, saved: saved) else {
       if known == nil { state = State() }
@@ -183,13 +199,15 @@ public enum SkillListing {
     guard size > 0 else { return State() }
     let earlier = saved?.value.flatMap { walk -> Walk? in
       guard let known else { return walk }
-      return walk.before == 0 && walk.state.offset >= known.state.offset ? walk : nil
+      return walk.back.offset == 0 && walk.state.offset >= known.state.offset ? walk : nil
     }
     var walk: Walk
     if let start = earlier ?? known {
       walk = start
       walk.size = size
-      guard readBack(&walk, partial: false, on: machine, saved: saved) else { return nil }
+      // A later read must find a file that became shorter than `size`, also when this one gets nothing.
+      saved?.value = walk
+      guard readBack(&walk, on: machine, saved: saved) else { return nil }
       switch readForward(&walk, to: size, on: machine, saved: saved) {
       case .done: break
       case .failed: return nil
@@ -199,37 +217,40 @@ public enum SkillListing {
       }
     } else {
       guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
-      walk = Walk(path: path, end: size, before: size, size: size)
-      guard readBack(&walk, partial: last.first != newline, on: machine, saved: saved) else { return nil }
+      walk = Walk(path: path, size: size, endsInPartialLine: last.first != newline)
+      guard readBack(&walk, on: machine, saved: saved) else { return nil }
     }
     return walk.state
   }
 
-  /// Reads back from `walk.before` to the last initial listing. With `partial`, the last line has no new line yet, so
-  /// the walk ends where that line starts. It returns false when a read of the machine failed.
-  private static func readBack(
-    _ walk: inout Walk, partial: Bool, on machine: any Machine, saved: SavedWalk?
-  ) -> Bool {
-    var partial = partial
-    let complete = Transcript.eachLineFromEnd(walk.path, before: walk.before, on: machine) { line, start in
-      walk.before = start
-      if partial {
-        partial = false
-        walk.state.offset = start
-        return false
+  /// Reads back from `walk.back` to the last initial listing, and saves the walk after each chunk. A half-written last
+  /// line becomes the walk's unfinished bytes. It returns false when a read of the machine failed.
+  private static func readBack(_ walk: inout Walk, on machine: any Machine, saved: SavedWalk?) -> Bool {
+    var reader = Transcript.BackwardReader(walk.path, at: walk.back, on: machine)
+    while walk.back.offset > 0 {
+      guard let lines = reader.next() else { return false }
+      walk.back = reader.position
+      for (line, start) in lines {
+        if walk.endsInPartialLine {
+          walk.endsInPartialLine = false
+          walk.state.offset = start
+          walk.unfinished = line
+          continue
+        }
+        guard let attachment = listing(line) else { continue }
+        walk.found.append(attachment)
+        if isInitial(attachment) {
+          walk.back = Transcript.BackwardPosition(offset: 0)
+          break
+        }
       }
-      guard let attachment = listing(line) else { return false }
-      walk.found.append(attachment)
-      return isInitial(attachment)
+      if walk.back.offset == 0 {
+        for attachment in walk.found.reversed() { apply(attachment, to: &walk.state.commands) }
+        walk.found = []
+      }
+      saved?.value = walk
     }
-    if complete {
-      walk.before = 0
-      for attachment in walk.found.reversed() { apply(attachment, to: &walk.state.commands) }
-      walk.found = []
-    }
-    // Until the walk has passed a half-written last line, its offset is not the end of a whole line.
-    if !partial { saved?.value = walk }
-    return complete
+    return true
   }
 
   /// Folds the whole lines from the walk's offset to `size` into its state. Each read is twice the size of the one
@@ -239,23 +260,23 @@ public enum SkillListing {
     _ walk: inout Walk, to size: UInt64, on machine: any Machine, saved: SavedWalk?
   ) -> ForwardRead {
     var count: UInt64 = 1 << 16
-    // The bytes after the walk's offset that the reads got and did not fold yet.
-    var rest = Data()
-    while walk.state.offset + UInt64(rest.count) < size {
-      let position = walk.state.offset + UInt64(rest.count)
+    while walk.state.offset + UInt64(walk.unfinished.count) < size {
+      let position = walk.state.offset + UInt64(walk.unfinished.count)
       guard let chunk = machine.read(walk.path, from: position, count: Int(min(count, size - position))) else {
         return .failed
       }
       guard !chunk.isEmpty else { return .shorter }
       count = min(count * 2, maxForwardRead)
-      rest += chunk
-      guard let last = rest.lastIndex(of: newline) else { continue }
-      for line in rest[..<last].split(separator: newline) {
-        if let attachment = listing(Data(line)) { apply(attachment, to: &walk.state.commands) }
+      walk.unfinished.append(chunk)
+      if let last = chunk.lastIndex(of: newline) {
+        let tail = chunk[chunk.index(after: last)...]
+        let whole = walk.unfinished.dropLast(tail.count)
+        for line in whole.split(separator: newline) {
+          if let attachment = listing(Data(line)) { apply(attachment, to: &walk.state.commands) }
+        }
+        walk.state.offset += UInt64(whole.count)
+        walk.unfinished = Data(tail)
       }
-      let next = rest.index(after: last)
-      walk.state.offset += UInt64(rest.distance(from: rest.startIndex, to: next))
-      rest = Data(rest[next...])
       saved?.value = walk
     }
     return .done
