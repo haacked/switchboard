@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+private let text = "From the transcript"
+
+/// Checks the answer of a request that found no transcript.
+private func expectEmpty(
+  _ op: String, _ response: Response, sourceLocation: SourceLocation = #_sourceLocation
+) {
+  switch op {
+  case "reply":
+    #expect(response.error?.contains("has no reply yet") == true, "\(response)", sourceLocation: sourceLocation)
+  case "item-context":
+    #expect(response.result?["steps"]?.array?.isEmpty == true, "\(response)", sourceLocation: sourceLocation)
+  default: #expect(response.result?.array?.isEmpty == true, "\(response)", sourceLocation: sourceLocation)
+  }
+}
+
+private func expectUnread(
+  _ response: Response, sourceLocation: SourceLocation = #_sourceLocation
+) {
+  #expect(!response.ok, sourceLocation: sourceLocation)
+  #expect(
+    response.error?.contains("mini is not connected") == true, "\(response.error ?? "")", sourceLocation: sourceLocation
+  )
+}
+
+/// An empty answer about a session on a host means that the host answered and has no messages.
+@Suite struct SlowHostTranscriptReadTests {
+  @Test(.timeLimit(.minutes(1)), arguments: transcriptOps)
+  func anAnsweredReadGivesTheTranscript(op: String) throws {
+    try withSlowHost { host in
+      try writeReply(text, to: host.transcript)
+
+      let response = requestTranscript(op, host.service)
+
+      try #require(response.ok, "\(response.error ?? "")")
+      #expect(response.result?.text.contains(text) == true)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: transcriptOps)
+  func aTranscriptThatTheHostAnsweredIsMissingGivesAnEmptyAnswer(op: String) throws {
+    try withSlowHost { host in expectEmpty(op, requestTranscript(op, host.service)) }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: transcriptOps, noAnswerShapes)
+  func aReadWhoseCommandsGetNoAnswerFails(op: String, shape: String) throws {
+    try withSlowHost { host in
+      try writeReply(text, to: host.transcript)
+      try makeUnanswered(shape, host.b, host.service)
+
+      expectUnread(requestTranscript(op, host.service))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: transcriptOps)
+  func aTranscriptWhoseTextGetsNoAnswerFails(op: String) throws {
+    try withSlowHost { host in
+      try writeReply(text, to: host.transcript)
+      try host.leaveTranscriptTextUnanswered()
+
+      let response = requestTranscript(op, host.service)
+
+      try #require(host.commands.contains { $0.isRead }, "the request never read the transcript")
+      expectUnread(response)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aHookReplyAnswersWhenTheHostDoesNot() throws {
+    try withSlowHost { host in
+      host.service.queue.sync { host.service.entries["s1"]!.facts.lastReply = "From the hook" }
+      try host.reconnect()
+
+      let response = requestTranscript("reply", host.service)
+
+      try #require(response.ok, "\(response.error ?? "")")
+      #expect(response.result?["reply"]?.string == "From the hook")
+      #expect(response.result?["source"]?.string == "hook")
+    }
+  }
+
+  /// The host's home folder is unknown when the request starts, and known when its read starts.
+  @Test(.timeLimit(.minutes(1)))
+  func setupThatEndsBeforeTheReadLeavesNoEmptyAnswer() throws {
+    try withSlowHost { host in
+      try writeReply(text, to: host.transcript)
+      try host.reconnect()
+      let read = host.service.queue.sync {
+        host.service.transcriptRead(of: "s1", within: HostReadLimit(seconds: 30))
+      }
+      try host.setUp()
+
+      #expect(throws: HostUnread.self) { try read.run { $0?.path } }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aReadAfterItsLimitAsksTheHostNothing() throws {
+    try withSlowHost { host in
+      let read = host.service.queue.sync {
+        host.service.transcriptRead(of: "s1", within: HostReadLimit(seconds: -1))
+      }
+      try host.clearLog()
+
+      #expect(throws: APIError.self) { try read.run { $0?.path } }
+
+      #expect(host.commands.isEmpty)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: transcriptOps)
+  func aSessionThatNeverStartedNeedsNoHost(op: String) throws {
+    try withSlowHost { host in
+      host.service.queue.sync { host.service.entries["s1"]!.session.started = false }
+      host.link?.disconnect()
+
+      expectEmpty(op, requestTranscript(op, host.service))
+    }
+  }
+
+  @Test(arguments: transcriptOps)
+  func aMissingTranscriptOnThisMacGivesAnEmptyAnswer(op: String) throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+
+      expectEmpty(op, requestTranscript(op, service))
+    }
+  }
+}

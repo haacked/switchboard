@@ -80,7 +80,7 @@ extension Service {
   /// group chat, unless `role` is `assistant`. That read returns only
   /// Claude's messages, which the session's terminal already shows, so it
   /// serves any session. It reads the transcript off the state queue, and
-  /// fails when the read takes longer than `Config.hostReadSeconds`.
+  /// fails as `TranscriptRead.run` says.
   /// With `sent`, the id of a `sent` event of the session, the answer marks that message's prompt and reaches
   /// back to it, as `Conversation.messages` with a mark does. An id that names no `sent` event of the session marks
   /// nothing. `role: assistant` leaves the prompts out, so it ignores `sent`.
@@ -95,13 +95,13 @@ extension Service {
       throw APIError("sent is the id of a sent event")
     }
     let readLimit = HostReadLimit(seconds: config.hostReadSeconds)
-    let (id, findTranscript, mark) = try queue.sync { () -> (String, () -> (any Conversation)?, SentMark?) in
+    let (transcript, mark) = try queue.sync { () -> (TranscriptRead, SentMark?) in
       let id = try chatTarget(args, op: "chat-log", anyKind: assistantOnly)
-      return (id, transcriptFinder(id, within: readLimit), try sent.flatMap { try sentMark($0, of: id) })
+      return (transcriptRead(of: id, within: readLimit), try sent.flatMap { try sentMark($0, of: id) })
     }
     let limit = args["limit"]?.int ?? ChatMessage.defaultLogLimit
-    let messages = try readLimit.run("the read of \(id)'s transcript") { () -> [ChatMessage] in
-      guard let transcript = findTranscript() else { return [] }
+    let messages = try transcript.run { transcript -> [ChatMessage] in
+      guard let transcript else { return [] }
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.
       let usable = mark.flatMap { transcript.isFile(of: $0.conversation) ? $0 : nil }
       return transcript.messages(limit: limit, mark: usable)

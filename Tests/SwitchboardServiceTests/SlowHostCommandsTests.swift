@@ -7,7 +7,7 @@ import Testing
 /// A session `s1` on a host whose file commands the test can fail or hold, one path at a time.
 ///
 /// The service builds its own site, which has no `CallRecorder`. So the host's shell logs each file command instead.
-private struct SlowHost {
+struct SlowHost {
   struct FileCommand {
     var isRead: Bool
     var path: String
@@ -84,6 +84,11 @@ private struct SlowHost {
 
   func leaveUnanswered(_ path: String) throws {
     try fault("if [ \"$4\" = \(shellQuote(path)) ]; then exit 143; fi\n")
+  }
+
+  /// The host still answers whether a transcript exists and how long it is.
+  func leaveTranscriptTextUnanswered() throws {
+    try fault("case $4 in *.jsonl) if [ \"$kind\" = read ]; then exit 143; fi ;; esac\n")
   }
 
   /// The commands on the path get no answer until `answerAgain`.
@@ -172,7 +177,7 @@ private func requestCommands(_ service: Service) -> Response {
   service.handleOnLargeStack(Request(op: "slash-commands", args: ["session": "s1"]))
 }
 
-private func withSlowHost(_ body: (SlowHost) throws -> Void) throws {
+func withSlowHost(_ body: (SlowHost) throws -> Void) throws {
   try withReadyService { b, service, facts in
     let host = try SlowHost(b, service, facts)
     defer { host.answerAgain() }
@@ -230,7 +235,7 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
 
   @Test(
     .timeLimit(.minutes(1)),
-    arguments: ["script-status 143", "script-status 127", "script-status 2", "a timeout", "a dropped link"])
+    arguments: noAnswerShapes)
   func aRequestWhoseCommandsGetNoAnswerFails(shape: String) throws {
     try withSlowHost { host in
       try host.writeCommands()
@@ -262,12 +267,11 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
     }
   }
 
-  /// The host answers whether the transcript exists and how long it is, and not what it holds.
   @Test(.timeLimit(.minutes(1)))
   func aTranscriptReadWithNoAnswerFailsTheRequest() throws {
     try withSlowHost { host in
       try write(listing(["listed": "x"], initial: true), to: host.transcript)
-      try host.fault("case $4 in *.jsonl) if [ \"$kind\" = read ]; then exit 143; fi ;; esac\n")
+      try host.leaveTranscriptTextUnanswered()
 
       #expect(!host.request().ok)
     }
@@ -638,8 +642,9 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
         (host.service.transcriptLookup("s1", account: host.account), host.service.transcriptLookup("s1", account: nil))
       }
 
-      #expect(find(LocalMachine())?.path == host.transcript)
-      #expect(findNone(LocalMachine()) == nil)
+      #expect(find?(LocalMachine())?.path == host.transcript)
+      #expect(findNone != nil)
+      #expect(findNone?(LocalMachine()) == nil)
     }
   }
 

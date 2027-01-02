@@ -20,7 +20,7 @@ extension Service {
     }
     let (id, findTranscript, account, cwd, site, cached, decide, progress) = try queue.sync {
       () -> (
-        String, (any Machine) -> (any Conversation)?, String, String, any SessionSite,
+        String, ((any Machine) -> (any Conversation)?)?, String, String, any SessionSite,
         (path: String, state: SkillListing.State)?, SkillDecider?, SlashReadProgress?
       ) in
       let id = try lookup(args)
@@ -39,7 +39,7 @@ extension Service {
       try site.scoped(what) { scope in
         let machine = limit.gate(scope.site.machine)
         let listing = skillListing(
-          id, findTranscript: { findTranscript(machine) }, cached: cached, within: limit, saved: progress?.walk)
+          id, findTranscript: { findTranscript?(machine) }, cached: cached, within: limit, saved: progress?.walk)
         let files = progress.map { limit.gate($0.savingHeads(in: scope)) } ?? machine
         // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
         // scan.
