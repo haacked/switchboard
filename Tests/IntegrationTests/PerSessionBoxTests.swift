@@ -52,6 +52,13 @@ private let regions: [(String?, String, [String])] = [
     return try sbd.id(of: try #require(JSON.parse(r.stdout), "\(text(r))"))
   }
 
+  /// Removes the repositories from the session's box record, as a record that an older sbd stored has none. It runs
+  /// while sbd is stopped.
+  private func removeSavedRepositories(_ sbd: Instance, _ id: String) throws {
+    let r = try sbd.sqlite("UPDATE sessions SET json = json_remove(json, '$.box.repositories') WHERE id = '\(id)'")
+    try #require(r.status == 0, "\(r.stderr)")
+  }
+
   /// Leaves the box stopped under its own id, as Coder's autostop does once its link closed. The clock then moves
   /// past the 30 s that sbd keeps a read of `coder list`.
   private func stopTheSessionsBox(_ sbd: Instance) throws {
@@ -589,6 +596,37 @@ private let regions: [(String?, String, [String])] = [
     try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
   }
 
+  /// One origin can't be on github.com for both repositories that share a folder. The spawn is for the repository that
+  /// the checkout holds, so only the other one's name causes the refusal.
+  @Test func aSpawnInAFolderThatTwoRepositoriesShareStartsNoClaude() throws {
+    let folder = JSON.string(Instance.posthogFolder)
+    let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": folder, "PostHog/posthog": folder]])
+    let id = try spawnKid(sbd, "PostHog/posthog")
+    let retry = try sbd.waitForBoxEvent(id, "retrying")
+    try sbd.advanceClock(2 * Instance.minute)
+
+    #expect(retry.data["error"]?.string?.contains("has no origin on github.com for PostHog/other") == true, "\(retry)")
+    #expect(sbd.stubCalls(in: sbd.perSessionSB("devbox-tester-kid")).isEmpty)
+    #expect(try sbd.get(id).claudePid == nil)
+  }
+
+  /// A record that an older sbd stored names no repository. When the host's repos still name the checkout's repository
+  /// for the folder, the session starts.
+  @Test func aRecordWithoutARepositoryStartsClaudeWhenTheReposStillNameItsFolder() throws {
+    let sbd = try Instance.remoteBoxes()
+    try sbd.setBoxTool("begin.error", "Coder is unreachable\n")
+    let id = try spawnKid(sbd, "PostHog/posthog")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+
+    sbd.stopSbd()
+    try sbd.clearBoxTool("begin.error")
+    try removeSavedRepositories(sbd, id)
+    try sbd.startSbd()
+    try sbd.advanceClock(6 * Instance.minute)
+
+    try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
+  }
+
   /// A record that an older sbd stored names no repository, so the host's repos name it. When they name none for the
   /// folder, the checkout can't show which repository it must hold, so sbd refuses it.
   @Test func aRecordWithoutARepositoryStartsNoClaudeWhenTheReposNoLongerNameItsFolder() throws {
@@ -598,8 +636,7 @@ private let regions: [(String?, String, [String])] = [
     _ = try sbd.waitForBoxEvent(id, "retrying")
 
     sbd.stopSbd()
-    let r = try sbd.sqlite("UPDATE sessions SET json = json_remove(json, '$.box.repositories') WHERE id = '\(id)'")
-    try #require(r.status == 0, "\(r.stderr)")
+    try removeSavedRepositories(sbd, id)
     try sbd.set("hosts", to: [host: Instance.perSessionHost(["repos": ["PostHog/other": "~/other"]])])
     try sbd.startSbd()
     try sbd.advanceClock(2 * Instance.minute)
