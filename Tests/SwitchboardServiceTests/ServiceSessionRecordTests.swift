@@ -55,12 +55,15 @@ extension Event {
 
   /// The transcript's reply, which sbd reads 5 ms after the session's last activity at `t`. `transcript` is the
   /// time of the transcript's last activity.
-  fileprivate static func read(_ kind: String, _ text: String?, at t: Int64, transcript: Int64? = nil) -> Event {
+  fileprivate static func read(
+    _ kind: String, _ text: String?, at t: Int64, transcript: Int64? = nil, repeated: Bool = false
+  ) -> Event {
     Event(
       session: "s1", t: t + 5, kind: kind,
       data: [
         "lastReply": text.map(JSON.string) ?? .null, "lastActivity": .number(Double(t)),
         "transcriptActivity": transcript.map { .number(Double($0)) } ?? .null,
+        SessionFacts.repeatedReplyKey: .bool(repeated),
       ])
   }
 }
@@ -232,6 +235,151 @@ private func work(_ id: String = id, group: SessionGroup? = nil, byHand: Bool = 
         (
           [.stop("A\n", at: 10), .read("reconciled", "A", at: 20)],
           [.init(t: 10, text: "A\n")]
+        )),
+      Named(
+        "a new reply with the text of the Stop",
+        (
+          [.stop("A", at: 10), .read("reconciled", "A", at: 20, repeated: true)],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop, and then its own Stop",
+        (
+          [.stop("A", at: 10), .read("reconciled", "A", at: 20, repeated: true), .stop("A", at: 30)],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop, and then its own prompt and Stop, which both come late",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .other("UserPromptSubmit", at: 30, ["prompt": "P"]),
+            .stop("A", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 40, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop, and then the next turn's Stop with other text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .other("UserPromptSubmit", at: 30, ["prompt": "P"]),
+            .stop("B", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A"), .init(t: 40, text: "B")]
+        )),
+      Named(
+        "a new reply with the text of the Stop from the middle of a turn, and then that turn's Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "B")]
+        )),
+      Named(
+        "a new reply with the text of the Stop from the middle of a turn, and then that turn's Stop with its text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .stop("A", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop after a prompt, and then a Stop without text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 15, ["prompt": "P"]),
+            .read("reconciled", "A", at: 20, repeated: true), .stop(nil, at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop from the middle of a turn after two prompts, and then that turn's Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "B")]
+        )),
+      Named(
+        "a new reply with the text of the Stop after two prompts, and then its own Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .stop("A", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop after two prompts, and then a Stop without text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .stop(nil, at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop after two prompts, and then the next turn's Stop with other text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .other("UserPromptSubmit", at: 30, ["prompt": "P"]), .stop("B", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "A"), .init(t: 40, text: "B")]
+        )),
+      Named(
+        "a new reply with the text of the Stop after two prompts, and then its own prompt and Stop, which both come late",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .other("UserPromptSubmit", at: 30, ["prompt": "P"]), .stop("A", at: 40),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 40, text: "A")]
+        )),
+      Named(
+        "a new reply with the text of the Stop from the middle of a turn after a Stop without text, and then that turn's Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]), .stop(nil, at: 13),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20, repeated: true),
+            .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "B")]
+        )),
+      Named(
+        "a repeat of the Stop after two prompts, and then a Stop with other text",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "A", at: 20), .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 30, text: "B")]
+        )),
+      Named(
+        "other text after two prompts, which can be the reply of the first one, and then a Stop",
+        (
+          [
+            .stop("A", at: 10), .other("UserPromptSubmit", at: 12, ["prompt": "P"]),
+            .other("UserPromptSubmit", at: 15, ["prompt": "P"]), .read("reconciled", "mid", at: 20), .stop("B", at: 30),
+          ],
+          [.init(t: 10, text: "A"), .init(t: 20, text: "mid"), .init(t: 30, text: "B")]
+        )),
+      Named(
+        "a prompt and a Stop that both come late",
+        (
+          [
+            .read("reconciled", "A", at: 10), .other("UserPromptSubmit", at: 20, ["prompt": "P"]), .stop("A", at: 30),
+          ],
+          [.init(t: 30, text: "A")]
         )),
       Named(
         "a Stop that comes late",
