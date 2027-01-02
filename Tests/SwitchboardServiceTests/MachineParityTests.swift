@@ -207,7 +207,24 @@ private func withBothMachines(
         try write("x", to: path)
       }
       cases.append((decoy, nil))
-      for name in ["missing", "digits", "empty-folder", "unreadable-folder", "broken-link"] {
+      // The shell reads `jump/..` as the root, which has `holder`, and the kernel reads it as `deep`.
+      try write("x", to: "\(folder.root)/deep/inner/a file")
+      try write("x", to: "\(folder.root)/deep/physical/the file")
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(folder.root)/jump", withDestinationPath: "\(folder.root)/deep/inner")
+      cases.append(("\(folder.root)/jump/..", "\(folder.root)/jump/../physical/the file"))
+      cases.append(("\(folder.root)/parent 0/", "\(folder.root)/parent 0//a b/the file"))
+      let pattern = "\(folder.root)/g* [ab]? \\n"
+      try write("x", to: "\(pattern)/.in/the file")
+      try write("x", to: "\(folder.root)/ga a \\n/in/the file")
+      cases.append((pattern, "\(pattern)/.in/the file"))
+      // Each holds the file at a path that the search returns when the folder can be read.
+      for (parent, locked) in [("locked-parent", "locked-parent"), ("locked-child", "locked-child/child")] {
+        try write("x", to: "\(folder.root)/\(parent)/child/the file")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: "\(folder.root)/\(locked)")
+        cases.append(("\(folder.root)/\(parent)", nil))
+      }
+      for name in ["missing", "digits", "empty-folder", "broken-link"] {
         cases.append(("\(folder.root)/\(name)", nil))
       }
 

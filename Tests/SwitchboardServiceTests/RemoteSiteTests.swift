@@ -362,7 +362,7 @@ final class SiteBench {
         if [ -f "$d/script-status" ]; then exit "$(cat "$d/script-status")"; fi
         if [ -f "$d/script-hangs" ]; then exec /bin/sleep 300; fi
         case $2 in
-        'cd -- "$1"'*) if [ -f "$d/no-folders" ]; then exit \(RemoteShellProtocol.noStatus); fi ;;
+        *'for f in '*) if [ -f "$d/no-folders" ]; then exit \(RemoteShellProtocol.noStatus); fi ;;
         esac
         exec /bin/sh "$@"
 

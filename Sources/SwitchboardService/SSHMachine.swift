@@ -209,12 +209,13 @@ struct SSHMachine: Machine {
   }
 
   func find(_ name: String, inFoldersOf parent: String) -> String? {
-    guard let folder = output("find", RemoteShellProtocol.find(name, inFoldersOf: parent)) else { return nil }
-    guard !folder.isEmpty else {
-      unanswered("find printed no folder")
+    guard let path = output("find", RemoteShellProtocol.find(name, inFoldersOf: parent)) else { return nil }
+    guard !path.isEmpty else {
+      unanswered("find printed no path")
       return nil
     }
-    return "\(parent)/\(String(decoding: folder, as: UTF8.self))/\(name)"
+    // No string names a path whose bytes are not UTF-8.
+    return String(bytes: path, encoding: .utf8)
   }
 
   func createFolder(_ path: String) throws {

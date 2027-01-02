@@ -251,22 +251,24 @@ enum RemoteShellProtocol {
       #"[ -e "$1" ] || [ -L "$1" ] || exit \#(noStatus); exec stat \#(statArguments(format)) -- "$1""#, [path])
   }
 
-  /// The start of a script that loops over each name in the folder `$1`, as `$f`.
-  private static let eachName =
-    #"cd -- "$1" 2>/dev/null || exit \#(noStatus); for f in * .*; do case $f in .|..) continue;; esac; "#
-
   /// Prints each name in the folder with a NUL after it.
   static func list(_ folder: String) -> [String] {
     script(
-      eachName + #"[ -e "$f" ] || [ -L "$f" ] || continue; printf '%s\0' "$f"; done"#,
+      #"cd -- "$1" 2>/dev/null || exit \#(noStatus); for f in * .*; do case $f in .|..) continue;; esac; "#
+        + #"[ -e "$f" ] || [ -L "$f" ] || continue; printf '%s\0' "$f"; done"#,
       [folder])
   }
 
-  /// Prints the name of a folder in `parent` that holds `name`. It starts no program for a folder, so many folders cost
-  /// little more than one.
+  /// Prints the path of `name` in the first folder of `parent` that holds it. It starts no program for a folder, so
+  /// many folders cost little more than one.
+  ///
+  /// The script prints the path that it tested. It does not `cd` to the parent, because the shell resolves `..` after
+  /// a link by the text of the path, and a `cd` to a relative path can print the folder when the host sets CDPATH.
   static func find(_ name: String, inFoldersOf parent: String) -> [String] {
     script(
-      eachName + #"[ -e "$f/$2" ] || continue; printf '%s' "$f"; exit; done; exit \#(noStatus)"#,
+      #"[ -d "$1" ] || exit \#(noStatus); "#
+        + #"for f in "$1"/* "$1"/.*; do case $f in */.|*/..) continue;; esac; "#
+        + #"[ -e "$f/$2" ] || continue; printf '%s' "$f/$2"; exit; done; exit \#(noStatus)"#,
       [parent, name])
   }
 

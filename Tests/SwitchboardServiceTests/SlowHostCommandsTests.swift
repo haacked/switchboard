@@ -645,6 +645,8 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
   func oneCommandChecksEveryProjectFolder(hasRecordedPath: Bool) throws {
     try withSlowHost { host in
       try host.makeProjects((1...20).map { "p\($0)" })
+      // The shell's pattern gives `p9` last.
+      try write(listing(["listed": "from the last folder"], initial: true), to: "\(host.projects)/p9/u-s1.jsonl")
       var checkedFirst: Set = [host.cwdTranscript]
       if hasRecordedPath {
         let recorded = "\(host.home)/recorded/u-s1.jsonl"
@@ -653,9 +655,9 @@ private func listing(_ items: [String: String], initial: Bool) -> String {
       }
       try host.clearLog()
 
-      #expect(try rows(host.request()).isEmpty)
+      #expect(try rows(host.request())["listed"] == "from the last folder")
 
-      let lookups = host.transcriptLookups
+      let lookups = host.transcriptLookups.filter { !$0.hasPrefix("\(host.projects)/p9/") }
       #expect(lookups.last == host.projects)
       #expect(Set(lookups.dropLast()) == checkedFirst)
       #expect(lookups.count == checkedFirst.count + 1, "\(lookups)")
