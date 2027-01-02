@@ -33,41 +33,6 @@ import Testing
     }
   }
 
-  /// The stall is of a read that asked for 120 s and got 5 s, as in a request with little time left.
-  @Test(
-    arguments: [
-      (asked: 120.0, seconds: 5.0, refused: true), (30, 5, true), (5, 5, true), (120, 6, false), (30, 30, false),
-      (150, 5, false),
-    ])
-  func aReadThatAsksForMoreTimeOrGetsMoreRuns(asked: Double, seconds: Double, refused: Bool) throws {
-    try withService { service, home in
-      let stalls = GitStalls()
-      let repo = SitePath("\(home.path)/r/.git", at: service.mac)
-      stalls.record(repo, command: "status", asked: 120, seconds: 5, now: 0)
-
-      #expect((stalls.stall(repo, asked: asked, seconds: seconds, now: 1) != nil) == refused)
-    }
-  }
-
-  /// Each of the two reads failed with its own time, so the stall refuses whatever either one alone refuses.
-  @Test(arguments: [true, false])
-  func twoStallsOfOneRepoKeepTheLargerTimes(requestFirst: Bool) throws {
-    try withService { service, home in
-      let stalls = GitStalls()
-      let repo = SitePath("\(home.path)/r/.git", at: service.mac)
-      let records = [
-        { stalls.record(repo, command: "status", asked: 120, seconds: 5, now: 0) },
-        { stalls.record(repo, command: "rev-list", seconds: 30, now: 0) },
-      ]
-      for record in requestFirst ? records : records.reversed() { record() }
-
-      #expect(stalls.list(now: 1).map(\.command) == ["rev-list"])
-      #expect(stalls.stall(repo, seconds: 30, now: 1) != nil)
-      #expect(stalls.stall(repo, asked: 120, seconds: 5, now: 1) != nil)
-      #expect(stalls.stall(repo, seconds: 31, now: 1) == nil)
-    }
-  }
-
   /// A slow remote says nothing about the local repo, so the repo's other git reads still run.
   @Test func aNetworkCommandThatRunsPastItsLimitRecordsNoStall() throws {
     try withService { service, home in

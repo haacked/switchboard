@@ -1334,11 +1334,6 @@ private func withSite(beforeSetup: (SiteBench) throws -> Void = { _ in }, _ body
       try service.runGit(repo, ["status"], at: site, limit: limit)
     }
 
-    /// A `git status` that asks for 10 s in a request with 1 s left.
-    func requestStatus() throws -> CommandResult {
-      try HostReadLimit.$request.withValue(HostReadLimit(seconds: 1)) { try status(at: site) }
-    }
-
     /// The error of a `git status` that records no stall and leaves the link connected.
     func failureWithoutStall(
       limit: GitLimit = .read, at site: (any SessionSite)? = nil, sourceLocation: SourceLocation = #_sourceLocation
@@ -1448,35 +1443,6 @@ private func withSite(beforeSetup: (SiteBench) throws -> Void = { _ in }, _ body
       #expect(host.stalls.map(\.repo) == [host.repo])
       #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
       #expect(host.git.shells.isEmpty)
-    }
-  }
-
-  /// The host gives git only the time that the request has left, and at least 5 s.
-  @Test(.timeLimit(.minutes(1)))
-  func aStallOfARequestsReadLastsOnlyForTheTimeThatGitHad() throws {
-    try withHost { host in
-      try host.bench.silenceNextChannel()
-
-      #expect(throws: GitUnanswered.self) { try host.requestStatus() }
-
-      #expect(host.stalls.map(\.seconds) == [RemoteSite.commandSeconds])
-      #expect(throws: GitUnanswered.self) { try host.status(at: host.brief) }
-      #expect(throws: GitUnanswered.self, "the next request gets no more time") { try host.requestStatus() }
-      #expect(host.git.shells.isEmpty)
-      let longer = try host.status(at: CheckedSite(host.site, machine: host.site.machine, gitSeconds: 6))
-      #expect(longer.stdout == "ran\n")
-    }
-  }
-
-  /// A stall of a slow repo would otherwise refuse each request on its sessions for 10 minutes.
-  @Test(.timeLimit(.minutes(1)))
-  func aRequestsReadThatAsksForMoreTimeRunsDuringAStall() throws {
-    try withHost { host in
-      let repo = SitePath("\(host.repo)/.git", at: host.site)
-      host.service.gitStalls.record(repo, command: "status", seconds: 8, now: nowMs())
-
-      let answer = try host.requestStatus()
-      #expect(answer.stdout == "ran\n")
     }
   }
 
