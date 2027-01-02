@@ -12,6 +12,8 @@ sb new '~/dev/myrepo' --host devbox --branch haacked/fix-thing --request-id <id>
 sb new '~/posthog' --host boxes --branch haacked/fix-thing --prompt "Fix it."  # on a perSession hogli host, creates the session's own devbox and returns at once; the folder is a value of the host's repos as typed
 sb spawn --repo PostHog/posthog --branch haacked/flag-cache --prompt "Cache flag lookups."
 sb spawn --repo PostHog/posthog --host devbox --branch haacked/flag-cache --prompt "Cache flag lookups."  # on devbox, in a worktree of the checkout that devbox's repos name
+sb spawn --repo PostHog/posthog --branch haacked/flag-cache --prompt "Cache flag lookups." --host local  # inside a session on a remote host: starts nothing, and asks you in the app for a session on this Mac; see remote-hosts.md
+sb spawn --pending 42 --timeout 0   # inside that session: your decision on its request
 sb new ~/dev/myrepo --worktree --name "Rework the cache" --plan-mode   # plans first, edits after you approve
 sb ls
 sb ls --brief                # one line per session: id, name, state, reason, PR, open waits, and url

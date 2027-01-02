@@ -166,6 +166,8 @@ import Testing
     ("mcp_decided", "allowed", true), ("mcp_decided", "denied", true),
     ("script_decided", "approved", true), ("script_decided", "denied", true), ("script_decided", "expired", false),
     ("script_decided", "stale", false),
+    ("local_start_decided", "approved", true), ("local_start_decided", "denied", true),
+    ("local_start_decided", "expired", false), ("local_start_decided", "failed", false),
   ])
   func aCardThatTheUserDecidedCounts(_ kind: String, _ decision: String, _ counts: Bool) {
     let decided = Step(kind: kind, data: ["card": 2, "decision": .string(decision)])

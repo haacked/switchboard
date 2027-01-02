@@ -12,7 +12,7 @@ func cards(_ a: Args) {
   if a.json { return printJSON((try? JSON(encoding: cards.map(\.card))) ?? .null) }
   if cards.isEmpty {
     print(
-      "No permission prompts, questions, project messages, folder trust prompts, account prompts, new MCP server prompts, MCP server requests, or script proposals are open."
+      "No permission prompts, questions, project messages, folder trust prompts, account prompts, new MCP server prompts, MCP server requests, script proposals, or requests to start a session on this Mac are open."
     )
     return
   }
@@ -75,6 +75,10 @@ func cards(_ a: Args) {
       if !p.reason.isEmpty { out("      reason: \(p.reason)") }
       out("      \(ScriptProposal.worktreeNote)")
       out("      allow stores the schedule, deny drops it")
+    case .localStart:
+      // `allow` starts exactly this, so all of it prints.
+      out("\(head)  start a session on this Mac")
+      for line in card.localStart?.listing ?? [] { out("      \(line)") }
     case .question:
       out("\(head)  question")
       for q in card.questions {
@@ -83,6 +87,28 @@ func cards(_ a: Args) {
       }
     }
   }
+}
+
+/// Waits up to `--timeout` seconds, 60 by default, for the decision on the card that `text` numbers. Returns nil after it
+/// printed the status as JSON. `source` says which number `--pending` needs and which command printed it.
+func awaitPending<T: Encodable>(
+  _ a: Args, card text: String, source: String, longest: TimeInterval = .infinity,
+  _ wait: (Int64, TimeInterval) throws -> T
+) -> T? {
+  guard let id = Int64(text) else { die("--pending needs the \(source) printed") }
+  let timeout = a.values["--timeout"].map { Double($0) ?? -1 } ?? 60
+  guard (0...longest).contains(timeout) else {
+    die("--timeout needs a number of seconds\(longest.isFinite ? " from 0 to \(Int(longest))" : "")")
+  }
+  let status: T
+  do {
+    status = try wait(id, timeout)
+  } catch {
+    die("\(error)")
+  }
+  guard a.json else { return status }
+  printJSON((try? JSON(encoding: status)) ?? .null)
+  return nil
 }
 
 /// Runs `allow`, `deny`, and `answer`, which answer a session's card.

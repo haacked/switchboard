@@ -14,6 +14,7 @@ import Testing
     (.trust, ["Trust", "Exit"], [true, false]),
     (.mcp, ["Allow", "Deny"], [true, false]),
     (.script, ["Allow", "Deny"], [false, false]),
+    (.localStart, ["Allow", "Deny"], [false, false]),
     (.permission, ["Allow", "Deny"], [true, false]),
   ])
   func anApprovalCardOffersAllowThenDeny(kind: Card.Kind, labels: [String], recommended: [Bool]) {

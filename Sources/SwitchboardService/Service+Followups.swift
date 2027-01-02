@@ -167,7 +167,7 @@ extension Service {
       // `prepareFolder` then doesn't ask the remote again.
       base = base ?? "HEAD"
     }
-    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: base), at: mac) {
+    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: base), at: mac, mustBeNew: false) {
       cwd, existing in
       self.queue.sync { self.startRefusal(folder: cwd, existing: existing) }?.description
         ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }

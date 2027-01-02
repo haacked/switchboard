@@ -22,6 +22,8 @@ enum HostScope {
     var waitTarget = false
     /// The op starts a session, so its `host` is absent or h, and `authorize` sets it to h.
     var creates = false
+    /// The op asks for a session, so a per-session box can't send it. `authorize` refuses the boxes of `creates` too.
+    var refusesBoxes = false
   }
 
   private static let session = Rule(keys: ["session"], refs: ["session"])
@@ -83,6 +85,10 @@ enum HostScope {
         "repository", "branch", "prompt", "base", "wait", "parent", "name", "model", "autoMode", "planMode", "host",
       ],
       refs: ["parent"], creates: true),
+    // They start nothing, so `authorize` sets no `host`. The user's card shows every key but `caller`.
+    "local-start-ask": Rule(
+      keys: LocalStartRequest.keys.union(["caller"]), refs: ["caller"], refusesBoxes: true),
+    "local-start-pending": Rule(keys: ["card", "caller"], refs: ["caller"], refusesBoxes: true),
   ]
 
   private static let stops =
@@ -181,7 +187,7 @@ enum HostScope {
       throw APIError("\(op) can't run from \(host)\(refused[op].map { ": \($0)" } ?? "")")
     }
     // A child would get a billed box of its own, which its parent's box could not see.
-    if rule.creates, case .box = key { throw boxCreates }
+    if rule.creates || rule.refusesBoxes, case .box = key { throw boxCreates }
     guard var args = request.args.object else { throw APIError("\(op) from \(host) takes an object of arguments") }
     let unread = Set(args.keys).subtracting(rule.keys)
     guard unread.isEmpty else {
@@ -292,18 +298,32 @@ extension Service {
 
   /// The facts of session `id` as `origin` may read them: without the GitHub data when `showsGitHub` is false.
   /// What sbd derives from these facts, such as the state, the reason, the Inbox item, and the board column, then
-  /// derives from no PR. It runs on the state queue.
+  /// derives from no PR. No host reads what sbd resolved on this Mac for a `localStart` card. It runs on the state queue.
   func shownFacts(_ id: String, for origin: RequestOrigin) -> SessionFacts {
-    let facts = entries[id]!.facts
+    var facts = entries[id]!.facts
+    guard case .remote = origin else { return facts }
+    facts.cards = facts.cards.map(\.withoutMacPlan)
     return showsGitHub(id, to: origin) ? facts : facts.withoutGitHub
   }
+
+  /// The fields that a host may read of the events of a `localStart` card. The other fields hold this Mac's paths, its
+  /// new session, and its errors.
+  private static let localStartFields: [String: Set<String>] = [
+    "local_start_proposed": ["expires"], "local_start_claimed": [], "local_start_decided": ["card", "decision"],
+  ]
 
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
   /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
   /// or its failed call wrote. A `session-name` loses its goal unless `showsGitHub` holds, and
-  /// its error, which can quote the model's answer. It runs on the state queue.
+  /// its error, which can quote the model's answer. An event of a `localStart` card keeps only its `localStartFields`.
+  /// It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
+    if let fields = Self.localStartFields[event.kind] {
+      var shown = event
+      shown.data = .object((event.data.object ?? [:]).filter { fields.contains($0.key) })
+      return shown
+    }
     let event = event.withoutJudgeNote
     let fromGitHub =
       Self.gitHubEventKinds.contains(event.kind)
